@@ -1,0 +1,346 @@
+#include "proc/process.h"
+
+#include "abi/errno.h"
+#include "arch/x86_64/cpu.h"
+#include "arch/x86_64/idt.h"
+#include "arch/x86_64/usermode.h"
+#include "drivers/console.h"
+#include "fs/vfs.h"
+#include "kernel/panic.h"
+#include "lib/kprintf.h"
+#include "lib/string.h"
+#include "mm/heap.h"
+#include "mm/memory.h"
+#include "mm/usercopy.h"
+#include "proc/elf.h"
+
+static struct spinlock lock; /* protects the family relations and exit states */
+static struct process kernel; /* stands in as the parent of what the kernel starts */
+static struct process *running; /* all that have not exited, linked by next_running */
+static int last_id;
+
+struct process *process_current(void)
+{
+    return thread_current()->process;
+}
+
+static struct process *current_or_kernel(void)
+{
+    struct process *process = process_current();
+    return process ? process : &kernel;
+}
+
+/* --- Creation -------------------------------------------------------------- */
+
+int process_add_argument(struct process_arguments *arguments, const char *argument)
+{
+    size_t size = strlen(argument) + 1;
+    if (arguments->count == MAX_ARGUMENTS || size > MAX_ARGUMENT_BYTES - arguments->size)
+        return -E2BIG;
+    memcpy(arguments->strings + arguments->size, argument, size);
+    arguments->size += size;
+    arguments->count++;
+    return 0;
+}
+
+/*
+ * Lay out the initial stack as the System V ABI wants it, from the stack pointer upwards:
+ * the argument count, the argument pointers, NULL, the (empty) environment, NULL, and then
+ * the strings.
+ */
+static int set_up_stack(struct process *process, const struct process_arguments *arguments)
+{
+    if (!vmm_alloc(&process->space, USER_STACK_BASE, USER_STACK_SIZE,
+                   PAGE_USER | PAGE_WRITE | PAGE_NOEXEC))
+        return -ENOMEM;
+
+    uint64_t strings = USER_END - arguments->size;
+    uint64_t words[1 + MAX_ARGUMENTS + 2];
+    size_t count = 0;
+    words[count++] = (uint64_t)arguments->count;
+    const char *string = arguments->strings;
+    for (int i = 0; i < arguments->count; i++) {
+        words[count++] = strings + (uint64_t)(string - arguments->strings);
+        string += strlen(string) + 1;
+    }
+    words[count++] = 0;
+    words[count++] = 0;
+
+    uint64_t stack_pointer = align_down(strings - count * sizeof(words[0]), 16);
+    if (!address_space_write(&process->space, strings, arguments->strings, arguments->size) ||
+        !address_space_write(&process->space, stack_pointer, words, count * sizeof(words[0])))
+        return -EFAULT;
+    process->stack_pointer = stack_pointer;
+    return 0;
+}
+
+/* First code of the new thread, still in the kernel. */
+static void run_process(void *argument)
+{
+    struct process *process = argument;
+    uint64_t flags = spin_lock(&lock);
+    process->thread = thread_current();
+    spin_unlock(&lock, flags);
+    process_check_killed();
+    enter_user_mode(process->entry, process->stack_pointer);
+}
+
+static void set_name(struct process *process, const char *path)
+{
+    const char *name = path;
+    for (const char *c = path; *c; c++) {
+        if (*c == '/' && c[1])
+            name = c + 1;
+    }
+    size_t length = strlen(name);
+    if (length >= sizeof(process->name))
+        length = sizeof(process->name) - 1;
+    memcpy(process->name, name, length); /* the rest is zero already */
+}
+
+static int load_program(struct process *process, const char *path,
+                        const struct process_arguments *arguments)
+{
+    struct file *file;
+    int error = vfs_open(path, O_RDONLY, &file);
+    if (error)
+        return error;
+    error = elf_load(file, &process->space, &process->entry);
+    vfs_close(file);
+    return error ? error : set_up_stack(process, arguments);
+}
+
+/* Join the group of another child of the parent. Those stay around until the parent asks for
+ * their status, so the group cannot have been forgotten. Needs the lock. */
+static bool join_group(struct process *process, int group)
+{
+    bool found = false;
+    for (struct process *child = process->parent->children; child; child = child->next_sibling) {
+        if (child->group != group)
+            continue;
+        found = true;
+        process->group = group;
+        process->killed |= child->killed; /* we were only a bit late */
+    }
+    return found;
+}
+
+/* Returns 0 or -ESRCH. */
+static int add_to_lists(struct process *process, int group)
+{
+    uint64_t flags = spin_lock(&lock);
+    process->id = ++last_id;
+    process->parent = current_or_kernel();
+    if (group > 0) {
+        if (!join_group(process, group)) {
+            spin_unlock(&lock, flags);
+            return -ESRCH;
+        }
+    } else {
+        process->group = group == GROUP_INHERIT ? process->parent->group : process->id;
+    }
+    process->next_running = running;
+    running = process;
+    process->next_sibling = process->parent->children;
+    process->parent->children = process;
+    spin_unlock(&lock, flags);
+    return 0;
+}
+
+/* Needs the lock. */
+static void remove_from_parent(struct process *process)
+{
+    struct process **link = &process->parent->children;
+    while (*link != process)
+        link = &(*link)->next_sibling;
+    *link = process->next_sibling;
+}
+
+/* Needs the lock. */
+static void remove_from_running(struct process *process)
+{
+    struct process **link = &running;
+    while (*link != process)
+        link = &(*link)->next_running;
+    *link = process->next_running;
+}
+
+/* Free what only the process itself uses. The structure stays, for its parent. */
+static void free_resources(struct process *process)
+{
+    for (int i = 0; i < MAX_OPEN_FILES; i++) {
+        if (process->files[i])
+            vfs_close(process->files[i]);
+        process->files[i] = NULL;
+    }
+    kfree(process->working_directory);
+    process->working_directory = NULL;
+    if (process->space.root)
+        address_space_destroy(&process->space);
+}
+
+/* Let a complete process run. As soon as its thread exists it can also exit and, if another
+ * thread of the kernel waits for it, be freed, so it is off limits after. Returns its id. */
+static int start(struct process *process, int group)
+{
+    int error = add_to_lists(process, group);
+    if (error)
+        return error;
+    int id = process->id;
+    if (group == GROUP_FOREGROUND)
+        error = console_set_foreground(process->parent->group, id, CONSOLE_LINE_MODE);
+    if (!error && !thread_create_in_process(process->name, run_process, process, process,
+                                            &process->space))
+        error = -ENOMEM;
+    if (!error)
+        return id;
+
+    uint64_t flags = spin_lock(&lock);
+    remove_from_parent(process);
+    remove_from_running(process);
+    spin_unlock(&lock, flags);
+    return error;
+}
+
+int process_spawn(const char *path, const struct process_arguments *arguments,
+                  struct file *const files[STANDARD_FILES], const char *working_directory,
+                  int group)
+{
+    if (group < GROUP_FOREGROUND)
+        return -EINVAL;
+    struct process *process = kmalloc(sizeof(*process));
+    if (!process)
+        return -ENOMEM;
+    memset(process, 0, sizeof(*process));
+    set_name(process, path);
+    for (int i = 0; i < STANDARD_FILES; i++) {
+        vfs_share(files[i]);
+        process->files[i] = files[i];
+    }
+
+    int error = -ENOMEM;
+    process->working_directory = kmalloc(strlen(working_directory) + 1);
+    if (process->working_directory) {
+        strcpy(process->working_directory, working_directory);
+        if (address_space_create(&process->space))
+            error = load_program(process, path, arguments);
+    }
+    int id = error ? error : start(process, group);
+    if (id < 0) {
+        free_resources(process);
+        kfree(process);
+    }
+    return id;
+}
+
+/* --- Exit and wait --------------------------------------------------------- */
+
+_Noreturn void process_exit(int status)
+{
+    struct process *process = process_current();
+    uint64_t flags = spin_lock(&lock);
+    remove_from_running(process); /* now nobody can try to kill us any more */
+    spin_unlock(&lock, flags);
+
+    thread_leave_process(); /* onto the kernel's page tables, as ours go away now */
+    free_resources(process);
+
+    flags = spin_lock(&lock);
+    /* Nobody will ask for our children's status any more. */
+    struct process *abandoned = NULL;
+    while (process->children) {
+        struct process *child = process->children;
+        process->children = child->next_sibling;
+        child->parent = NULL;
+        if (child->exited) {
+            child->next_sibling = abandoned;
+            abandoned = child;
+        }
+    }
+    process->status = status;
+    process->exited = true;
+    if (process->parent) {
+        wait_queue_wake_all(&process->parent->child_exited);
+    } else {
+        process->next_sibling = abandoned;
+        abandoned = process;
+    }
+    spin_unlock(&lock, flags); /* from here on, our parent may free us */
+
+    while (abandoned) {
+        struct process *next = abandoned->next_sibling;
+        kfree(abandoned);
+        abandoned = next;
+    }
+    thread_exit();
+}
+
+int process_wait(int id, int *status, bool block)
+{
+    struct process *parent = current_or_kernel();
+    uint64_t flags = spin_lock(&lock);
+    for (;;) {
+        bool found = false;
+        for (struct process *child = parent->children; child; child = child->next_sibling) {
+            if (id != -1 && child->id != id)
+                continue;
+            found = true;
+            if (!child->exited)
+                continue;
+            remove_from_parent(child);
+            spin_unlock(&lock, flags);
+            id = child->id;
+            *status = child->status;
+            kfree(child);
+            return id;
+        }
+        if (!found || !block) {
+            spin_unlock(&lock, flags);
+            return found ? 0 : -ECHILD;
+        }
+        if (!wait_queue_sleep_interruptible(&parent->child_exited, &lock)) {
+            spin_unlock(&lock, flags);
+            return -EINTR;
+        }
+    }
+}
+
+int process_kill_group(int group)
+{
+    int result = -ESRCH;
+    uint64_t flags = spin_lock(&lock);
+    for (struct process *process = running; process; process = process->next_running) {
+        if (process->group != group || process->parent == &kernel)
+            continue;
+        process->killed = true;
+        if (process->thread)
+            thread_interrupt(process->thread);
+        result = 0;
+    }
+    spin_unlock(&lock, flags);
+    return result;
+}
+
+void process_check_killed(void)
+{
+    const struct process *process = process_current();
+    if (!process || !__atomic_load_n(&process->killed, __ATOMIC_RELAXED))
+        return;
+    interrupts_enable();
+    process_exit(STATUS_KILLED);
+}
+
+_Noreturn void process_fault(const struct interrupt_frame *frame)
+{
+    uint64_t address = read_cr2();
+    const struct process *process = process_current();
+    if (frame->vector == VECTOR_PAGE_FAULT)
+        kprintf("%s (%d): killed by %s at RIP %#lx, address %#lx\n", process->name,
+                process->id, exception_name(frame->vector), frame->rip, address);
+    else
+        kprintf("%s (%d): killed by %s at RIP %#lx\n", process->name, process->id,
+                exception_name(frame->vector), frame->rip);
+
+    interrupts_enable(); /* this is now ordinary kernel code, on the thread's own stack */
+    process_exit(STATUS_FAULT | (int)frame->vector);
+}

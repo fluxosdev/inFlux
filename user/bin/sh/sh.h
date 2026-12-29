@@ -1,0 +1,148 @@
+#pragma once
+
+#include <influx.h>
+
+#define LINE_SIZE        1024 /* longest command line, with the terminator */
+#define MAX_REDIRECTIONS 8
+#define MAX_COMMANDS     16 /* in a pipeline */
+
+/* Exit codes with a special meaning, the same as in other shells. */
+#define EXIT_CANNOT_RUN  126
+#define EXIT_NOT_FOUND   127
+#define EXIT_INTERRUPTED 130
+#define EXIT_CRASHED     139
+
+/* --- main.c ---------------------------------------------------------------- */
+
+/* Whether commands are typed by a user, or come from a script. Only then there is job control:
+ * every pipeline is a process group of its own, and one of them, or the shell, is in the
+ * foreground. In scripts all belongs to the group of the shell. */
+extern bool interactive;
+
+/* The exit code of the last pipeline. */
+extern int last_status;
+
+/* Set when a program in the foreground has been killed, most likely with Ctrl-C. The rest of the
+ * command line or script is not run then. */
+extern bool interrupted;
+
+/* Leave the shell, unless there are background jobs and the user has not been told. */
+void leave_shell(int status);
+
+/* --- parser.c -------------------------------------------------------------- */
+
+struct redirection {
+    int fd;
+    const char *path;
+    int flags; /* for open() */
+};
+
+struct command {
+    int argc; /* can be 0 if there are redirections */
+    char *argv[MAX_ARGUMENTS + 1];
+    int redirection_count;
+    struct redirection redirections[MAX_REDIRECTIONS];
+};
+
+/* Commands of which each reads what the one before it prints. */
+struct pipeline {
+    int count; /* 0 if there was nothing between two separators */
+    struct command commands[MAX_COMMANDS];
+    bool background;
+    char source[LINE_SIZE];   /* as it was typed */
+    char text[2 * LINE_SIZE]; /* the strings of the commands; "$?" can grow by half */
+};
+
+enum parse_result {
+    PARSED_PIPELINE,
+    PARSED_ALL,  /* there was nothing left */
+    PARSE_ERROR, /* and it has been reported */
+};
+
+/*
+ * Take the next pipeline from *line and advance it. Pipelines end with ";", or with "&" to run
+ * in the background, and their commands are separated by "|". Words are separated by blanks,
+ * quotes and backslashes work as usual, "#" starts a comment, "<", ">", ">>", "2>" and "2>>"
+ * redirect, and "$?" is `last_status`.
+ */
+enum parse_result parse_pipeline(const char **line, struct pipeline *pipeline);
+
+/* --- run.c ----------------------------------------------------------------- */
+
+/* Run a pipeline. Returns its exit code, or 0 for one that now runs in the background. */
+int run_pipeline(const struct pipeline *pipeline);
+
+/* --- builtins.c ------------------------------------------------------------ */
+
+/* A command that is part of the shell. */
+struct builtin {
+    const char *name;
+    int (*run)(int argc, char *const argv[], int output);
+    bool prints; /* that is all it does, so it can be the start of a pipeline */
+};
+
+/* Returns NULL if there is none with this name. */
+const struct builtin *find_builtin(const char *name);
+
+/* --- jobs.c ---------------------------------------------------------------- */
+
+/* A pipeline that has been started. */
+struct job {
+    int number;             /* what the user calls it, if it is in the background */
+    int group;              /* 0 in scripts */
+    int pids[MAX_COMMANDS]; /* of the programs that have not exited */
+    int running;            /* how many those are */
+    int last_pid;           /* the program that decides about the status */
+    int status;             /* see STATUS_FAULT */
+    bool killed;            /* at least one of the programs */
+    char text[LINE_SIZE];
+};
+
+/* Add a program that has just been started. */
+void job_add_process(struct job *job, int pid);
+
+/* Wait until all programs of a job in the foreground have exited. Returns its exit code. */
+int job_finish(struct job *job);
+
+/* Remember a job that runs in the background, and tell the user its number. There must be room,
+ * which can be checked before starting it. */
+bool jobs_have_room(void);
+void jobs_add(const struct job *job);
+
+/* Print those that have ended since the last time, and forget them. In scripts just the latter. */
+void jobs_report(void);
+
+/* How many still run. */
+int jobs_count(void);
+void jobs_kill_all(void);
+
+int run_jobs(int argc, char *const argv[], int output);
+int run_fg(int argc, char *const argv[], int output);
+int run_kill(int argc, char *const argv[], int output);
+
+/* --- editor.c -------------------------------------------------------------- */
+
+struct prompt {
+    char text[PATH_MAX + 64];
+    int width; /* in columns; the text also contains escape sequences */
+};
+
+enum edit_result {
+    EDITED_LINE,
+    EDIT_CANCELLED, /* with Ctrl-C */
+    EDIT_END,       /* Ctrl-D in an empty line, or an error */
+};
+
+/* Let the user type a command line on the console, which must be in raw mode. */
+enum edit_result edit_line(const struct prompt *prompt, char line[LINE_SIZE]);
+
+/* --- history.c ------------------------------------------------------------- */
+
+/* Remember a line, unless it is blank or the same as the last one. */
+void history_add(const char *line);
+
+/* Get a line by its age: 1 is the last one. Returns NULL if there is none. */
+const char *history_get(int age);
+
+/* Print all lines, the oldest first. */
+void history_print(int fd);

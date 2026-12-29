@@ -1,0 +1,87 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "abi/syscall.h"
+#include "mm/vmm.h"
+#include "proc/thread.h"
+
+struct file;
+struct interrupt_frame;
+
+#define MAX_OPEN_FILES 16
+#define STANDARD_FILES 3 /* input, output and errors */
+
+/* A running program: an address space, open files, and the one thread that runs in it. */
+struct process {
+    int id;
+    int group; /* the id of the first process in it; Ctrl-C kills a whole group */
+    char name[THREAD_NAME_SIZE];
+    struct address_space space;
+    uint64_t entry, stack_pointer; /* where user mode starts */
+
+    /* Used only by the process itself. */
+    struct file *files[MAX_OPEN_FILES];
+    char *working_directory; /* a normalised absolute path, on the heap */
+
+    /* Protected by the lock in process.c. A process that has exited is kept until its
+     * parent asks for the status, or is gone itself. */
+    struct process *parent; /* NULL if nobody is going to ask */
+    struct process *children;
+    struct process *next_sibling;
+    struct wait_queue child_exited;
+    bool exited;
+    int status;
+
+    /* The same, for those that have not exited yet. */
+    struct process *next_running;
+    struct thread *thread; /* NULL before it has run for the first time */
+    bool killed;           /* so it must not return to user mode any more */
+};
+
+/* The arguments of a new process, packed one after another. */
+struct process_arguments {
+    int count;
+    size_t size;
+    char strings[MAX_ARGUMENT_BYTES];
+};
+
+/* Append one argument. Returns 0 or -E2BIG. */
+int process_add_argument(struct process_arguments *arguments, const char *argument);
+
+/*
+ * Start the program in the file `path`. It gets references of its own to `files` as its
+ * standard files. Its parent is the calling process, or the kernel if there is none. For
+ * `group` see GROUP_INHERIT. Returns the id of the new process or a negated error number, which
+ * is -ESRCH if there is no such group.
+ */
+int process_spawn(const char *path, const struct process_arguments *arguments,
+                  struct file *const files[STANDARD_FILES], const char *working_directory,
+                  int group);
+
+/* Wait until a child exits: the one with the given id, or any if it is -1. Returns its id,
+ * -ECHILD if there is no such child, or -EINTR if the calling process is being killed. Without
+ * `block` it does not wait, and returns 0 if no such child has exited yet. */
+int process_wait(int id, int *status, bool block);
+
+/* The running process, or NULL in a kernel thread. */
+struct process *process_current(void);
+
+_Noreturn void process_exit(int status);
+
+/*
+ * Kill all processes of a group. They are gone once they next would return to user mode;
+ * waiting for time to pass, input or a child is cut short for that. What the kernel itself
+ * started is exempt, as the system could not go on without it. Returns 0, or -ESRCH if there
+ * was nothing to kill. Can be called by interrupt handlers.
+ */
+int process_kill_group(int group);
+
+/* Called on the way back to user mode, with interrupts enabled or not. Does not return if the
+ * running process has been killed. */
+void process_check_killed(void);
+
+/* Kill the running process because of an exception in user mode. */
+_Noreturn void process_fault(const struct interrupt_frame *frame);

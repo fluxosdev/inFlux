@@ -1,0 +1,98 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "proc/spinlock.h"
+
+struct address_space;
+struct process;
+
+#define THREAD_NAME_SIZE 32
+
+enum thread_state {
+    THREAD_READY,
+    THREAD_RUNNING,
+    THREAD_SLEEPING, /* until wake_tick */
+    THREAD_BLOCKED,  /* on a wait queue */
+    THREAD_DEAD,
+};
+
+struct thread {
+    uint64_t rsp; /* saved stack pointer while not running */
+    uint64_t id;
+    char name[THREAD_NAME_SIZE];
+    enum thread_state state;
+    uint64_t cpu_ticks; /* timer ticks spent running */
+    uint64_t wake_tick;
+    uint64_t stack; /* lowest address, 0 for the boot stack */
+    void (*entry)(void *argument);
+    void *argument;
+    struct address_space *space; /* the page tables it runs on */
+    struct process *process;     /* NULL for kernel threads */
+    struct thread *next; /* in whichever queue the thread is on */
+    struct wait_queue *interruptible_wait; /* what it is blocked on, if that can be cut short */
+    bool interrupted; /* by thread_interrupt(); stays set */
+};
+
+struct thread_queue {
+    struct thread *head, *tail;
+};
+
+/* Threads waiting for some condition. Zero-initialised is empty. */
+struct wait_queue {
+    struct thread_queue threads;
+};
+
+/* Turn the running code into the first thread. Preemption starts once the timer is
+ * running and interrupts are enabled. */
+void sched_init(void);
+
+/* Create a kernel thread and make it ready to run. It ends when `entry` returns. Returns
+ * false if memory is exhausted. */
+bool thread_create(const char *name, void (*entry)(void *argument), void *argument);
+
+/* The same for a thread that belongs to a process and runs on its page tables. */
+bool thread_create_in_process(const char *name, void (*entry)(void *argument), void *argument,
+                              struct process *process, struct address_space *space);
+
+/* Turn the running thread back into a kernel thread, so that its process can go away. */
+void thread_leave_process(void);
+
+/* The running thread, or NULL before sched_init(). */
+struct thread *thread_current(void);
+
+/* How many threads exist, counting finished ones until their memory is freed. */
+unsigned thread_count(void);
+
+/* Let the other ready threads run first. */
+void thread_yield(void);
+
+/* Sleep for at least this long, unless interrupted. */
+void thread_sleep(uint64_t milliseconds);
+
+_Noreturn void thread_exit(void);
+
+/*
+ * Wait on `queue` for a condition protected by `lock`, which the caller must hold. The
+ * lock is released while waiting and held again on return. Going to sleep and releasing
+ * the lock are atomic, so a wake-up in between is not lost. As the condition may have
+ * changed again by the time the thread runs, always wait in a loop:
+ *
+ *     while (!condition)
+ *         wait_queue_sleep(&queue, &lock);
+ */
+void wait_queue_sleep(struct wait_queue *queue, struct spinlock *lock);
+void wait_queue_wake_all(struct wait_queue *queue);
+
+/* The same, but returns false, with the lock held, if the thread is interrupted. */
+bool wait_queue_sleep_interruptible(struct wait_queue *queue, struct spinlock *lock);
+
+/* Cut short whatever interruptible waiting the thread does, now or later, so that it can
+ * notice that it is to end. It must not have ended already. */
+void thread_interrupt(struct thread *thread);
+
+/* For the interrupt code: account for a timer tick, and switch threads if one is due.
+ * Both must be called with interrupts disabled. */
+void sched_tick(void);
+void sched_preempt(void);

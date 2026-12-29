@@ -1,0 +1,116 @@
+#include <stdint.h>
+
+#include "arch/x86_64/cpu.h"
+#include "arch/x86_64/gdt.h"
+#include "arch/x86_64/idt.h"
+#include "arch/x86_64/irq.h"
+#include "arch/x86_64/timer.h"
+#include "arch/x86_64/usermode.h"
+#include "drivers/console.h"
+#include "drivers/keyboard.h"
+#include "drivers/serial.h"
+#include "drivers/terminal.h"
+#include "fs/fstest.h"
+#include "fs/initramfs.h"
+#include "fs/tmpfs.h"
+#include "fs/vfs.h"
+#include "kernel/boot.h"
+#include "kernel/crashtest.h"
+#include "kernel/panic.h"
+#include "lib/kprintf.h"
+#include "mm/memtest.h"
+#include "mm/pmm.h"
+#include "mm/vmm.h"
+#include "proc/process.h"
+#include "proc/schedtest.h"
+#include "proc/thread.h"
+#include "proc/usertest.h"
+
+_Noreturn void kmain(void); /* called from entry.asm */
+
+static struct boot_info boot;
+
+static void on_breakpoint(struct interrupt_frame *frame)
+{
+    kprintf("idt: breakpoint at %016lx, resuming\n", frame->rip);
+}
+
+static void mount_root(void)
+{
+    struct inode *root = tmpfs_create();
+    if (!root)
+        panic("Out of memory while creating the root file system");
+    vfs_mount_root(root);
+    initramfs_unpack((const void *)boot.initramfs_address, boot.initramfs_size);
+    pmm_reclaim_module(boot.initramfs_address - boot.hhdm_offset, boot.initramfs_size);
+}
+
+/* Start the first program, and wait for it forever. */
+_Noreturn static void run_init(void)
+{
+    static struct process_arguments arguments;
+    process_add_argument(&arguments, "init");
+
+    struct file *console;
+    int error = console_open(&console);
+    if (error)
+        panic("Cannot open the console (error %d)", -error);
+    struct file *files[STANDARD_FILES] = { console, console, console };
+    int pid = process_spawn("/bin/init", &arguments, files, "/", GROUP_FOREGROUND);
+    if (pid < 0)
+        panic("Cannot start /bin/init (error %d)", -pid);
+    vfs_close(console);
+
+    int status = 0;
+    process_wait(pid, &status, true);
+    panic("/bin/init exited with status %#x", status);
+}
+
+_Noreturn void kmain(void)
+{
+    /* First get to where everything, including a panic, can be seen on the screen. */
+    serial_init();
+    gdt_init();
+    idt_init();
+    interrupt_register(VECTOR_BREAKPOINT, on_breakpoint);
+    boot_info_init(&boot);
+    terminal_init(&boot);
+
+    kprintf("\ninFlux kernel\n");
+    kprintf("gdt: loaded, TSS active\n");
+    kprintf("idt: %d vectors installed\n", IDT_VECTORS);
+    kprintf("boot: %s %s, command line \"%s\"\n",
+            boot.bootloader_name, boot.bootloader_version, boot.cmdline);
+    if (boot.framebuffer.address)
+        kprintf("boot: framebuffer %lux%lu, %u bpp at %#lx\n",
+                boot.framebuffer.width, boot.framebuffer.height,
+                boot.framebuffer.bpp, boot.framebuffer.address);
+    else
+        kprintf("boot: no framebuffer\n");
+
+    pmm_init(&boot);
+    vmm_init(&boot);
+    pmm_reclaim_bootloader(&boot);
+
+    /* Prove that an exception can be taken and returned from. */
+    __asm__ volatile("int3");
+
+    memtest_run(boot.cmdline);
+
+    usermode_init();
+    irq_init();
+    sched_init();
+    timer_init();
+    keyboard_init(console_input);
+    terminal_start();
+    interrupts_enable();
+
+    mount_root();
+
+    schedtest_run(boot.cmdline);
+    fstest_run(boot.cmdline);
+    usertest_run(boot.cmdline);
+    crashtest_run(boot.cmdline);
+
+    run_init();
+}

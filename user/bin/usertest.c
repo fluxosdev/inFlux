@@ -1,0 +1,1089 @@
+#include <influx.h>
+
+/*
+ * The user space self-test, started by the kernel for `test=user`. It runs itself again,
+ * with a mode as its first argument, whenever it needs another process. Exits with 0 if
+ * everything works.
+ */
+
+#define SELF "/bin/usertest"
+
+#define CHECK(condition) \
+    do { \
+        if (!(condition)) { \
+            printf("usertest: failed at %s:%d: %s\n", __FILE__, __LINE__, #condition); \
+            exit(1); \
+        } \
+    } while (0)
+
+/* usertest.asm */
+bool registers_survive(uint64_t seed, uint64_t iterations);
+bool flags_survive(uint64_t iterations);
+void use_privileged_instruction(void);
+void use_io_port(void);
+void use_x87(void);
+void use_sse(void);
+void return_to_non_canonical(void);
+void use_bad_stack(void);
+void use_trap_flag(void);
+
+/* start.asm */
+int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
+
+/* Room for whichever test is running. There is only one such area because many of us have to fit
+ * into memory at the same time. */
+static uint8_t scratch[256 * 1024];
+
+#define KERNEL_ADDRESS ((void *)0xffffffff80000000)
+#define UNMAPPED       ((void *)0x10000000)
+
+static int start_with(const char *mode, const char *argument, int input, int output, int group)
+{
+    char *const argv[] = { "usertest", (char *)mode, (char *)argument, NULL };
+    const int fds[3] = { input, output, STDERR };
+    int pid = spawn_in_group(SELF, argv, fds, group);
+    CHECK(pid > 0);
+    return pid;
+}
+
+static int start(const char *mode, const char *argument)
+{
+    return start_with(mode, argument, STDIN, STDOUT, GROUP_INHERIT);
+}
+
+static int start_in_group(const char *mode, const char *argument, int group)
+{
+    return start_with(mode, argument, STDIN, STDOUT, group);
+}
+
+static int finish(int pid)
+{
+    int status = -1;
+    CHECK(wait(pid, &status) == pid);
+    return status;
+}
+
+/* --- Arguments ----------------------------------------------------------- */
+
+static int check_arguments(int argc, char **argv)
+{
+    return argc == 5 && strcmp(argv[0], "") == 0 && strcmp(argv[2], "two words") == 0 &&
+                   strcmp(argv[3], "") == 0 && strcmp(argv[4], "last") == 0 && !argv[5] &&
+                   (uint64_t)argv % 16 == 8
+               ? 42 : 1;
+}
+
+static void test_arguments(void)
+{
+    char *const argv[] = { "", "arguments", "two words", "", "last", NULL };
+    CHECK(finish(spawn(SELF, argv, NULL)) == 42);
+
+    static char *many[MAX_ARGUMENTS + 2];
+    for (int i = 0; i <= MAX_ARGUMENTS; i++)
+        many[i] = "x";
+    CHECK(spawn(SELF, many, NULL) == -E2BIG);
+
+    static char long_argument[MAX_ARGUMENT_BYTES + 1];
+    memset(long_argument, 'x', MAX_ARGUMENT_BYTES);
+    char *const too_long[] = { long_argument, NULL };
+    CHECK(spawn(SELF, too_long, NULL) == -E2BIG);
+
+    char *const none[] = { NULL };
+    CHECK(finish(spawn("/bin/hello", none, NULL)) == 0);
+    printf("usertest: arguments ok\n");
+}
+
+/* --- Bad addresses given to the kernel ----------------------------------- */
+
+static char page[2 * 4096] __attribute__((aligned(4096)));
+
+static void test_pointers(void)
+{
+    /* The last byte of the program's memory, so that a range starting there runs out of it. */
+    char *end = page;
+    while (write(STDOUT, end + 4095, 0) == 0 && open(end + 4096, O_RDONLY) != -EFAULT)
+        end += 4096;
+    end += 4095;
+
+    int fd = open("/pointers", O_RDWR | O_CREAT);
+    CHECK(fd >= 0);
+    void *const bad[] = { NULL, (void *)8, UNMAPPED, KERNEL_ADDRESS,
+                          (void *)0xffff800000000000, (void *)0x8000000000000000,
+                          (void *)0x7ffffffff000, (void *)-1, end };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(write(fd, bad[i], 2) == -EFAULT);
+        CHECK(write(fd, bad[i], SIZE_MAX) == -EFAULT);
+        CHECK(read(fd, bad[i], 2) == -EFAULT);
+        CHECK(wait(-1, bad[i]) == -EFAULT || !bad[i]);
+        CHECK(getcwd(bad[i], 100) == -EFAULT || bad[i] == end);
+        CHECK(spawn(SELF, bad[i], NULL) == -EFAULT);
+        char *const argv[] = { "usertest", bad[i], NULL };
+        CHECK(!bad[i] || bad[i] == end || spawn(SELF, argv, NULL) == -EFAULT);
+        CHECK(!bad[i] || spawn(SELF, argv, bad[i]) == -EFAULT);
+        if (bad[i] != end) {
+            CHECK(open(bad[i], O_RDONLY) == -EFAULT);
+            CHECK(chdir(bad[i]) == -EFAULT);
+        }
+    }
+    CHECK(read(fd, page, 10) == 0); /* nothing was written */
+
+    /* Reading into code or constants would bypass their protection. */
+    CHECK(write(fd, "abc", 3) == 3);
+    close(fd);
+    fd = open("/pointers", O_RDONLY);
+    CHECK(read(fd, (void *)(uint64_t)test_pointers, 3) == -EFAULT);
+    CHECK(read(fd, (void *)(uint64_t)SELF, 3) == -EFAULT);
+    CHECK(read(fd, page + 4095, 3) == 3); /* across two pages is fine */
+    CHECK(page[4095] == 'a' && page[4096] == 'b' && page[4097] == 'c');
+    close(fd);
+    CHECK(remove("/pointers") == 0);
+
+    CHECK(system_call(1000, 0, 0, 0, 0) == -ENOSYS);
+    CHECK(system_call(UINT64_MAX, 0, 0, 0, 0) == -ENOSYS);
+    printf("usertest: pointers ok\n");
+}
+
+/* --- Programs that misbehave --------------------------------------------- */
+
+static int recurse(volatile int *depth)
+{
+    volatile int next = *depth + 1;
+    return next ? recurse(&next) + next : 0;
+}
+
+static int misbehave(const char *how)
+{
+    static uint8_t data_code[] = { 0xC3 }; /* ret */
+    volatile uint8_t stack_code[] = { 0xC3 };
+    volatile int zero = 0;
+
+    switch (how[0]) {
+    case 'a': return *(volatile int *)NULL;
+    case 'b': return *(volatile int *)KERNEL_ADDRESS;
+    case 'c': *(volatile int *)KERNEL_ADDRESS = 0; break;
+    case 'd': *(volatile char *)(uint64_t)exit = 0; break;      /* code */
+    case 'e': *(volatile char *)(uint64_t)SELF = 0; break;      /* constant */
+    case 'f': ((void (*)(void))(uint64_t)data_code)(); break;
+    case 'g': ((void (*)(void))(uint64_t)stack_code)(); break;
+    case 'h': ((void (*)(void))KERNEL_ADDRESS)(); break;
+    case 'i': return recurse(&zero);
+    case 'j': return (zero + 100) / zero; /* 1 / zero needs no division instruction */
+    case 'k': __builtin_trap();
+    case 'l': use_privileged_instruction(); break;
+    case 'm': use_io_port(); break;
+    case 'n': return_to_non_canonical(); break;
+    case 'o': use_x87(); break;
+    case 'p': use_sse(); break;
+    case 'q': use_bad_stack(); break;
+    case 'r': use_trap_flag(); break;
+    case 's': return *(volatile int *)0x7ffffffff000; /* just past the stack */
+    case 't': __asm__ volatile("int $32"); break;     /* pretend to be the timer */
+    }
+    return 0;
+}
+
+static void test_faults(void)
+{
+    enum { DE = 0, DB = 1, UD = 6, NM = 7, GP = 13, PF = 14 };
+    static const uint8_t expected[] = {
+        PF, PF, PF, PF, PF, PF, PF, PF, PF, DE, UD, GP, GP, GP, NM, UD, PF, DB, PF, GP,
+    };
+    for (size_t i = 0; i < sizeof(expected); i++) {
+        char how[] = { (char)('a' + i), '\0' };
+        int status = finish(start("misbehave", how));
+        if (status != (STATUS_FAULT | expected[i])) {
+            printf("usertest: misbehaving in way '%s' gave status %#x\n", how, status);
+            exit(1);
+        }
+    }
+    printf("usertest: faults ok\n");
+}
+
+/* --- Isolation and preemption -------------------------------------------- */
+
+static volatile uint64_t private_value; /* at the same address in every process */
+static volatile char zeros[16 * 4096];
+
+static int check_isolation(const char *argument)
+{
+    /* Memory starts out clear, whatever others left in it. */
+    for (size_t i = 0; i < sizeof(zeros); i++) {
+        if (zeros[i])
+            return 3;
+        zeros[i] = argument[0];
+    }
+
+    uint64_t own = (uint64_t)argument[0];
+    private_value = own;
+    uint64_t end = uptime() + 300;
+    while (uptime() < end) {
+        for (int i = 0; i < 1000; i++) {
+            if (private_value != own)
+                return 1;
+        }
+    }
+    if (!registers_survive(own * 0x0101010101010101ul, 2000000))
+        return 2;
+    return flags_survive(2000000) ? 0 : 4;
+}
+
+static void test_isolation(void)
+{
+    int pids[4];
+    for (int i = 0; i < 4; i++) {
+        char argument[] = { (char)('A' + i), '\0' };
+        pids[i] = start("isolation", argument);
+    }
+    /* None of them gives up the CPU, but sleeping must work regardless. */
+    uint64_t before = uptime();
+    sleep(20);
+    uint64_t elapsed = uptime() - before;
+    CHECK(elapsed >= 20 && elapsed < 200);
+
+    /* Keep the kernel busy with copying in the meantime. */
+    static char written[3 * 4096], found[sizeof(written)];
+    int fd = open("/busy", O_RDWR | O_CREAT);
+    CHECK(fd >= 0);
+    for (int round = 0; uptime() < before + 800; round++) {
+        memset(written, round, sizeof(written));
+        CHECK(write_all(fd, written, sizeof(written)) == 0);
+        int reader = open("/busy", O_RDONLY);
+        CHECK(read(reader, found, sizeof(found)) == sizeof(found));
+        CHECK(memcmp(written, found, sizeof(found)) == 0);
+        CHECK(close(reader) == 0 && close(fd) == 0);
+        fd = open("/busy", O_RDWR | O_TRUNC);
+        CHECK(fd >= 0);
+    }
+    CHECK(close(fd) == 0 && remove("/busy") == 0);
+    for (int i = 0; i < 4; i++)
+        CHECK(finish(pids[i]) == 0);
+    printf("usertest: isolation ok\n");
+}
+
+static int keep_flags_set(void)
+{
+    for (uint64_t end = uptime() + 300; uptime() < end;) {
+        if (!flags_survive(100000))
+            return 1;
+    }
+    return 0;
+}
+
+/* When the last child exits, the timer switches from the one that has flags set straight to
+ * our system call, which then copies the status. The flags must not get in its way. */
+static void test_flags(void)
+{
+    int pid = start("flags", NULL);
+    for (int i = 0; i < 8; i++)
+        CHECK(finish(start("exit-after", "5")) == 5);
+    CHECK(finish(pid) == 0);
+    printf("usertest: flags ok\n");
+}
+
+/* --- Files --------------------------------------------------------------- */
+
+static bool file_contains(const char *path, const char *text)
+{
+    char buffer[128];
+    int fd = open(path, O_RDONLY);
+    CHECK(fd >= 0);
+    int64_t count = read(fd, buffer, sizeof(buffer));
+    close(fd);
+    return count == (int64_t)strlen(text) && memcmp(buffer, text, strlen(text)) == 0;
+}
+
+static bool working_directory_is(const char *path)
+{
+    char buffer[PATH_MAX];
+    return getcwd(buffer, sizeof(buffer)) == (int)strlen(path) && strcmp(buffer, path) == 0;
+}
+
+static void test_files(void)
+{
+    CHECK(working_directory_is("/"));
+    CHECK(mkdir("/u") == 0 && mkdir("u/v") == 0);
+    CHECK(chdir("u//./v/") == 0 && working_directory_is("/u/v"));
+    CHECK(chdir("..") == 0 && working_directory_is("/u"));
+    CHECK(chdir("missing") == -ENOENT && chdir("missing/..") == -ENOENT);
+    CHECK(chdir("") == -ENOENT && working_directory_is("/u"));
+    char tiny[2];
+    CHECK(getcwd(tiny, sizeof(tiny)) == -ENAMETOOLONG);
+
+    /* Redirect the output of a program, which also inherits the working directory. */
+    int fd = open("out", O_WRONLY | O_CREAT);
+    CHECK(fd >= 0 && chdir("out") == -ENOTDIR);
+    char *const argv[] = { "usertest", "print", "redirected", NULL };
+    int fds[3] = { STDIN, fd, STDERR };
+    CHECK(finish(spawn("../bin/usertest", argv, fds)) == 0);
+    CHECK(write(fd, "!", 1) == 1); /* the offset is shared */
+    close(fd);
+    CHECK(file_contains("/u/out", "redirected in /u!"));
+    fds[1] = fd;
+    CHECK(spawn(SELF, argv, fds) == -EBADF);
+    fds[1] = -1;
+    CHECK(spawn(SELF, argv, fds) == -EBADF);
+
+    struct directory_entry entry;
+    fd = open(".", O_RDONLY);
+    CHECK(read_directory(fd, &entry) == 1 && strcmp(entry.name, "v") == 0);
+    CHECK(entry.type == INODE_DIRECTORY);
+    CHECK(read_directory(fd, &entry) == 1 && strcmp(entry.name, "out") == 0);
+    CHECK(entry.type == INODE_FILE && entry.size == 17);
+    CHECK(read_directory(fd, &entry) == 0);
+    close(fd);
+
+    CHECK(close(fd) == -EBADF && close(-1) == -EBADF && close(1 << 20) == -EBADF);
+    CHECK(read(99, tiny, 1) == -EBADF && write(-1, tiny, 1) == -EBADF);
+
+    /* Use up all descriptors. */
+    int opened = 0;
+    while ((fd = open("out", O_RDONLY)) >= 0)
+        opened++;
+    CHECK(fd == -EMFILE && opened == 13);
+    for (fd = 3; fd < 3 + opened; fd++)
+        CHECK(close(fd) == 0);
+
+    /* A single transfer is limited, but nothing gets lost. */
+    uint8_t *large = scratch;
+    const size_t large_size = 3 * MAX_TRANSFER / 2;
+    memset(large, 'L', large_size);
+    fd = open("large", O_WRONLY | O_CREAT);
+    CHECK(write(fd, large, large_size) == MAX_TRANSFER);
+    CHECK(write_all(fd, large, large_size - MAX_TRANSFER) == 0);
+    close(fd);
+    memset(large, 0, large_size);
+    fd = open("large", O_RDONLY);
+    CHECK(read(fd, large, large_size) == MAX_TRANSFER);
+    CHECK(read(fd, large, large_size) == (int64_t)(large_size - MAX_TRANSFER));
+    CHECK(large[0] == 'L' && read(fd, large, 1) == 0);
+    close(fd);
+
+    CHECK(remove("large") == 0 && remove("out") == 0 && remove("v") == 0);
+    CHECK(chdir("/") == 0 && remove("u") == 0);
+    printf("usertest: files ok\n");
+}
+
+/* --- Files that are not programs ----------------------------------------- */
+
+static int spawn_bytes(const void *bytes, size_t size)
+{
+    int fd = open("/program", O_WRONLY | O_CREAT | O_TRUNC);
+    CHECK(fd >= 0 && write_all(fd, bytes, size) == 0);
+    close(fd);
+    char *const argv[] = { "program", NULL };
+    return spawn("/program", argv, NULL);
+}
+
+static void test_bad_programs(void)
+{
+    char *const argv[] = { "x", NULL };
+    CHECK(spawn("/missing", argv, NULL) == -ENOENT);
+    CHECK(spawn("/bin", argv, NULL) == -EISDIR);
+    CHECK(spawn("/etc/motd", argv, NULL) == -ENOEXEC);
+    CHECK(spawn_bytes("", 0) == -ENOEXEC);
+
+    uint8_t *program = scratch;
+    int fd = open("/bin/hello", O_RDONLY);
+    size_t size = 0;
+    for (int64_t count; (count = read(fd, program + size, sizeof(scratch) - size)) > 0;)
+        size += (size_t)count;
+    close(fd);
+    CHECK(size > 200 && size < sizeof(scratch));
+
+    CHECK(finish(spawn_bytes(program, size)) == 1); /* argc */
+    CHECK(spawn_bytes(program, 63) == -ENOEXEC);
+    CHECK(spawn_bytes(program, 100) == -ENOEXEC);
+    CHECK(spawn_bytes(program, 5000) == -ENOEXEC);
+
+    /* Damage the header of the first segment, at offset 64 in the file. */
+    uint64_t *address = (uint64_t *)(program + 64 + 16);
+    uint64_t *file_size = (uint64_t *)(program + 64 + 32);
+    uint64_t *memory_size = (uint64_t *)(program + 64 + 40);
+    static const uint64_t bad_addresses[] = {
+        0, 0xffffffff80000000, 0xffff800000000000, 0x7fffffffe000, 0x7ffffffee000,
+        0x800000000000, 0xfffffffffffff000, 0x401000, /* the next segment */
+    };
+    uint64_t good = *address;
+    for (size_t i = 0; i < sizeof(bad_addresses) / sizeof(bad_addresses[0]); i++) {
+        *address = bad_addresses[i];
+        CHECK(spawn_bytes(program, size) == -ENOEXEC);
+    }
+    *address = good;
+    good = *memory_size;
+    *memory_size = UINT64_MAX;
+    CHECK(spawn_bytes(program, size) == -ENOEXEC);
+    *memory_size = 1ul << 46; /* fits the address space, but not into memory */
+    CHECK(spawn_bytes(program, size) == -ENOMEM);
+    *memory_size = *file_size - 1;
+    CHECK(spawn_bytes(program, size) == -ENOEXEC);
+    *memory_size = good;
+
+    uint64_t *entry = (uint64_t *)(program + 24);
+    good = *entry;
+    *entry = 0x8000000000000000;
+    CHECK(spawn_bytes(program, size) == -ENOEXEC);
+    *entry = 0x7fffffffeffe; /* allowed, but there is no code there */
+    CHECK(finish(spawn_bytes(program, size)) == (STATUS_FAULT | 14));
+    *entry = good;
+    CHECK(remove("/program") == 0);
+    printf("usertest: bad programs ok\n");
+}
+
+/* --- Families ------------------------------------------------------------ */
+
+static void test_wait(void)
+{
+    int status;
+    CHECK(wait(-1, &status) == -ECHILD);
+    CHECK(wait(getpid(), &status) == -ECHILD && wait(1 << 20, &status) == -ECHILD);
+
+    /* Out of order: the second one has long exited by the time it is asked for. */
+    int slow = start("exit-after", "40"), fast = start("exit-after", "0");
+    CHECK(finish(slow) == 40);
+    CHECK(wait(slow, &status) == -ECHILD);
+    CHECK(wait(-1, &status) == fast && status == 0);
+    CHECK(wait(-1, NULL) == -ECHILD);
+
+    /* Children whose parent exits first, before and after they do. */
+    CHECK(finish(start("orphans", NULL)) == 7);
+    sleep(100);
+    CHECK(wait(-1, NULL) == -ECHILD); /* they are not ours */
+
+    /* Many at once. */
+    int count = 0;
+    char *const argv[] = { "usertest", "exit-after", "1", NULL };
+    while (count < 100 && spawn(SELF, argv, NULL) > 0)
+        count++;
+    CHECK(count == 100);
+    while (wait(-1, &status) > 0) {
+        CHECK(status == 1);
+        count--;
+    }
+    CHECK(count == 0);
+    printf("usertest: wait ok\n");
+}
+
+/* --- Moving files -------------------------------------------------------- */
+
+static enum inode_type type_of(const char *path)
+{
+    struct file_status status;
+    CHECK(stat(path, &status) == 0);
+    return status.type;
+}
+
+static void create(const char *path, const char *contents)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC);
+    CHECK(fd >= 0 && write_all(fd, contents, strlen(contents)) == 0 && close(fd) == 0);
+}
+
+static void test_rename(void)
+{
+    CHECK(mkdir("/r") == 0 && chdir("/r") == 0 && mkdir("d") == 0 && mkdir("d/e") == 0);
+    create("a", "aaa");
+    create("b", "b");
+
+    struct file_status a, b;
+    CHECK(stat("a", &a) == 0 && a.type == INODE_FILE && a.size == 3);
+    CHECK(stat("/r/./a", &b) == 0 && a.id == b.id);
+    CHECK(stat("b", &b) == 0 && a.id != b.id);
+    CHECK(stat("a/", &b) == -ENOTDIR && stat("c", &b) == -ENOENT);
+    CHECK(type_of("/") == INODE_DIRECTORY && type_of("d/") == INODE_DIRECTORY);
+
+    CHECK(rename("a", "c") == 0 && stat("a", &b) == -ENOENT);
+    CHECK(stat("c", &b) == 0 && b.id == a.id);
+    int fd = open("b", O_RDONLY);
+    CHECK(rename("c", "b") == 0 && file_contains("b", "aaa")); /* replaces it */
+    char old;
+    CHECK(read(fd, &old, 1) == 1 && old == 'b' && close(fd) == 0); /* still there if open */
+    CHECK(rename("b", "d/e/b") == 0 && file_contains("/r/d/e/b", "aaa"));
+    CHECK(rename("d/e/b", "d/e/b") == 0 && file_contains("/r/d/e/b", "aaa"));
+
+    CHECK(rename("d", "d/e/f") == -EINVAL && rename("d", "d/f") == -EINVAL);
+    CHECK(mkdir("x") == 0 && rename("d", "x") == 0 && rename("x", "x/e") == -EINVAL);
+    CHECK(mkdir("y") == 0 && rename("y", "x") == -ENOTEMPTY && rename("y", "x/y") == 0);
+    CHECK(rename("x/e/b", "x/y") == -EISDIR && rename("x/y", "x/e/b") == -ENOTDIR);
+    CHECK(rename("x/e/b", "z/") == -ENOTDIR && rename("x/e/b/", "z") == -ENOTDIR);
+    CHECK(rename("none", "z") == -ENOENT && rename("x", "none/z") == -ENOENT);
+    CHECK(rename("x/.", "z") == -EBUSY && rename("x", "x/..") == -EBUSY);
+    CHECK(rename("/", "/z") == -EBUSY);
+
+    /* A directory moves along with what is in it, and "..", which processes may be using. */
+    CHECK(chdir("x/e") == 0 && rename("/r/x/e", "/r/e") == 0);
+    CHECK(stat("b", &b) == -ENOENT); /* the working directory is a path */
+    CHECK(chdir("/r/e/..") == 0 && working_directory_is("/r") && file_contains("e/b", "aaa"));
+
+    CHECK(remove("e/b") == 0 && remove("e") == 0 && remove("x/y") == 0 && remove("x") == 0);
+    CHECK(chdir("/") == 0 && remove("/r") == 0);
+    printf("usertest: rename ok\n");
+}
+
+/* --- Killing ------------------------------------------------------------- */
+
+static volatile bool never;
+
+/* Do various things until killed. */
+static int be_busy(const char *how)
+{
+    char buffer[16];
+    while (!never) {
+        switch (how[0]) {
+        case 's': sleep(1000000); break;
+        case 'y': yield(); break;
+        case 'r': read(STDIN, buffer, sizeof(buffer)); break;
+        case 'w': finish(start("busy", "sleep")); break;
+        case 'm':
+            create("/busy", "contents");
+            finish(start("exit-after", "0"));
+            break;
+        }
+    }
+    return 0;
+}
+
+/* Wait until nothing is left of a group. Its processes die independently of each other. */
+static void await_end(int group)
+{
+    for (int i = 0; kill(group) == 0; i++) {
+        CHECK(i < 1000);
+        sleep(1);
+    }
+}
+
+static void test_kill(void)
+{
+    static const char *const activities[] = { "loop", "sleep", "yield", "read", "wait", "mix" };
+    for (int i = 0; i < 6; i++) {
+        int pid = start_in_group("busy", activities[i], GROUP_NEW);
+        sleep(30);
+        uint64_t before = uptime();
+        CHECK(kill(pid) == 0 && finish(pid) == STATUS_KILLED);
+        CHECK(uptime() - before < 1000);
+        await_end(pid);
+    }
+
+    /* One that waits for input, unlike the one above, which is not in the foreground. */
+    int first = start_in_group("busy", "read", GROUP_FOREGROUND);
+    sleep(30);
+    CHECK(kill(first) == 0 && finish(first) == STATUS_KILLED);
+    CHECK(console_foreground(STDIN, 0, CONSOLE_LINE_MODE) == 0);
+
+    /* At all kinds of moments, including before it runs at all. */
+    for (uint64_t i = 0; i < 40; i++) {
+        int pid = start_in_group("busy", i % 2 ? "mix" : "wait", GROUP_NEW);
+        if (i % 4)
+            sleep(i / 4);
+        CHECK(kill(pid) == 0 && finish(pid) == STATUS_KILLED);
+        await_end(pid);
+    }
+    int error = remove("/busy");
+    CHECK(error == 0 || error == -ENOENT);
+
+    CHECK(kill(first) == -ESRCH && kill(0) == -ESRCH && kill(-1) == -ESRCH);
+    CHECK(kill(1) == -ESRCH); /* what the kernel started is exempt, and that can be us */
+    printf("usertest: kill ok\n");
+}
+
+/* --- Process groups ------------------------------------------------------ */
+
+static void test_groups(void)
+{
+    int status, first = start_in_group("busy", "sleep", GROUP_NEW);
+    int second = start_in_group("busy", "loop", first);
+    CHECK(try_wait(-1, &status) == 0 && try_wait(second, &status) == 0);
+    CHECK(kill(second) == -ESRCH); /* it is not a group */
+    CHECK(kill(first) == 0);
+    CHECK(finish(second) == STATUS_KILLED && finish(first) == STATUS_KILLED);
+    CHECK(try_wait(-1, &status) == -ECHILD);
+    CHECK(system_call(SYS_WAIT, (uint64_t)-1, 0, 2, 0) == -EINVAL);
+
+    char *const argv[] = { "usertest", "exit-after", "0", NULL };
+    CHECK(spawn_in_group(SELF, argv, NULL, first) == -ESRCH); /* nothing is left of it */
+    CHECK(spawn_in_group(SELF, argv, NULL, getpid()) == -ESRCH);
+    CHECK(spawn_in_group(SELF, argv, NULL, -3) == -EINVAL);
+
+    /* The first one can have exited already, but if it was killed, so are the others. */
+    first = start_in_group("exit-after", "0", GROUP_NEW);
+    sleep(50);
+    second = start_in_group("busy", "sleep", first);
+    sleep(10);
+    CHECK(try_wait(second, &status) == 0 && kill(first) == 0);
+    CHECK(finish(second) == STATUS_KILLED);
+    CHECK(try_wait(-1, &status) == first && status == 0);
+    first = start_in_group("busy", "sleep", GROUP_NEW);
+    CHECK(kill(first) == 0);
+    sleep(50);
+    second = start_in_group("busy", "sleep", first);
+    CHECK(finish(second) == STATUS_KILLED && finish(first) == STATUS_KILLED);
+    printf("usertest: groups ok\n");
+}
+
+/* --- Pipes --------------------------------------------------------------- */
+
+#define PATTERN_SIZE (1024 * 1024)
+
+static uint32_t next_random(uint32_t *state)
+{
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    return *state;
+}
+
+/* Send a long sequence of bytes in pieces of all sizes, which can be more than fits. */
+static int write_pattern(void)
+{
+    const size_t longest = 50000;
+    uint32_t values = 1, sizes = 2;
+    for (size_t left = PATTERN_SIZE; left > 0;) {
+        size_t size = next_random(&sizes) % longest + 1;
+        if (size > left)
+            size = left;
+        for (size_t i = 0; i < size; i++)
+            scratch[i] = (uint8_t)next_random(&values);
+        if (write(STDOUT, scratch, size) != (int64_t)size)
+            return 1;
+        left -= size;
+    }
+    return 0;
+}
+
+static int read_pattern(void)
+{
+    const size_t longest = 20000;
+    uint32_t values = 1, sizes = 3;
+    size_t total = 0;
+    int64_t count;
+    while ((count = read(STDIN, scratch, next_random(&sizes) % longest + 1)) > 0) {
+        for (int64_t i = 0; i < count; i++) {
+            if (scratch[i] != (uint8_t)next_random(&values))
+                return 1;
+        }
+        total += (size_t)count;
+    }
+    return count == 0 && total == PATTERN_SIZE ? 0 : 2;
+}
+
+/* Records that several processes write at the same time: a size, and that many letters. */
+struct record {
+    uint16_t size;
+    char letters[PIPE_ATOMIC - sizeof(uint16_t)];
+};
+
+#define RECORDS 200
+
+static int write_records(char letter)
+{
+    static struct record record;
+    memset(record.letters, letter, sizeof(record.letters));
+    uint32_t sizes = (uint32_t)letter;
+    for (int i = 0; i < RECORDS; i++) {
+        record.size = (uint16_t)(next_random(&sizes) % (sizeof(record.letters) + 1));
+        if (i % 8 == 0)
+            record.size = sizeof(record.letters);
+        int64_t size = (int64_t)sizeof(record.size) + record.size;
+        if (write(STDOUT, &record, (size_t)size) != size)
+            return 1;
+    }
+    return 0;
+}
+
+static void read_all(int fd, void *buffer, size_t size)
+{
+    char *bytes = buffer;
+    while (size > 0) {
+        int64_t count = read(fd, bytes, size);
+        CHECK(count > 0);
+        bytes += count;
+        size -= (size_t)count;
+    }
+}
+
+static void test_atomic_writes(void)
+{
+    int fds[2], pids[4], records[4] = { 0 };
+    CHECK(pipe(fds) == 0);
+    for (int i = 0; i < 4; i++) {
+        char letter[] = { (char)('a' + i), '\0' };
+        pids[i] = start_with("records", letter, STDIN, fds[1], GROUP_INHERIT);
+    }
+    close(fds[1]);
+    static struct record record;
+    for (int i = 0; i < 4 * RECORDS; i++) {
+        read_all(fds[0], &record.size, sizeof(record.size));
+        CHECK(record.size <= sizeof(record.letters));
+        read_all(fds[0], record.letters, record.size);
+        for (int j = 1; j < record.size; j++)
+            CHECK(record.letters[j] == record.letters[0]);
+        if (record.size > 0)
+            records[record.letters[0] - 'a']++;
+    }
+    CHECK(read(fds[0], &record, 1) == 0 && close(fds[0]) == 0);
+    for (int i = 0; i < 4; i++)
+        CHECK(records[i] > RECORDS - 5 && finish(pids[i]) == 0);
+}
+
+/* Write until that fails, and exit with the error number. */
+static int fill(void)
+{
+    char bytes[3000];
+    memset(bytes, 'x', sizeof(bytes));
+    int64_t result;
+    while ((result = write(STDOUT, bytes, sizeof(bytes))) > 0)
+        ;
+    return (int)-result;
+}
+
+static void test_blocked_pipes(void)
+{
+    /* Killing processes that wait to read, and one that waits to write. */
+    int fds[2];
+    CHECK(pipe(fds) == 0);
+    int other = start_with("busy", "read", fds[0], STDOUT, GROUP_NEW);
+    sleep(10);
+    int pid = start_with("busy", "read", fds[0], STDOUT, GROUP_NEW);
+    sleep(10);
+    CHECK(kill(pid) == 0 && finish(pid) == STATUS_KILLED);
+    CHECK(kill(other) == 0 && finish(other) == STATUS_KILLED);
+    pid = start_with("fill", NULL, STDIN, fds[1], GROUP_NEW);
+    sleep(20);
+    int status;
+    CHECK(try_wait(pid, &status) == 0);
+    CHECK(kill(pid) == 0 && finish(pid) == STATUS_KILLED);
+    CHECK(read(fds[0], scratch, sizeof(scratch)) == 5 * 3000); /* only whole ones */
+
+    /* The other end goes away in the meantime. */
+    pid = start_with("fill", NULL, STDIN, fds[1], GROUP_INHERIT);
+    sleep(20);
+    CHECK(try_wait(pid, &status) == 0 && close(fds[0]) == 0 && finish(pid) == EPIPE);
+    close(fds[1]);
+    CHECK(pipe(fds) == 0);
+    pid = start_with("read-pattern", NULL, fds[0], STDOUT, GROUP_INHERIT);
+    sleep(20);
+    CHECK(try_wait(pid, &status) == 0 && close(fds[1]) == 0 && finish(pid) == 2);
+    close(fds[0]);
+}
+
+static void test_pipes(void)
+{
+    int fds[2];
+    char buffer[16];
+    CHECK(pipe(KERNEL_ADDRESS) == -EFAULT && pipe(NULL) == -EFAULT);
+    CHECK(pipe(fds) == 0 && fds[0] == 3 && fds[1] == 4); /* the attempts left nothing open */
+    CHECK(write(fds[1], "hello", 5) == 5 && write(fds[1], " you", 4) == 4);
+    CHECK(read(fds[0], buffer, 3) == 3 && memcmp(buffer, "hel", 3) == 0);
+    CHECK(read(fds[0], buffer, sizeof(buffer)) == 6 && memcmp(buffer, "lo you", 6) == 0);
+    CHECK(read(fds[1], buffer, 1) == -EBADF && write(fds[0], buffer, 1) == -EBADF);
+    CHECK(read(fds[0], buffer, 0) == 0 && write(fds[1], buffer, 0) == 0);
+    struct directory_entry entry;
+    CHECK(read_directory(fds[0], &entry) == -ENOTDIR);
+    CHECK(console_mode(fds[0], CONSOLE_LINE_MODE) == -ENOTTY);
+
+    CHECK(write(fds[1], "end", 3) == 3 && close(fds[1]) == 0);
+    CHECK(read(fds[0], buffer, sizeof(buffer)) == 3 && memcmp(buffer, "end", 3) == 0);
+    CHECK(read(fds[0], buffer, 1) == 0 && read(fds[0], buffer, 1) == 0 && close(fds[0]) == 0);
+    CHECK(pipe(fds) == 0 && close(fds[0]) == 0);
+    CHECK(write(fds[1], "x", 1) == -EPIPE && write(fds[1], "x", 0) == 0 && close(fds[1]) == 0);
+
+    /* With one descriptor left, there is none for the other end. */
+    int count = 0;
+    while (pipe(fds) == 0)
+        count++;
+    CHECK(count == 6 && pipe(fds) == -EMFILE);
+    CHECK(open("/", O_RDONLY) == 15 && pipe(fds) == -EMFILE);
+    for (int fd = 3; fd <= 15; fd++)
+        CHECK(close(fd) == 0);
+
+    CHECK(pipe(fds) == 0);
+    int writer = start_with("write-pattern", NULL, STDIN, fds[1], GROUP_INHERIT);
+    int reader = start_with("read-pattern", NULL, fds[0], STDOUT, GROUP_INHERIT);
+    CHECK(close(fds[0]) == 0 && close(fds[1]) == 0);
+    CHECK(finish(writer) == 0 && finish(reader) == 0);
+
+    test_atomic_writes();
+    test_blocked_pipes();
+    printf("usertest: pipes ok\n");
+}
+
+/* --- The console --------------------------------------------------------- */
+
+static bool in_foreground(void)
+{
+    struct console_info info;
+    CHECK(console_info(STDIN, &info) == 0);
+    return info.foreground;
+}
+
+/* What a process that is not in the foreground can do to the console: nothing. */
+static int try_to_take_console(void)
+{
+    char *const argv[] = { "usertest", "none", NULL };
+    return !in_foreground() && console_mode(STDIN, CONSOLE_RAW_MODE) == -EPERM &&
+                   console_foreground(STDIN, 0, CONSOLE_LINE_MODE) == -EPERM &&
+                   console_foreground(STDIN, getpid(), CONSOLE_LINE_MODE) == -EPERM &&
+                   spawn_in_group(SELF, argv, NULL, GROUP_FOREGROUND) == -EPERM
+               ? 0 : 1;
+}
+
+/* Pass the foreground on to processes that do the same, as long as that works. */
+static int pass_on(void)
+{
+    char *const argv[] = { "usertest", "pass-on", NULL };
+    int pid = spawn_in_group(SELF, argv, NULL, GROUP_FOREGROUND);
+    return pid < 0 ? -pid : finish(pid) + 1;
+}
+
+static void test_foreground(void)
+{
+    CHECK(in_foreground());
+    CHECK(finish(start_in_group("take-console", NULL, GROUP_NEW)) == 0);
+
+    CHECK(console_foreground(STDIN, 0, 7) == -EINVAL);
+    CHECK(console_foreground(STDIN, -1, CONSOLE_LINE_MODE) == -EINVAL);
+    CHECK(console_foreground(99, 0, CONSOLE_LINE_MODE) == -EBADF);
+
+    /* Take it back from one that is reading, and from one that has passed it on. */
+    int reader = start_in_group("busy", "read", GROUP_FOREGROUND);
+    sleep(10);
+    CHECK(!in_foreground() && console_mode(STDIN, CONSOLE_LINE_MODE) == -EPERM);
+    CHECK(console_foreground(STDIN, 0, CONSOLE_LINE_MODE) == 0 && in_foreground());
+    int other = start_in_group("busy", "read", GROUP_NEW);
+    CHECK(console_foreground(STDIN, other, CONSOLE_LINE_MODE) == 0 && !in_foreground());
+    sleep(10);
+    CHECK(kill(reader) == 0 && finish(reader) == STATUS_KILLED);
+    CHECK(kill(other) == 0 && finish(other) == STATUS_KILLED);
+    CHECK(console_foreground(STDIN, 0, CONSOLE_LINE_MODE) == 0 && in_foreground());
+
+    /* Each of them replaces the one before. */
+    for (int i = 0; i < 100; i++)
+        CHECK(finish(start_in_group("exit-after", "0", GROUP_FOREGROUND)) == 0);
+
+    /* The first of those are the ones that started us. */
+    int status = finish(start_in_group("pass-on", NULL, GROUP_FOREGROUND));
+    CHECK(status > ENOMEM + 50 && status < ENOMEM + 64);
+    CHECK(console_foreground(STDIN, 0, CONSOLE_LINE_MODE) == 0 && in_foreground());
+}
+
+static void test_console(void)
+{
+    struct console_info info;
+    CHECK(console_info(STDOUT, &info) == 0);
+    CHECK(info.columns >= 20 && info.rows >= 10);
+    test_foreground();
+    printf("usertest: ");
+    CHECK(console_info(STDOUT, &info) == 0 && info.cursor_column == 10);
+    CHECK(console_info(STDOUT, KERNEL_ADDRESS) == -EFAULT);
+    CHECK(console_info(99, &info) == -EBADF);
+    CHECK(console_mode(STDIN, 77) == -EINVAL);
+    int fd = open("/etc/motd", O_RDONLY);
+    CHECK(console_info(fd, &info) == -ENOTTY && console_mode(fd, CONSOLE_RAW_MODE) == -ENOTTY);
+    CHECK(console_foreground(fd, 0, CONSOLE_LINE_MODE) == -ENOTTY && close(fd) == 0);
+    printf("console ok\n");
+}
+
+/* --- The shell and the commands ------------------------------------------ */
+
+static const char script[] =
+    "echo one  two 'three  \"four' \"five $? \\\" '6' \\n\" sev\\ en a\"b\"'c' '' # comment\n"
+    "\n"
+    "  # nothing\n"
+    "echo a;echo b ; ;echo c;\n"
+    "mkdir /s /s/d; cd /s; pwd\n"
+    "echo first > a; echo second >>a; cat<a\n"
+    "cp a b; mv b c; ls\n"
+    "ls -l . c\n"
+    "echo > 'with space'; touch .hidden; ls; ls -a; rm 'with space' .hidden\n"
+    "cat missing a missing; echo $?\n"
+    "missing; echo $?; echo $?\n"
+    "/etc/motd; echo $?\n"
+    "cd missing; cd /etc/motd; pwd\n"
+    "/bin/usertest exit-after 9; echo \"[$?]\"; /bin/usertest misbehave a; echo $?\n"
+    "cp a a; cp a ./../s/a; cp d a; cp a c none; cat a\n"
+    "cp a c d; ls d; mv d e; mv e/a e/c .; ls -l e a c\n"
+    "mv e e/f; mv none a; mv a e; ls e; mv e/a .\n"
+    "rmdir a; rm e; mkdir e/f; touch e/f/g; rmdir e; rm -r e; rm -f e; rm e; ls\n"
+    "cat none > out 2> errors; cat none 2>> errors; cat errors; echo $? 1>out; cat out\n"
+    "> empty; ls -l empty; < none\n"
+    "echo \"open; echo no\n"
+    "echo no; echo no || echo no\n"
+    "echo no && echo no\n"
+    "echo no | | echo no\n"
+    "echo no |\n"
+    "| echo no\n"
+    "& echo no\n"
+    "echo no >; echo no\n"
+    "echo 'echo in a script; cat < a; exit 7; echo no' > run; sh run; echo $?\n"
+    "sh none; echo $?\n"
+    "sleep 0.05; echo $?; sleep x; echo $?; echo -n x; echo y\n"
+    "echo one | cat | cat; echo 'two | three & four' \\| \\& | wc; echo five|grep six; echo $?\n"
+    "cat a | head -n 1 | grep -v second > c; cat c; ls | grep u | cat; wc a c\n"
+    "missing | echo last; echo $?; echo first | missing; echo $?; cat none | cat; echo $?\n"
+    "cat < none | wc; > empty | cat; cat < a | grep o | cat < c; echo no > c | cat; cat c\n"
+    "/bin/usertest lines | head -n 2; echo $?; /bin/usertest misbehave a | cat; echo $?\n"
+    "cat run | sh; echo $?; help | head -n 1; history | cat; ls | help; cd / | cat; pwd\n"
+    "sleep 0.05 & echo b & sleep 0.1; cat & echo c; missing & help & echo $?; jobs; fg\n"
+    "kill; kill %1; kill 0 x 1000000; echo $?; sleep 0.05 | cat &sleep 0.1 # &\n"
+    "grep; head -n x; echo $?; grep first a c; grep '' a | wc; grep a none; echo $?\n"
+    "cd /; rm -r /s; ls /s\n"
+    "cat\n"
+    "echo not run, but printed\n";
+
+static const char expected_output[] =
+    "one two three  \"four five 0 \" '6' \\n sev en abc \n"
+    "a\nb\nc\n"
+    "/s\n"
+    "first\nsecond\n"
+    "a\nc\nd\n"
+    "-         13 c\n\n.:\n-         13 a\n-         13 c\nd          0 d\n"
+    "a\nc\nd\nwith space\n.hidden\na\nc\nd\nwith space\n"
+    "cat: missing: no such file or directory\nfirst\nsecond\n"
+    "cat: missing: no such file or directory\n1\n"
+    "sh: command not found: missing\n127\n0\n"
+    "sh: /etc/motd: not a program that can be run\n126\n"
+    "cd: missing: no such file or directory\ncd: /etc/motd: not a directory\n/s\n"
+    "[9]\n139\n"
+    "cp: a and a are the same file\ncp: a and ./../s/a are the same file\n"
+    "cp: d: is a directory\ncp: none: not a directory\nfirst\nsecond\n"
+    "a\nc\n-         13 a\n-         13 c\n\ne:\n"
+    "mv: e to e/f: invalid argument\nmv: none to a: no such file or directory\na\n"
+    "rmdir: a: not a directory\nrm: e: is a directory\nrmdir: e: directory not empty\n"
+    "rm: e: no such file or directory\na\nc\n"
+    "cat: none: no such file or directory\ncat: none: no such file or directory\n0\n"
+    "-          0 empty\nsh: none: no such file or directory\n"
+    "sh: unmatched \"\n"
+    "sh: || is not supported\n"
+    "sh: && is not supported\n"
+    "sh: expected a command after |\n"
+    "sh: expected a command after |\n"
+    "sh: expected a command before |\n"
+    "sh: expected a command before &\n"
+    "sh: expected a file name after the redirection\n"
+    "in a script\nfirst\nsecond\n7\n"
+    "sh: none: no such file or directory\n127\n"
+    "0\nusage: sleep seconds\n2\nxy\n"
+    "one\n      1       7      23\n1\n"
+    "first\nout\nrun\n      2       2      13 a\n      1       1       6 c\n"
+    "      3       3      19 total\n"
+    "sh: command not found: missing\nlast\n0\nsh: command not found: missing\n127\n"
+    "cat: none: no such file or directory\n0\n"
+    "sh: none: no such file or directory\n      0       0       0\nfirst\nno\n"
+    "line 1\nline 2\n0\n0\n"
+    "in a script\nfirst\nsecond\n7\n"
+    "Files      ls [-a] [-l], cat, cp, mv, rm [-f] [-r], touch, mkdir, rmdir, pwd\n"
+    "sh: help can only be the start of a pipeline\nsh: cd cannot be used in a pipeline\n/s\n"
+    "b\nc\nsh: command not found: missing\nsh: help cannot run in the background\n1\n"
+    "fg: there are no jobs\n"
+    "usage: kill %job...\nkill: %1: no such job\nkill: 0: no such process\n"
+    "kill: x: no such process\nkill: 1000000: no such process\n1\n"
+    "usage: grep [-v] text [file...]\nusage: head [-n lines] [file...]\n2\n"
+    "a:first\n      2       2      13\ngrep: none: no such file or directory\n2\n"
+    "ls: /s: no such file or directory\n"
+    "echo not run, but printed\n";
+
+static void test_shell(void)
+{
+    create("/script", script);
+    int input = open("/script", O_RDONLY), output = open("/output", O_WRONLY | O_CREAT);
+    CHECK(input >= 0 && output >= 0);
+    char *const argv[] = { "sh", NULL };
+    const int fds[3] = { input, output, output };
+    int status = finish(spawn("/bin/sh", argv, fds));
+    close(input);
+    close(output);
+
+    static char found[8192];
+    input = open("/output", O_RDONLY);
+    int64_t length = read(input, found, sizeof(found) - 1);
+    close(input);
+    CHECK(length >= 0);
+    found[length] = '\0';
+    if (strcmp(found, expected_output) != 0) {
+        int same = 0;
+        while (found[same] && found[same] == expected_output[same])
+            same++;
+        printf("usertest: the output of the shell differs at %d, where it is:\n%s\n", same,
+               found + same);
+        exit(1);
+    }
+    CHECK(status == 0 && remove("/script") == 0 && remove("/output") == 0);
+    printf("usertest: shell ok\n");
+}
+
+static int parse_number(const char *text)
+{
+    int value = 0;
+    while (*text)
+        value = value * 10 + *text++ - '0';
+    return value;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) {
+        const char *mode = argv[1], *argument = argc > 2 ? argv[2] : "";
+        if (strcmp(mode, "arguments") == 0)
+            return check_arguments(argc, argv);
+        if (strcmp(mode, "misbehave") == 0)
+            return misbehave(argument);
+        if (strcmp(mode, "isolation") == 0)
+            return check_isolation(argument);
+        if (strcmp(mode, "flags") == 0)
+            return keep_flags_set();
+        if (strcmp(mode, "print") == 0) {
+            char directory[PATH_MAX];
+            getcwd(directory, sizeof(directory));
+            printf("%s in %s", argument, directory);
+            return 0;
+        }
+        if (strcmp(mode, "busy") == 0)
+            return be_busy(argument);
+        if (strcmp(mode, "fill") == 0)
+            return fill();
+        if (strcmp(mode, "write-pattern") == 0)
+            return write_pattern();
+        if (strcmp(mode, "read-pattern") == 0)
+            return read_pattern();
+        if (strcmp(mode, "records") == 0)
+            return write_records(argument[0]);
+        if (strcmp(mode, "lines") == 0) {
+            for (int i = 1;; i++)
+                printf("line %d\n", i);
+        }
+        if (strcmp(mode, "take-console") == 0)
+            return try_to_take_console();
+        if (strcmp(mode, "pass-on") == 0)
+            return pass_on();
+        if (strcmp(mode, "exit-after") == 0) {
+            sleep((uint64_t)parse_number(argument));
+            return parse_number(argument);
+        }
+        if (strcmp(mode, "orphans") == 0) {
+            start("exit-after", "0");
+            start("exit-after", "50");
+            sleep(10);
+            return 7;
+        }
+        return 1;
+    }
+
+    if (!in_foreground()) {
+        printf("usertest: this has to run in the foreground\n");
+        return 1;
+    }
+    test_arguments();
+    test_pointers();
+    test_faults();
+    test_isolation();
+    test_flags();
+    test_files();
+    test_bad_programs();
+    test_wait();
+    test_rename();
+    test_kill();
+    test_groups();
+    test_pipes();
+    test_console();
+    test_shell();
+    return 0;
+}

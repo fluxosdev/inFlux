@@ -1,0 +1,476 @@
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "abi/console.h"
+#include "abi/errno.h"
+#include "abi/syscall.h"
+#include "arch/x86_64/timer.h"
+#include "arch/x86_64/usermode.h"
+#include "drivers/console.h"
+#include "fs/pipe.h"
+#include "fs/vfs.h"
+#include "lib/string.h"
+#include "mm/heap.h"
+#include "mm/usercopy.h"
+#include "proc/process.h"
+#include "proc/thread.h"
+
+/*
+ * System calls. Everything that comes from the program is suspect. User addresses have the
+ * type uint64_t here, so that dereferencing one by accident does not compile.
+ */
+
+#define MAX_SLEEP (1ul << 40) /* milliseconds */
+
+/* --- Paths ----------------------------------------------------------------- */
+
+/* Copy a path and make it absolute. Returns 0 and a string to be freed, or an error. */
+static int get_path(uint64_t user_path, char **result)
+{
+    const char *directory = process_current()->working_directory;
+    size_t directory_length = strlen(directory);
+    char *path = kmalloc(directory_length + 1 + PATH_MAX);
+    if (!path)
+        return -ENOMEM;
+
+    char *relative = path + directory_length + 1;
+    int64_t length = copy_string_from_user(relative, user_path, PATH_MAX);
+    if (length <= 0) {
+        kfree(path);
+        return length < 0 ? (int)length : -ENOENT;
+    }
+    if (relative[0] == '/') {
+        memmove(path, relative, (size_t)length + 1);
+    } else {
+        memcpy(path, directory, directory_length);
+        path[directory_length] = '/';
+    }
+    *result = path;
+    return 0;
+}
+
+/* Resolve "." and ".." and drop superfluous slashes in an absolute path, in place. As there
+ * are no symbolic links, this does not change what it means. */
+static void normalise_path(char *path)
+{
+    char *end = path; /* of the result so far, which has no trailing slash */
+    const char *next = path;
+    while (*next) {
+        while (*next == '/')
+            next++;
+        size_t length = 0;
+        while (next[length] && next[length] != '/')
+            length++;
+        if (length == 2 && next[0] == '.' && next[1] == '.') {
+            while (end > path && *--end != '/')
+                ;
+        } else if (length > 0 && !(length == 1 && next[0] == '.')) {
+            *end++ = '/';
+            memmove(end, next, length);
+            end += length;
+        }
+        next += length;
+    }
+    if (end == path)
+        *end++ = '/';
+    *end = '\0';
+}
+
+/* --- Files ----------------------------------------------------------------- */
+
+static struct file *get_file(uint64_t fd)
+{
+    return fd < MAX_OPEN_FILES ? process_current()->files[fd] : NULL;
+}
+
+/* The first free file descriptor from `fd` on, or -EMFILE. */
+static int find_free_fd(int fd)
+{
+    while (fd < MAX_OPEN_FILES && process_current()->files[fd])
+        fd++;
+    return fd < MAX_OPEN_FILES ? fd : -EMFILE;
+}
+
+static int64_t sys_open(uint64_t user_path, uint64_t flags)
+{
+    int fd = find_free_fd(0);
+    if (fd < 0)
+        return fd;
+
+    char *path;
+    int error = get_path(user_path, &path);
+    if (error)
+        return error;
+    error = vfs_open(path, (int)flags, &process_current()->files[fd]);
+    kfree(path);
+    return error ? error : fd;
+}
+
+static int64_t sys_close(uint64_t fd)
+{
+    struct file *file = get_file(fd);
+    if (!file)
+        return -EBADF;
+    process_current()->files[fd] = NULL;
+    vfs_close(file);
+    return 0;
+}
+
+static int64_t sys_pipe(uint64_t user_fds)
+{
+    int fds[2];
+    fds[0] = find_free_fd(0);
+    fds[1] = fds[0] < 0 ? fds[0] : find_free_fd(fds[0] + 1);
+    if (fds[1] < 0)
+        return fds[1];
+
+    struct file *read_end, *write_end;
+    int error = pipe_open(&read_end, &write_end);
+    if (error)
+        return error;
+    if (!copy_to_user(user_fds, fds, sizeof(fds))) {
+        vfs_close(read_end);
+        vfs_close(write_end);
+        return -EFAULT;
+    }
+    process_current()->files[fds[0]] = read_end;
+    process_current()->files[fds[1]] = write_end;
+    return 0;
+}
+
+static int64_t sys_read(uint64_t fd, uint64_t user_buffer, uint64_t count)
+{
+    struct file *file = get_file(fd);
+    if (!file)
+        return -EBADF;
+    if (count > MAX_TRANSFER)
+        count = MAX_TRANSFER;
+    /* Check first, because data read from a file cannot be put back. */
+    if (!user_range_valid(user_buffer, count, true))
+        return -EFAULT;
+
+    void *buffer = kmalloc(count);
+    if (!buffer)
+        return -ENOMEM;
+    int64_t result = vfs_read(file, buffer, count);
+    if (result > 0 && !copy_to_user(user_buffer, buffer, (size_t)result))
+        result = -EFAULT;
+    kfree(buffer);
+    return result;
+}
+
+static int64_t sys_write(uint64_t fd, uint64_t user_buffer, uint64_t count)
+{
+    struct file *file = get_file(fd);
+    if (!file)
+        return -EBADF;
+    if (count > MAX_TRANSFER)
+        count = MAX_TRANSFER;
+
+    void *buffer = kmalloc(count);
+    if (!buffer)
+        return -ENOMEM;
+    int64_t result = -EFAULT;
+    if (copy_from_user(buffer, user_buffer, count))
+        result = vfs_write(file, buffer, count);
+    kfree(buffer);
+    return result;
+}
+
+static int64_t sys_read_directory(uint64_t fd, uint64_t user_entry)
+{
+    struct file *file = get_file(fd);
+    if (!file)
+        return -EBADF;
+    struct directory_entry entry;
+    if (!user_range_valid(user_entry, sizeof(entry), true))
+        return -EFAULT;
+    memset(&entry, 0, sizeof(entry)); /* the program gets to see all of it */
+    int result = vfs_read_directory(file, &entry);
+    if (result == 1 && !copy_to_user(user_entry, &entry, sizeof(entry)))
+        return -EFAULT;
+    return result;
+}
+
+static int64_t sys_mkdir(uint64_t user_path)
+{
+    char *path;
+    int error = get_path(user_path, &path);
+    if (error)
+        return error;
+    error = vfs_mkdir(path);
+    kfree(path);
+    return error;
+}
+
+static int64_t sys_remove(uint64_t user_path)
+{
+    char *path;
+    int error = get_path(user_path, &path);
+    if (error)
+        return error;
+    error = vfs_remove(path);
+    kfree(path);
+    return error;
+}
+
+static int64_t sys_rename(uint64_t user_old_path, uint64_t user_new_path)
+{
+    char *old_path, *new_path;
+    int error = get_path(user_old_path, &old_path);
+    if (error)
+        return error;
+    error = get_path(user_new_path, &new_path);
+    if (!error) {
+        error = vfs_rename(old_path, new_path);
+        kfree(new_path);
+    }
+    kfree(old_path);
+    return error;
+}
+
+static int64_t sys_stat(uint64_t user_path, uint64_t user_status)
+{
+    char *path;
+    int error = get_path(user_path, &path);
+    if (error)
+        return error;
+    struct file_status status;
+    memset(&status, 0, sizeof(status)); /* the program gets to see all of it */
+    error = vfs_stat(path, &status);
+    kfree(path);
+    if (!error && !copy_to_user(user_status, &status, sizeof(status)))
+        return -EFAULT;
+    return error;
+}
+
+static int64_t sys_chdir(uint64_t user_path)
+{
+    char *path;
+    int error = get_path(user_path, &path);
+    if (error)
+        return error;
+
+    struct file *directory;
+    error = vfs_open(path, O_RDONLY, &directory);
+    if (!error) {
+        if (directory->inode->type != INODE_DIRECTORY)
+            error = -ENOTDIR;
+        vfs_close(directory);
+    }
+    if (!error) {
+        normalise_path(path);
+        if (strlen(path) >= PATH_MAX)
+            error = -ENAMETOOLONG;
+    }
+    if (error) {
+        kfree(path);
+        return error;
+    }
+    struct process *process = process_current();
+    kfree(process->working_directory);
+    process->working_directory = path;
+    return 0;
+}
+
+static int64_t sys_getcwd(uint64_t user_buffer, uint64_t size)
+{
+    const char *path = process_current()->working_directory;
+    size_t length = strlen(path);
+    if (length >= size)
+        return -ENAMETOOLONG;
+    return copy_to_user(user_buffer, path, length + 1) ? (int64_t)length : -EFAULT;
+}
+
+/* --- The console ----------------------------------------------------------- */
+
+/* Returns 0 if the file is the console. */
+static int check_console(uint64_t fd)
+{
+    const struct file *file = get_file(fd);
+    if (!file)
+        return -EBADF;
+    return console_is(file) ? 0 : -ENOTTY;
+}
+
+static int64_t sys_console_info(uint64_t fd, uint64_t user_info)
+{
+    int error = check_console(fd);
+    if (error)
+        return error;
+    struct console_info info;
+    console_get_info(&info);
+    return copy_to_user(user_info, &info, sizeof(info)) ? 0 : -EFAULT;
+}
+
+static bool is_console_mode(uint64_t mode)
+{
+    return mode == CONSOLE_LINE_MODE || mode == CONSOLE_RAW_MODE;
+}
+
+static int64_t sys_console_mode(uint64_t fd, uint64_t mode)
+{
+    int error = check_console(fd);
+    if (error)
+        return error;
+    if (!is_console_mode(mode))
+        return -EINVAL;
+    return console_set_mode((enum console_mode)mode);
+}
+
+static int64_t sys_console_foreground(uint64_t fd, uint64_t user_group, uint64_t mode)
+{
+    int error = check_console(fd);
+    if (error)
+        return error;
+    int own_group = process_current()->group, group = (int)user_group;
+    if (group < 0 || !is_console_mode(mode))
+        return -EINVAL;
+    if (group == GROUP_INHERIT)
+        group = own_group;
+    return console_set_foreground(own_group, group, (enum console_mode)mode);
+}
+
+/* --- Processes ------------------------------------------------------------- */
+
+static int get_arguments(uint64_t user_argv, struct process_arguments *arguments)
+{
+    arguments->count = 0;
+    arguments->size = 0;
+    for (;; user_argv += sizeof(uint64_t)) {
+        uint64_t user_string;
+        if (!copy_from_user(&user_string, user_argv, sizeof(user_string)))
+            return -EFAULT;
+        if (!user_string)
+            return 0;
+        if (arguments->count == MAX_ARGUMENTS)
+            return -E2BIG;
+        int64_t length = copy_string_from_user(arguments->strings + arguments->size,
+                                               user_string,
+                                               MAX_ARGUMENT_BYTES - arguments->size);
+        if (length < 0)
+            return length == -ENAMETOOLONG ? -E2BIG : (int)length;
+        arguments->size += (size_t)length + 1;
+        arguments->count++;
+    }
+}
+
+static int get_standard_files(uint64_t user_fds, struct file *files[STANDARD_FILES])
+{
+    int fds[STANDARD_FILES] = { 0, 1, 2 };
+    if (user_fds && !copy_from_user(fds, user_fds, sizeof(fds)))
+        return -EFAULT;
+    for (int i = 0; i < STANDARD_FILES; i++) {
+        files[i] = get_file((uint64_t)fds[i]);
+        if (!files[i])
+            return -EBADF;
+    }
+    return 0;
+}
+
+static int64_t sys_spawn(uint64_t user_path, uint64_t user_argv, uint64_t user_fds,
+                         uint64_t group)
+{
+    struct file *files[STANDARD_FILES];
+    int error = get_standard_files(user_fds, files);
+    if (error)
+        return error;
+    char *path;
+    error = get_path(user_path, &path);
+    if (error)
+        return error;
+
+    int result = -ENOMEM;
+    struct process_arguments *arguments = kmalloc(sizeof(*arguments));
+    if (arguments) {
+        result = get_arguments(user_argv, arguments);
+        if (!result)
+            result = process_spawn(path, arguments, files,
+                                   process_current()->working_directory, (int)group);
+    }
+    kfree(arguments);
+    kfree(path);
+    return result;
+}
+
+static int64_t sys_wait(uint64_t id, uint64_t user_status, uint64_t flags)
+{
+    if (flags & ~(uint64_t)WAIT_NO_BLOCK)
+        return -EINVAL;
+    int status;
+    /* Check first, because the status can only be had once. */
+    if (user_status && !user_range_valid(user_status, sizeof(status), true))
+        return -EFAULT;
+    int result = process_wait((int)id, &status, !(flags & WAIT_NO_BLOCK));
+    if (result > 0 && user_status && !copy_to_user(user_status, &status, sizeof(status)))
+        return -EFAULT;
+    return result;
+}
+
+static int64_t dispatch(uint64_t number, const uint64_t *arguments)
+{
+    switch (number) {
+    case SYS_EXIT:
+        process_exit((int)(arguments[0] & 0xFF));
+    case SYS_YIELD:
+        thread_yield();
+        return 0;
+    case SYS_SLEEP:
+        /* The limit, about 35 years, keeps the arithmetic from overflowing. */
+        thread_sleep(arguments[0] < MAX_SLEEP ? arguments[0] : MAX_SLEEP);
+        return 0;
+    case SYS_UPTIME:
+        return (int64_t)(timer_ticks() * 1000 / TIMER_HZ);
+    case SYS_GETPID:
+        return process_current()->id;
+    case SYS_SPAWN:
+        return sys_spawn(arguments[0], arguments[1], arguments[2], arguments[3]);
+    case SYS_WAIT:
+        return sys_wait(arguments[0], arguments[1], arguments[2]);
+    case SYS_OPEN:
+        return sys_open(arguments[0], arguments[1]);
+    case SYS_CLOSE:
+        return sys_close(arguments[0]);
+    case SYS_READ:
+        return sys_read(arguments[0], arguments[1], arguments[2]);
+    case SYS_WRITE:
+        return sys_write(arguments[0], arguments[1], arguments[2]);
+    case SYS_READ_DIRECTORY:
+        return sys_read_directory(arguments[0], arguments[1]);
+    case SYS_MKDIR:
+        return sys_mkdir(arguments[0]);
+    case SYS_REMOVE:
+        return sys_remove(arguments[0]);
+    case SYS_CHDIR:
+        return sys_chdir(arguments[0]);
+    case SYS_GETCWD:
+        return sys_getcwd(arguments[0], arguments[1]);
+    case SYS_RENAME:
+        return sys_rename(arguments[0], arguments[1]);
+    case SYS_STAT:
+        return sys_stat(arguments[0], arguments[1]);
+    case SYS_KILL:
+        return process_kill_group((int)arguments[0]);
+    case SYS_CONSOLE_INFO:
+        return sys_console_info(arguments[0], arguments[1]);
+    case SYS_CONSOLE_MODE:
+        return sys_console_mode(arguments[0], arguments[1]);
+    case SYS_CONSOLE_FOREGROUND:
+        return sys_console_foreground(arguments[0], arguments[1], arguments[2]);
+    case SYS_PIPE:
+        return sys_pipe(arguments[0]);
+    default:
+        return -ENOSYS;
+    }
+}
+
+/* Called by syscall_entry in usermode.asm, with interrupts enabled. */
+int64_t syscall_dispatch(const struct syscall_frame *frame);
+
+int64_t syscall_dispatch(const struct syscall_frame *frame)
+{
+    int64_t result = dispatch(frame->number, frame->arguments);
+    process_check_killed();
+    return result;
+}
