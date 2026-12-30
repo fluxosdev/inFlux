@@ -90,7 +90,7 @@ _Noreturn void kmain(void)
     boot_info_init(&boot);
     terminal_init(&boot);
 
-    kprintf("\ninFlux v0.0.1 kernel\n");
+    kprintf("\ninFlux v0.0.2 kernel\n");
     kprintf("gdt: loaded, TSS active\n");
     kprintf("idt: %d vectors installed\n", IDT_VECTORS);
     kprintf("boot: %s %s, command line \"%s\"\n",
