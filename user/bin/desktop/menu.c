@@ -1,8 +1,8 @@
 #include "desktop.h"
 
 /*
- * The menu that comes with the right mouse button. Something can be chosen by clicking on it, or by
- * releasing the button there after the menu has been opened with it.
+ * The menu that comes with the right mouse button, or with a button on the screen. Something can be
+ * chosen by clicking on it, or by releasing the mouse button there after it has opened the menu.
  */
 
 #define ITEM_HEIGHT    22
@@ -16,6 +16,7 @@ static int item_count;
 static int selected; /* or -1 */
 static struct window *window;
 static struct area place; /* with a width of 0 if there is no menu */
+static struct area opened_by; /* the button on the screen, whose size is 0 if there is none */
 static uint64_t opened_at;
 
 bool menu_is_open(void)
@@ -32,8 +33,8 @@ static int item_y(int index)
     return y;
 }
 
-void menu_open(int x, int y, const struct menu_item new_items[], int count,
-               struct window *new_window)
+void menu_open_at(struct area button, const struct menu_item new_items[], int count,
+                  struct window *new_window)
 {
     menu_close();
     if (count > MAX_MENU_ITEMS)
@@ -42,6 +43,7 @@ void menu_open(int x, int y, const struct menu_item new_items[], int count,
     item_count = count;
     window = new_window;
     selected = -1;
+    opened_by = button;
     opened_at = uptime();
 
     int width = 0;
@@ -52,17 +54,34 @@ void menu_open(int x, int y, const struct menu_item new_items[], int count,
     }
     width += TEXT_X + 28;
     int height = item_y(count) + EDGE;
+    int x = button.x, y = button.y + button.height;
     if (x + width > screen_width)
         x = screen_width - width;
     if (y + height > screen_height)
-        y -= height;
+        y = button.y - height;
     place = (struct area){ x < 0 ? 0 : x, y < 0 ? 0 : y, width, height };
     draw_later(place);
+    draw_later(opened_by);
+}
+
+void menu_open(int x, int y, const struct menu_item new_items[], int count,
+               struct window *new_window)
+{
+    menu_open_at((struct area){ x, y, 0, 0 }, new_items, count, new_window);
+}
+
+bool menu_belongs_to(struct area button)
+{
+    return menu_is_open() && opened_by.width > 0 && opened_by.x == button.x &&
+           opened_by.y == button.y;
 }
 
 void menu_close(void)
 {
+    if (!menu_is_open())
+        return;
     draw_later(place);
+    draw_later(opened_by);
     place.width = 0;
 }
 
@@ -133,7 +152,7 @@ void menu_key(const struct key *key)
     }
 }
 
-void menu_pointer(const struct pointer *pointer)
+bool menu_pointer(const struct pointer *pointer)
 {
     bool inside = area_contains(place, pointer->x, pointer->y);
     int index = -1;
@@ -143,9 +162,12 @@ void menu_pointer(const struct pointer *pointer)
             index = i;
     }
     select(index);
-    if (pointer->action == POINTER_PRESSED && !inside)
+    if (pointer->action == POINTER_PRESSED && !inside) {
         menu_close();
-    else if (pointer->action == POINTER_RELEASED && selected >= 0 &&
-             (pointer->button == BUTTON_LEFT || uptime() - opened_at > HOLD_TIME))
+        return area_contains(opened_by, pointer->x, pointer->y);
+    }
+    if (pointer->action == POINTER_RELEASED && selected >= 0 &&
+        (pointer->button == BUTTON_LEFT || uptime() - opened_at > HOLD_TIME))
         choose();
+    return true;
 }

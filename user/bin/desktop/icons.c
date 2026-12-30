@@ -1,13 +1,13 @@
 #include "desktop.h"
 
 /*
- * The icons are from the Tango project; see /usr/share/icons/README. They are in the format PAM: a
+ * Most icons are from the Tango project; see /usr/share/icons/README. They are in the format PAM: a
  * few lines of text that end with ENDHDR, and then red, green, blue and opacity of every pixel, one
  * byte each.
  */
 
 #define DIRECTORY "/usr/share/icons"
-#define MAX_SIZE  32
+#define MAX_SIZE  48
 
 static const char *const file_names[ICON_COUNT] = {
     [ICON_TERMINAL] = "utilities-terminal",
@@ -31,9 +31,10 @@ static const char *const file_names[ICON_COUNT] = {
     [ICON_TEXT] = "text-x-generic",
     [ICON_WARNING] = "dialog-warning",
     [ICON_ERROR] = "dialog-error",
+    [ICON_LOGO] = "influx-logo",
 };
 
-static const int sizes[ICON_SIZES] = { 16, 24, 32 };
+static const int sizes[ICON_SIZES] = { 16, 24, 32, 48 };
 
 /* NULL if there is no such file, as not all icons are there in all sizes. */
 static uint8_t *icons[ICON_COUNT][ICON_SIZES];

@@ -40,9 +40,11 @@ static struct area title_of(const struct window *window)
                           TITLE_HEIGHT };
 }
 
-/* The topmost window at a place, or NULL. */
+/* The topmost window at a place, or NULL. The dock is above all of them. */
 static struct window *window_at(int x, int y)
 {
+    if (area_contains(dock_area(), x, y))
+        return NULL;
     struct window *window = top;
     while (window && !area_contains(window->frame, x, y))
         window = window->below;
@@ -304,8 +306,8 @@ void window_open(struct window *window, const struct window_type *type, int widt
     }
     if (x + width > screen_width)
         x = screen_width - width;
-    if (y + height > screen_height)
-        y = screen_height - height;
+    if (y + height > dock_area().y)
+        y = dock_area().y - height;
 
     struct window *old = top;
     *window = (struct window){
@@ -367,13 +369,14 @@ static void set_frame(struct window *window, struct area frame)
     }
 }
 
-/* The title bar must not get out of reach. */
+/* The title bar must not get out of reach, or behind the dock. */
 static void move_to(struct window *window, int x, int y)
 {
-    struct area frame = window->frame;
+    struct area frame = window->frame, dock = dock_area();
     int min_x = 60 - frame.width, max_x = screen_width - 60;
-    int max_y = screen_height - BORDER - TITLE_HEIGHT;
     frame.x = x < min_x ? min_x : x > max_x ? max_x : x;
+    bool beside_dock = frame.x + frame.width >= dock.x + dock.width + 60;
+    int max_y = (beside_dock ? screen_height : dock.y) - BORDER - TITLE_HEIGHT;
     frame.y = y < 0 ? 0 : y > max_y ? max_y : y;
     set_frame(window, frame);
 }
@@ -391,6 +394,7 @@ static int limit_size(int size, int minimum, int maximum, int step, int border)
     return size + border;
 }
 
+/* Windows start above the dock, as they would be partly behind it otherwise. */
 static void fit_to_screen(struct window *window)
 {
     const struct window_type *type = window->type;
@@ -398,8 +402,8 @@ static void fit_to_screen(struct window *window)
     if (frame.width > screen_width)
         frame.width = limit_size(screen_width, type->min_width, type->max_width, type->step_x,
                                  2 * BORDER);
-    if (frame.height > screen_height)
-        frame.height = limit_size(screen_height, type->min_height, type->max_height, type->step_y,
+    if (frame.height > dock_area().y)
+        frame.height = limit_size(dock_area().y, type->min_height, type->max_height, type->step_y,
                                   2 * BORDER + TITLE_HEIGHT);
     set_frame(window, frame);
 }
@@ -514,6 +518,8 @@ static void release(const struct pointer *pointer)
         draw_later(button_of(window));
         if (inside)
             window_close(window);
+    } else if (action == RESIZING) { /* that can bring the title bar out of reach */
+        move_to(window, window->frame.x, window->frame.y);
     }
     action = NOTHING;
     used = NULL;

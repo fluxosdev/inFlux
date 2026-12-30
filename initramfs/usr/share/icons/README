@@ -1,13 +1,13 @@
-These icons are from the Tango Desktop Project, which has released them into the public domain. They
-come from the collection at
+Most of these icons are from the Tango Desktop Project, which has released them into the public
+domain. They come from the collection at
 
     https://commons.wikimedia.org/wiki/Tango_icons
 
 where their names start with a capital letter. "go-home" is Go-home-2.svg there, and "edit-delete"
-is Edit-delete-2.svg.
+is Edit-delete-2.svg. Only "influx-logo" is not from there: it is the logo of inFlux itself.
 
-They were made smaller to 16, 24 and 32 pixels, which are the names of the directories, and are in
-the format PAM: some lines of text, and then red, green, blue and opacity of each pixel. Many
+They were made smaller to 16, 24, 32 and 48 pixels, which are the names of the directories, and are
+in the format PAM: some lines of text, and then red, green, blue and opacity of each pixel. Many
 programs for images can read and write that, for example ImageMagick:
 
     magick icon.svg -resize 32x32 -background none -gravity center -extent 32x32 icon.pam

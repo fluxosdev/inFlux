@@ -57,7 +57,11 @@ To build with a cross compiler, set its prefix, such as `make CROSS_COMPILE=x86_
 
 ## Desktop
 
-A click with the right mouse button on the desktop opens a menu:
+The dock in the bottom left corner has three buttons. The first one, with the logo of inFlux, opens
+a menu with the programs, and to shut down or restart the computer. The others open the file manager
+and a terminal. It is always above the windows.
+
+A click with the right mouse button on the desktop opens a menu as well:
 
 | | |
 | --- | --- |
@@ -158,7 +162,8 @@ but programs that use the stick get errors, and its directory has to be unmounte
 
 **Desktop**
 - One program in user mode, which draws everything itself, and only draws what has changed
-- Windows that can be moved, resized and overlap, terminals, a file manager and a viewer for text
+- Windows that can be moved, resized and overlap, a dock, terminals, a file manager and a viewer for
+  text
 - The kernel gives it the screen, passes on keys and the mouse, and does the work of a terminal for
   each window. Mice can be PS/2 or USB ones
 
@@ -254,7 +259,8 @@ own licenses:
   top of that file.
 - The fonts of the desktop in `user/bin/desktop/fonts.c` are Helvetica from the X Window System, by
   Adobe and Digital Equipment Corporation, also under the terms at the top of the file.
-- The icons in `initramfs/usr/share/icons` are from the Tango Desktop Project, which has released
-  them into the [public domain](https://commons.wikimedia.org/wiki/Tango_icons).
+- The icons in `initramfs/usr/share/icons`, except for the logo of inFlux, are from the Tango
+  Desktop Project, which has released them into the
+  [public domain](https://commons.wikimedia.org/wiki/Tango_icons).
 - Limine is downloaded during the build and is part of the finished image. If you pass on
   `build/influx.iso`, include its license, `third_party/limine/LICENSE`.

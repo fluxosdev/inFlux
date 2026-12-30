@@ -2,44 +2,11 @@
 
 /* --- The menu of the desktop ----------------------------------------------- */
 
-static void open_terminal(struct window *window)
-{
-    (void)window;
-    terminal_open_shell("/");
-}
-
-static void open_files(struct window *window)
-{
-    (void)window;
-    files_open("/");
-}
-
-static void use_power(enum power_action action)
-{
-    char message[128];
-    int error = power(action); /* this only returns if it fails */
-    snprintf(message, sizeof(message), "The computer cannot be %s: %s.",
-             action == POWER_OFF ? "switched off" : "restarted", error_text(error));
-    dialog_error(NULL, message);
-}
-
-static void shut_down(struct window *window)
-{
-    (void)window;
-    use_power(POWER_OFF);
-}
-
-static void restart(struct window *window)
-{
-    (void)window;
-    use_power(POWER_RESTART);
-}
-
 static const struct menu_item menu[] = {
-    { "Terminal", ICON_TERMINAL, open_terminal, false, false },
-    { "Files", ICON_FILES, open_files, false, false },
-    { "Shut Down", ICON_SHUT_DOWN, shut_down, false, true },
-    { "Restart", ICON_RESTART, restart, false, false },
+    { "Terminal", ICON_TERMINAL, action_terminal, false, false },
+    { "Files", ICON_FILES, action_files, false, false },
+    { "Shut Down", ICON_SHUT_DOWN, action_shut_down, false, true },
+    { "Restart", ICON_RESTART, action_restart, false, false },
 };
 
 /* --- The pointer ----------------------------------------------------------- */
@@ -219,13 +186,12 @@ static void handle_key(const struct event *event)
 
 static void send_pointer(const struct pointer *pointer)
 {
-    if (menu_is_open()) {
-        menu_pointer(pointer);
-        /* A click beside the menu closes it, and then does what it would do without it. */
-        if (menu_is_open() || pointer->action != POINTER_PRESSED)
-            return;
-    }
-    if (!windows_pointer(pointer) && pointer->action == POINTER_PRESSED &&
+    /* A click beside the menu closes it, and then does what it would do without it. */
+    if (menu_is_open() && menu_pointer(pointer))
+        return;
+    if (!dock_is_used() && windows_pointer(pointer))
+        return;
+    if (!dock_pointer(pointer) && pointer->action == POINTER_PRESSED &&
         pointer->button == BUTTON_RIGHT)
         menu_open(pointer->x, pointer->y, menu, sizeof(menu) / sizeof(menu[0]), NULL);
 }
@@ -300,6 +266,7 @@ static void handle_event(const struct event *event)
 static void draw(struct area area)
 {
     windows_draw(area);
+    dock_draw(area);
     menu_draw(area);
 }
 

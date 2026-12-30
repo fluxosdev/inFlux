@@ -3,9 +3,9 @@
 #include <influx.h>
 
 /*
- * The desktop: windows, a menu, terminals and a file manager, all in one program. It keeps a
- * picture of the whole screen in memory. What has changed is drawn again there, from the bottom to
- * the top, and then copied to the screen.
+ * The desktop: windows, a dock, menus, terminals and a file manager, all in one program. It keeps
+ * a picture of the whole screen in memory. What has changed is drawn again there, from the bottom
+ * to the top, and then copied to the screen.
  */
 
 /* --- draw.c ---------------------------------------------------------------- */
@@ -125,6 +125,7 @@ enum icon_name {
     ICON_TEXT,
     ICON_WARNING,
     ICON_ERROR,
+    ICON_LOGO,
     ICON_COUNT,
 };
 
@@ -132,6 +133,7 @@ enum icon_size {
     ICON_SMALL,  /* 16 pixels, for menus */
     ICON_MEDIUM, /* 24, for buttons */
     ICON_LARGE,  /* 32, for files and messages */
+    ICON_HUGE,   /* 48, for the dock */
     ICON_SIZES,
 };
 
@@ -254,12 +256,42 @@ struct menu_item {
 
 /* Show a menu at a position on the screen. `window` is just passed on to the actions. */
 void menu_open(int x, int y, const struct menu_item items[], int count, struct window *window);
+
+/* The same below a button, or above it if there is no room. The button closes the menu again. */
+void menu_open_at(struct area button, const struct menu_item items[], int count,
+                  struct window *window);
+
+/* Whether the menu that is open now has been opened by that. */
+bool menu_belongs_to(struct area button);
+
 void menu_close(void);
 bool menu_is_open(void);
 
 void menu_draw(struct area area);
 void menu_key(const struct key *key);
-void menu_pointer(const struct pointer *pointer);
+
+/* Returns false if this is a click beside the menu, which has closed it. */
+bool menu_pointer(const struct pointer *pointer);
+
+/* --- dock.c ---------------------------------------------------------------- */
+
+/* Where it is on the screen. Windows can be there too, but below it. */
+struct area dock_area(void);
+void dock_draw(struct area area);
+
+/* Returns false if the pointer is somewhere else. */
+bool dock_pointer(const struct pointer *pointer);
+
+/* Whether one of its buttons is held down. Then it has to get everything until the release. */
+bool dock_is_used(void);
+
+/* --- actions.c ------------------------------------------------------------- */
+
+/* For menus and the dock. None of these needs the window. */
+void action_files(struct window *window);
+void action_terminal(struct window *window);
+void action_shut_down(struct window *window);
+void action_restart(struct window *window);
 
 /* --- widgets.c ------------------------------------------------------------- */
 
