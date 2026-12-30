@@ -107,6 +107,21 @@ static void set_name(struct process *process, const char *path)
     memcpy(process->name, name, length); /* the rest is zero already */
 }
 
+static int inherit_directory(struct process *process)
+{
+    const struct process *parent = process_current();
+    const char *path = parent ? parent->working_directory : "/";
+    process->working_directory = kmalloc(strlen(path) + 1);
+    if (!process->working_directory)
+        return -ENOMEM;
+    strcpy(process->working_directory, path);
+    if (!parent)
+        return vfs_open(path, O_RDONLY, &process->directory);
+    vfs_share(parent->directory); /* the path may not lead there any more */
+    process->directory = parent->directory;
+    return 0;
+}
+
 static int load_program(struct process *process, const char *path,
                         const struct process_arguments *arguments)
 {
@@ -185,6 +200,9 @@ static void free_resources(struct process *process)
             vfs_close(process->files[i]);
         process->files[i] = NULL;
     }
+    if (process->directory)
+        vfs_close(process->directory);
+    process->directory = NULL;
     kfree(process->working_directory);
     process->working_directory = NULL;
     if (process->space.root)
@@ -215,8 +233,7 @@ static int start(struct process *process, int group)
 }
 
 int process_spawn(const char *path, const struct process_arguments *arguments,
-                  struct file *const files[STANDARD_FILES], const char *working_directory,
-                  int group)
+                  struct file *const files[STANDARD_FILES], int group)
 {
     if (group < GROUP_FOREGROUND)
         return -EINVAL;
@@ -230,13 +247,10 @@ int process_spawn(const char *path, const struct process_arguments *arguments,
         process->files[i] = files[i];
     }
 
-    int error = -ENOMEM;
-    process->working_directory = kmalloc(strlen(working_directory) + 1);
-    if (process->working_directory) {
-        strcpy(process->working_directory, working_directory);
-        if (address_space_create(&process->space))
-            error = load_program(process, path, arguments);
-    }
+    int error = inherit_directory(process);
+    if (!error)
+        error = address_space_create(&process->space) ? load_program(process, path, arguments)
+                                                      : -ENOMEM;
     int id = error ? error : start(process, group);
     if (id < 0) {
         free_resources(process);

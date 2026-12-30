@@ -25,6 +25,7 @@ struct process {
     /* Used only by the process itself. */
     struct file *files[MAX_OPEN_FILES];
     char *working_directory; /* a normalised absolute path, on the heap */
+    struct file *directory;  /* the same, kept open so that nobody can unmount it */
 
     /* Protected by the lock in process.c. A process that has exited is kept until its
      * parent asks for the status, or is gone itself. */
@@ -53,13 +54,13 @@ int process_add_argument(struct process_arguments *arguments, const char *argume
 
 /*
  * Start the program in the file `path`. It gets references of its own to `files` as its
- * standard files. Its parent is the calling process, or the kernel if there is none. For
- * `group` see GROUP_INHERIT. Returns the id of the new process or a negated error number, which
- * is -ESRCH if there is no such group.
+ * standard files. Its parent is the calling process, whose working directory it inherits, or the
+ * kernel if there is none, and then it starts in the root directory. For `group` see
+ * GROUP_INHERIT. Returns the id of the new process or a negated error number, which is -ESRCH if
+ * there is no such group.
  */
 int process_spawn(const char *path, const struct process_arguments *arguments,
-                  struct file *const files[STANDARD_FILES], const char *working_directory,
-                  int group);
+                  struct file *const files[STANDARD_FILES], int group);
 
 /* Wait until a child exits: the one with the given id, or any if it is -1. Returns its id,
  * -ECHILD if there is no such child, or -EINTR if the calling process is being killed. Without

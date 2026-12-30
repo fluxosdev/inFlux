@@ -259,22 +259,24 @@ static int64_t sys_chdir(uint64_t user_path)
 
     struct file *directory;
     error = vfs_open(path, O_RDONLY, &directory);
-    if (!error) {
-        if (directory->inode->type != INODE_DIRECTORY)
-            error = -ENOTDIR;
-        vfs_close(directory);
-    }
-    if (!error) {
-        normalise_path(path);
-        if (strlen(path) >= PATH_MAX)
-            error = -ENAMETOOLONG;
-    }
     if (error) {
         kfree(path);
         return error;
     }
+    normalise_path(path);
+    if (directory->inode->type != INODE_DIRECTORY)
+        error = -ENOTDIR;
+    else if (strlen(path) >= PATH_MAX)
+        error = -ENAMETOOLONG;
+    if (error) {
+        vfs_close(directory);
+        kfree(path);
+        return error;
+    }
     struct process *process = process_current();
+    vfs_close(process->directory);
     kfree(process->working_directory);
+    process->directory = directory;
     process->working_directory = path;
     return 0;
 }
@@ -460,8 +462,7 @@ static int64_t sys_spawn(uint64_t user_path, uint64_t user_argv, uint64_t user_f
     if (arguments) {
         result = get_arguments(user_argv, arguments);
         if (!result)
-            result = process_spawn(path, arguments, files,
-                                   process_current()->working_directory, (int)group);
+            result = process_spawn(path, arguments, files, (int)group);
     }
     kfree(arguments);
     kfree(path);

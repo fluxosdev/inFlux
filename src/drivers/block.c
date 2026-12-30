@@ -100,15 +100,15 @@ void block_remove(struct block_device *disk)
 {
     mutex_lock(&lock);
     disk->removed = true;
-    mutex_unlock(&lock);
-    block_remove_partitions(disk);
-    mutex_lock(&lock);
-    bool unused = !disk->open; /* otherwise block_close() does the rest */
-    if (unused)
+    /* If it is open, block_close() takes it off the list, which can be at any time from here on.
+     * Either way we have a reference, so that it still exists while we need it. */
+    if (disk->open)
+        disk->references++;
+    else
         take_off_list(disk);
     mutex_unlock(&lock);
-    if (unused)
-        block_put(disk);
+    block_remove_partitions(disk);
+    block_put(disk);
 }
 
 void block_add_partition(struct block_device *disk, unsigned number, uint64_t first_sector,

@@ -74,7 +74,7 @@ _Noreturn static void run_init(void)
     if (error)
         panic("Cannot open the console (error %d)", -error);
     struct file *files[STANDARD_FILES] = { console, console, console };
-    int pid = process_spawn("/bin/init", &arguments, files, "/", GROUP_FOREGROUND);
+    int pid = process_spawn("/bin/init", &arguments, files, GROUP_FOREGROUND);
     if (pid < 0)
         panic("Cannot start /bin/init (error %d)", -pid);
     vfs_close(console);

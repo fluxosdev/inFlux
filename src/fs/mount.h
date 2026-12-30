@@ -32,7 +32,8 @@ struct file_system {
  * absolute and normalised. `flags` is 0 or MOUNT_READ_ONLY. */
 int mount_disk(const char *device, const char *path, int flags);
 
-/* Undo that. Fails with -EBUSY while something there is still in use. */
+/* Undo that. Fails with -EBUSY while something there is still in use, which can also be a
+ * directory that a process works in. */
 int unmount(const char *path);
 
 /* Mount a directory that already is part of a file system in a second place, taking over the

@@ -70,7 +70,8 @@ int pipe(int fds[2]);
 
 /* Disks; see abi/disk.h. The first one describes a disk or partition, counted from 0, and returns
  * 1, or 0 if there are no more. The others make the files on one appear in a directory, with
- * 0 or MOUNT_READ_ONLY as flags, and undo that. */
+ * 0 or MOUNT_READ_ONLY as flags, and undo that. The latter fails with -EBUSY while a file there is
+ * open or the working directory of a process is there. */
 int disk_info(unsigned index, struct disk_info *info);
 int mount(const char *disk, const char *directory, int flags);
 int unmount(const char *directory);

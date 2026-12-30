@@ -654,6 +654,43 @@ static void test_kill(void)
     printf("usertest: kill ok\n");
 }
 
+/* --- Working directories in use ------------------------------------------ */
+
+/* Find a disc that is not mounted, which normally is the one that the system started from. */
+static bool find_disc(struct disk_info *disk)
+{
+    for (unsigned i = 0; disk_info(i, disk) == 1; i++) {
+        if (disk->type == DISK_OPTICAL && disk->size > 0 && !disk->path[0])
+            return true;
+    }
+    return false;
+}
+
+static void test_directory_in_use(void)
+{
+    /* One that is gone is of little use, but does not keep us from starting programs. */
+    CHECK(mkdir("/gone") == 0 && chdir("/gone") == 0 && remove("/gone") == 0);
+    CHECK(open("file", O_WRONLY | O_CREAT) == -ENOENT);
+    CHECK(finish(start("exit-after", "0")) == 0 && chdir("..") == -ENOENT && chdir("/") == 0);
+
+    static struct disk_info disk;
+    if (!find_disc(&disk)) {
+        printf("usertest: directories in use skipped, as there is no disc\n");
+        return;
+    }
+    CHECK(mkdir("/disc") == 0 && mount(disk.name, "/disc", 0) == 0);
+    CHECK(chdir("/disc") == 0 && unmount("/disc") == -EBUSY && unmount(".") == -EBUSY);
+    CHECK(chdir("boot") == 0 && unmount("/disc") == -EBUSY);
+    CHECK(chdir("missing") == -ENOENT && unmount("/disc") == -EBUSY);
+
+    /* Another process that has inherited it keeps it in use until it exits. */
+    int pid = start_in_group("exit-after", "60000", GROUP_NEW);
+    CHECK(chdir("/") == 0 && unmount("/disc") == -EBUSY);
+    CHECK(kill(pid) == 0 && finish(pid) == STATUS_KILLED);
+    CHECK(unmount("/disc") == 0 && chdir("/disc/boot") == -ENOENT && remove("/disc") == 0);
+    printf("usertest: directories in use ok\n");
+}
+
 /* --- Process groups ------------------------------------------------------ */
 
 static void test_groups(void)
@@ -1489,6 +1526,7 @@ int main(int argc, char **argv)
     test_wait();
     test_rename();
     test_kill();
+    test_directory_in_use();
     test_groups();
     test_pipes();
     test_console();

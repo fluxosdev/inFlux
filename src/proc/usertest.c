@@ -31,7 +31,7 @@ static void run_program(const char *mode, const char *argument)
     if (console_open(&console) != 0)
         panic("usertest: cannot open the console");
     struct file *files[STANDARD_FILES] = { console, console, console };
-    int pid = process_spawn("/bin/usertest", &arguments, files, "/", GROUP_FOREGROUND);
+    int pid = process_spawn("/bin/usertest", &arguments, files, GROUP_FOREGROUND);
     vfs_close(console);
     if (pid < 0)
         panic("usertest: cannot start /bin/usertest (error %d)", -pid);

@@ -70,6 +70,9 @@ hdc     cdrom     5.1 MiB             /cd (iso9660, read-only)
 influx / % umount /mnt
 ```
 
+`umount` says `in use` while a program has a file on the disk open, or while the shell or another
+program is in one of its directories. `cd /` gets the shell out of there.
+
 Changes are written right away, so nothing is lost if you close QEMU without `umount`. While it is
 not running, you can also access the disk from Linux, for example with
 `mcopy -i disk.img ::/note.txt .` from the package `mtools`. After `make run-uefi` there is also a
