@@ -39,6 +39,28 @@ enum syscall_number {
     SYS_MOUNT,     /* (const char *disk, const char *directory, int flags) */
     SYS_UNMOUNT,   /* (const char *directory) */
     SYS_FORMAT,    /* (const char *disk, const char *label, int flags) */
+
+    SYS_GROW,      /* (size_t size) -> address of that much more memory, after what was there */
+    SYS_POWER,     /* (enum power_action action) */
+
+    /* See display.h. The colours are 0xRRGGBB, for the whole screen row by row, of which only the
+     * area is drawn. The timeout is in milliseconds, and there is none if it is negative. */
+    SYS_DISPLAY_OPEN,  /* (struct display_info *info) -> fd */
+    SYS_DISPLAY_DRAW,  /* (int fd, const uint32_t *colours, const struct display_area *area) */
+    SYS_DISPLAY_EVENT, /* (int fd, struct event *event, int64_t timeout) -> 1, or 0 if none */
+
+    /* See terminal.h. Row 0 is the first one on the screen, and those before are negative. */
+    SYS_TERMINAL_OPEN,   /* (int columns, int rows, int fds[2]), for the window and the console */
+    SYS_TERMINAL_RESIZE, /* (int fd, int columns, int rows) */
+    SYS_TERMINAL_READ,   /* (int fd, int first_row, int row_count, struct terminal_cell *cells,
+                            struct terminal_state *state) */
+};
+
+/* For SYS_POWER. All that has been written to disks is there before it happens. Switching off
+ * fails with -ENOSYS if the computer cannot do that by itself. */
+enum power_action {
+    POWER_OFF,
+    POWER_RESTART,
 };
 
 /* One read or write transfers at most this much; the rest takes another call. */

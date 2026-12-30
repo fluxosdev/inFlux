@@ -2,6 +2,9 @@
 
 #include <stddef.h>
 
+#include "drivers/input.h"
+#include "lib/string.h"
+
 #define SCANCODE_CTRL        0x1D
 #define SCANCODE_LEFT_SHIFT  0x2A
 #define SCANCODE_RIGHT_SHIFT 0x36
@@ -47,8 +50,7 @@ static void handle_extended_key(struct keys *keys, uint8_t key, bool pressed)
     if (key == SCANCODE_CTRL)
         keys->right_ctrl = pressed;
     else if (pressed && extended_keys[key])
-        for (const char *c = extended_keys[key]; *c; c++)
-            keys->typed(*c);
+        input_typed(extended_keys[key], strlen(extended_keys[key]));
 }
 
 static void handle_key(struct keys *keys, uint8_t key, bool pressed)
@@ -82,7 +84,7 @@ static void handle_key(struct keys *keys, uint8_t key, bool pressed)
     /* Ctrl clears the upper bits of @, A-Z, [, \, ], ^ and _, in either case. */
     if ((keys->left_ctrl || keys->right_ctrl) && c >= '@' && c <= '~')
         c &= 0x1F;
-    keys->typed(c);
+    input_typed(&c, 1);
 }
 
 void keys_handle(struct keys *keys, uint8_t scancode, bool extended, bool pressed)

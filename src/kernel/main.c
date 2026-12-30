@@ -5,15 +5,16 @@
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/irq.h"
 #include "arch/x86_64/pci.h"
+#include "arch/x86_64/power.h"
 #include "arch/x86_64/timer.h"
 #include "arch/x86_64/usermode.h"
 #include "drivers/ahci.h"
 #include "drivers/block.h"
 #include "drivers/console.h"
 #include "drivers/ide.h"
-#include "drivers/keyboard.h"
+#include "drivers/ps2.h"
+#include "drivers/screen.h"
 #include "drivers/serial.h"
-#include "drivers/terminal.h"
 #include "drivers/usb/usb.h"
 #include "fs/disktest.h"
 #include "fs/fstest.h"
@@ -24,6 +25,7 @@
 #include "kernel/crashtest.h"
 #include "kernel/panic.h"
 #include "lib/kprintf.h"
+#include "lib/string.h"
 #include "mm/memtest.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
@@ -56,7 +58,7 @@ static void find_devices(void)
     pci_init();
     ide_init();
     ahci_init();
-    usb_init(console_input);
+    usb_init();
     struct block_device *disk = block_get(0);
     if (!disk)
         kprintf("block: no disks found\n");
@@ -68,6 +70,8 @@ _Noreturn static void run_init(void)
 {
     static struct process_arguments arguments;
     process_add_argument(&arguments, "init");
+    if (strcmp(boot.cmdline, "text") == 0)
+        process_add_argument(&arguments, "text");
 
     struct file *console;
     int error = console_open(&console);
@@ -92,7 +96,7 @@ _Noreturn void kmain(void)
     idt_init();
     interrupt_register(VECTOR_BREAKPOINT, on_breakpoint);
     boot_info_init(&boot);
-    terminal_init(&boot);
+    screen_init(&boot);
 
     kprintf("\ninFlux v0.0.2 kernel\n");
     kprintf("gdt: loaded, TSS active\n");
@@ -119,8 +123,9 @@ _Noreturn void kmain(void)
     irq_init();
     sched_init();
     timer_init();
-    keyboard_init(console_input);
-    terminal_start();
+    power_init(&boot);
+    ps2_init();
+    screen_start();
     interrupts_enable();
 
     mount_root();

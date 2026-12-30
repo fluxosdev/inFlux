@@ -57,9 +57,6 @@ _Static_assert(sizeof(struct program_header) == 56, "ELF program header layout")
 
 #define MAX_PROGRAM_HEADERS 16
 
-/* Programs end below the stack, with an unmapped page in between. */
-#define PROGRAM_END (USER_STACK_BASE - PAGE_SIZE)
-
 static int read_exactly(struct file *file, void *buffer, size_t size, uint64_t offset)
 {
     int64_t count = vfs_read_at(file, buffer, size, offset);
@@ -80,12 +77,10 @@ static bool is_supported(const struct elf_header *header)
 static int load_segment(struct file *file, struct address_space *space,
                         const struct program_header *segment, uint8_t *buffer)
 {
-    if (segment->memory_size == 0)
-        return 0;
     /* In this order, none of the sums can overflow. */
     if (segment->file_size > segment->memory_size || segment->address < USER_BASE ||
-        segment->address >= PROGRAM_END ||
-        segment->memory_size > PROGRAM_END - segment->address)
+        segment->address >= USER_PROGRAM_END ||
+        segment->memory_size > USER_PROGRAM_END - segment->address)
         return -ENOEXEC;
 
     uint64_t start = align_down(segment->address, PAGE_SIZE);
@@ -121,7 +116,7 @@ static int load_segment(struct file *file, struct address_space *space,
     return 0;
 }
 
-int elf_load(struct file *file, struct address_space *space, uint64_t *entry)
+int elf_load(struct file *file, struct address_space *space, uint64_t *entry, uint64_t *end)
 {
     struct elf_header header;
     int error = read_exactly(file, &header, sizeof(header), 0);
@@ -133,12 +128,17 @@ int elf_load(struct file *file, struct address_space *space, uint64_t *entry)
     uint8_t *buffer = kmalloc(PAGE_SIZE);
     if (!buffer)
         return -ENOMEM;
+    *end = USER_BASE;
     for (unsigned i = 0; i < header.program_header_count && !error; i++) {
         struct program_header segment;
         error = read_exactly(file, &segment, sizeof(segment),
                              header.program_headers + i * sizeof(segment));
-        if (!error && segment.type == SEGMENT_LOAD)
-            error = load_segment(file, space, &segment, buffer);
+        if (error || segment.type != SEGMENT_LOAD || segment.memory_size == 0)
+            continue;
+        error = load_segment(file, space, &segment, buffer);
+        uint64_t segment_end = align_up(segment.address + segment.memory_size, PAGE_SIZE);
+        if (*end < segment_end)
+            *end = segment_end;
     }
     kfree(buffer);
     *entry = header.entry;

@@ -45,9 +45,8 @@ static void run_program(const char *mode, const char *argument)
 static void interrupt_and_type(const char *text)
 {
     uint64_t flags = interrupts_save();
-    console_input('C' & 0x1F);
-    for (; *text; text++)
-        console_input(*text);
+    console_input(console_main(), &(char){ 'C' & 0x1F }, 1);
+    console_input(console_main(), text, strlen(text));
     interrupts_restore(flags);
 }
 

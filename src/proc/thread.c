@@ -228,12 +228,18 @@ bool wait_queue_sleep_interruptible(struct wait_queue *queue, struct spinlock *l
     return wait_on(queue, lock, true);
 }
 
-bool wait_queue_sleep_until(struct wait_queue *queue, struct spinlock *lock, uint64_t tick)
+/* Returns whether the thread has been woken up in time. */
+static bool wait_until(struct wait_queue *queue, struct spinlock *lock, uint64_t tick,
+                       bool interruptible)
 {
     spin_acquire(&sched_lock); /* as in wait_on() */
+    if (interruptible && current->interrupted) {
+        spin_release(&sched_lock);
+        return false;
+    }
     spin_release(lock);
     current->state = THREAD_BLOCKED;
-    current->interruptible_wait = NULL;
+    current->interruptible_wait = interruptible ? queue : NULL;
     current->wake_tick = tick;
     current->timed_wait = queue;
     current->next_timed = timed;
@@ -250,6 +256,18 @@ bool wait_queue_sleep_until(struct wait_queue *queue, struct spinlock *lock, uin
     spin_release(&sched_lock);
     spin_acquire(lock);
     return woken;
+}
+
+bool wait_queue_sleep_until(struct wait_queue *queue, struct spinlock *lock, uint64_t tick)
+{
+    return wait_until(queue, lock, tick, false);
+}
+
+bool wait_queue_sleep_until_interruptible(struct wait_queue *queue, struct spinlock *lock,
+                                          uint64_t tick)
+{
+    wait_until(queue, lock, tick, true);
+    return !__atomic_load_n(&current->interrupted, __ATOMIC_RELAXED);
 }
 
 void thread_pause(uint64_t milliseconds)

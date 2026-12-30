@@ -4,11 +4,17 @@
 
 #include "abi/console.h"
 #include "abi/disk.h"
+#include "abi/display.h"
 #include "abi/errno.h"
 #include "abi/syscall.h"
+#include "abi/terminal.h"
+#include "arch/x86_64/power.h"
 #include "arch/x86_64/timer.h"
 #include "arch/x86_64/usermode.h"
+#include "drivers/block.h"
 #include "drivers/console.h"
+#include "drivers/display.h"
+#include "drivers/screen.h"
 #include "fs/format.h"
 #include "fs/mount.h"
 #include "fs/pipe.h"
@@ -359,24 +365,26 @@ static int64_t sys_format(uint64_t user_disk, uint64_t user_label, uint64_t flag
     return format_disk(disk, label, (int)flags);
 }
 
-/* --- The console ----------------------------------------------------------- */
+/* --- Consoles -------------------------------------------------------------- */
 
-/* Returns 0 if the file is the console. */
-static int check_console(uint64_t fd)
+/* Returns 0 if the file is a console. */
+static int get_console(uint64_t fd, struct console **console)
 {
     const struct file *file = get_file(fd);
     if (!file)
         return -EBADF;
-    return console_is(file) ? 0 : -ENOTTY;
+    *console = console_from_file(file);
+    return *console ? 0 : -ENOTTY;
 }
 
 static int64_t sys_console_info(uint64_t fd, uint64_t user_info)
 {
-    int error = check_console(fd);
+    struct console *console;
+    int error = get_console(fd, &console);
     if (error)
         return error;
     struct console_info info;
-    console_get_info(&info);
+    console_get_info(console, &info);
     return copy_to_user(user_info, &info, sizeof(info)) ? 0 : -EFAULT;
 }
 
@@ -387,17 +395,19 @@ static bool is_console_mode(uint64_t mode)
 
 static int64_t sys_console_mode(uint64_t fd, uint64_t mode)
 {
-    int error = check_console(fd);
+    struct console *console;
+    int error = get_console(fd, &console);
     if (error)
         return error;
     if (!is_console_mode(mode))
         return -EINVAL;
-    return console_set_mode((enum console_mode)mode);
+    return console_set_mode(console, (enum console_mode)mode);
 }
 
 static int64_t sys_console_foreground(uint64_t fd, uint64_t user_group, uint64_t mode)
 {
-    int error = check_console(fd);
+    struct console *console;
+    int error = get_console(fd, &console);
     if (error)
         return error;
     int own_group = process_current()->group, group = (int)user_group;
@@ -405,7 +415,175 @@ static int64_t sys_console_foreground(uint64_t fd, uint64_t user_group, uint64_t
         return -EINVAL;
     if (group == GROUP_INHERIT)
         group = own_group;
-    return console_set_foreground(own_group, group, (enum console_mode)mode);
+    return console_set_foreground(console, own_group, group, (enum console_mode)mode);
+}
+
+/* --- Terminals in windows -------------------------------------------------- */
+
+static bool is_terminal_size(uint64_t columns, uint64_t rows)
+{
+    return columns >= 1 && columns <= TERMINAL_MAX_COLUMNS && rows >= 1 &&
+           rows <= TERMINAL_MAX_ROWS;
+}
+
+static int64_t sys_terminal_open(uint64_t columns, uint64_t rows, uint64_t user_fds)
+{
+    if (!is_terminal_size(columns, rows))
+        return -EINVAL;
+    int fds[2];
+    fds[0] = find_free_fd(0);
+    fds[1] = fds[0] < 0 ? fds[0] : find_free_fd(fds[0] + 1);
+    if (fds[1] < 0)
+        return fds[1];
+
+    struct file *window, *console;
+    int error = console_create((int)columns, (int)rows, display_terminal_changed, fds[0], &window,
+                               &console);
+    if (error)
+        return error;
+    if (!copy_to_user(user_fds, fds, sizeof(fds))) {
+        vfs_close(window);
+        vfs_close(console);
+        return -EFAULT;
+    }
+    process_current()->files[fds[0]] = window;
+    process_current()->files[fds[1]] = console;
+    return 0;
+}
+
+static int get_window(uint64_t fd, struct console **console)
+{
+    const struct file *file = get_file(fd);
+    if (!file)
+        return -EBADF;
+    *console = console_from_window(file);
+    return *console ? 0 : -EINVAL;
+}
+
+static int64_t sys_terminal_resize(uint64_t fd, uint64_t columns, uint64_t rows)
+{
+    struct console *console;
+    int error = get_window(fd, &console);
+    if (error)
+        return error;
+    if (!is_terminal_size(columns, rows))
+        return -EINVAL;
+    return console_resize(console, (int)columns, (int)rows);
+}
+
+static int64_t sys_terminal_read(uint64_t fd, uint64_t first_row, uint64_t row_count,
+                                 uint64_t user_cells, uint64_t user_state)
+{
+    struct console *console;
+    int error = get_window(fd, &console);
+    if (error)
+        return error;
+    if (row_count < 1 || row_count > TERMINAL_MAX_ROWS)
+        return -EINVAL;
+    /* If something changes in between, there is another event for that. */
+    struct terminal_state state;
+    memset(&state, 0, sizeof(state)); /* the program gets to see all of it */
+    for (int row = 0; row < (int)row_count; row++) {
+        struct terminal_cell line[TERMINAL_MAX_COLUMNS];
+        console_read_screen(console, (int)first_row + row, line, &state);
+        size_t size = (size_t)state.columns * sizeof(line[0]);
+        if (!copy_to_user(user_cells + (uint64_t)row * size, line, size))
+            return -EFAULT;
+    }
+    return copy_to_user(user_state, &state, sizeof(state)) ? 0 : -EFAULT;
+}
+
+/* --- The display ----------------------------------------------------------- */
+
+static int64_t sys_display_open(uint64_t user_info)
+{
+    int fd = find_free_fd(0);
+    if (fd < 0)
+        return fd;
+    struct file *file;
+    int error = display_open(&file);
+    if (error)
+        return error;
+    struct display_info info = { (int)screen_width(), (int)screen_height() };
+    if (!copy_to_user(user_info, &info, sizeof(info))) {
+        vfs_close(file);
+        return -EFAULT;
+    }
+    process_current()->files[fd] = file;
+    return fd;
+}
+
+static int check_display(uint64_t fd)
+{
+    const struct file *file = get_file(fd);
+    if (!file)
+        return -EBADF;
+    return display_is(file) ? 0 : -EINVAL;
+}
+
+static int64_t sys_display_draw(uint64_t fd, uint64_t user_colours, uint64_t user_area)
+{
+    int error = check_display(fd);
+    if (error)
+        return error;
+    struct display_area area;
+    if (!copy_from_user(&area, user_area, sizeof(area)))
+        return -EFAULT;
+    int width = (int)screen_width(), height = (int)screen_height();
+    if (area.x < 0 || area.y < 0 || area.width < 0 || area.height < 0 || area.x > width ||
+        area.y > height || area.width > width - area.x || area.height > height - area.y)
+        return -EINVAL;
+
+    size_t size = (size_t)area.width * sizeof(uint32_t);
+    uint32_t *row = kmalloc(size);
+    if (!row)
+        return -ENOMEM;
+    for (int y = area.y; y < area.y + area.height && !error; y++) {
+        uint64_t offset = ((uint64_t)y * (uint64_t)width + (uint64_t)area.x) * sizeof(uint32_t);
+        if (copy_from_user(row, user_colours + offset, size))
+            screen_draw((unsigned)area.x, (unsigned)y, row, (unsigned)area.width);
+        else
+            error = -EFAULT;
+    }
+    kfree(row);
+    return error;
+}
+
+static int64_t sys_display_event(uint64_t fd, uint64_t user_event, uint64_t user_timeout)
+{
+    int error = check_display(fd);
+    if (error)
+        return error;
+    struct event event;
+    /* Check first, because the event would be lost. */
+    if (!user_range_valid(user_event, sizeof(event), true))
+        return -EFAULT;
+    memset(&event, 0, sizeof(event)); /* the program gets to see all of it */
+    int64_t timeout = (int64_t)user_timeout;
+    uint64_t tick = timeout == 0 ? 0
+                  : timeout < 0 || timeout > (int64_t)MAX_SLEEP ? UINT64_MAX
+                  : timer_ticks_after((uint64_t)timeout);
+    int result = display_get_event(&event, tick);
+    if (result == 1 && !copy_to_user(user_event, &event, sizeof(event)))
+        return -EFAULT;
+    return result;
+}
+
+/* --- Power ----------------------------------------------------------------- */
+
+static int64_t sys_power(uint64_t action)
+{
+    if (action != POWER_OFF && action != POWER_RESTART)
+        return -EINVAL;
+    struct block_device *disk;
+    for (unsigned i = 0; (disk = block_get(i)); i++) {
+        block_flush(disk); /* if this fails, trying again would not help either */
+        block_put(disk);
+    }
+    if (action == POWER_RESTART)
+        power_restart();
+    power_off();
+    return -ENOSYS;
 }
 
 /* --- Processes ------------------------------------------------------------- */
@@ -543,6 +721,23 @@ static int64_t dispatch(uint64_t number, const uint64_t *arguments)
         return sys_unmount(arguments[0]);
     case SYS_FORMAT:
         return sys_format(arguments[0], arguments[1], arguments[2]);
+    case SYS_GROW:
+        return process_grow(arguments[0]);
+    case SYS_POWER:
+        return sys_power(arguments[0]);
+    case SYS_DISPLAY_OPEN:
+        return sys_display_open(arguments[0]);
+    case SYS_DISPLAY_DRAW:
+        return sys_display_draw(arguments[0], arguments[1], arguments[2]);
+    case SYS_DISPLAY_EVENT:
+        return sys_display_event(arguments[0], arguments[1], arguments[2]);
+    case SYS_TERMINAL_OPEN:
+        return sys_terminal_open(arguments[0], arguments[1], arguments[2]);
+    case SYS_TERMINAL_RESIZE:
+        return sys_terminal_resize(arguments[0], arguments[1], arguments[2]);
+    case SYS_TERMINAL_READ:
+        return sys_terminal_read(arguments[0], arguments[1], arguments[2], arguments[3],
+                                 arguments[4]);
     default:
         return -ENOSYS;
     }

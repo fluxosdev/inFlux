@@ -8,6 +8,7 @@
 #include "mm/vmm.h"
 #include "proc/thread.h"
 
+struct console;
 struct file;
 struct interrupt_frame;
 
@@ -21,8 +22,10 @@ struct process {
     char name[THREAD_NAME_SIZE];
     struct address_space space;
     uint64_t entry, stack_pointer; /* where user mode starts */
+    struct console *console; /* the one it was started on, or NULL */
 
     /* Used only by the process itself. */
+    uint64_t memory_end; /* of the program and what it has allocated since */
     struct file *files[MAX_OPEN_FILES];
     char *working_directory; /* a normalised absolute path, on the heap */
     struct file *directory;  /* the same, kept open so that nobody can unmount it */
@@ -55,9 +58,9 @@ int process_add_argument(struct process_arguments *arguments, const char *argume
 /*
  * Start the program in the file `path`. It gets references of its own to `files` as its
  * standard files. Its parent is the calling process, whose working directory it inherits, or the
- * kernel if there is none, and then it starts in the root directory. For `group` see
- * GROUP_INHERIT. Returns the id of the new process or a negated error number, which is -ESRCH if
- * there is no such group.
+ * kernel if there is none, and then it starts in the root directory. It runs on the console that
+ * its input comes from, or else on that of its parent. For `group` see GROUP_INHERIT. Returns the
+ * id of the new process or a negated error number, which is -ESRCH if there is no such group.
  */
 int process_spawn(const char *path, const struct process_arguments *arguments,
                   struct file *const files[STANDARD_FILES], int group);
@@ -79,6 +82,13 @@ _Noreturn void process_exit(int status);
  * was nothing to kill. Can be called by interrupt handlers.
  */
 int process_kill_group(int group);
+
+/* The same for all processes that run on a console. */
+void process_kill_all_on(const struct console *console);
+
+/* Give the running process more memory, which is zero. Returns its address, which is right after
+ * what it had before, or a negated error number. */
+int64_t process_grow(uint64_t size);
 
 /* Called on the way back to user mode, with interrupts enabled or not. Does not return if the
  * running process has been killed. */

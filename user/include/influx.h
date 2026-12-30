@@ -7,9 +7,11 @@
 
 #include "abi/console.h"
 #include "abi/disk.h"
+#include "abi/display.h"
 #include "abi/errno.h"
 #include "abi/files.h"
 #include "abi/syscall.h"
+#include "abi/terminal.h"
 #include "lib/string.h"
 
 /*
@@ -49,6 +51,14 @@ int try_wait(int pid, int *status);
 
 /* Kill all processes of a group. */
 int kill(int group);
+
+/* Switch the computer off or restart it. Returns only if that is not possible. */
+int power(enum power_action action);
+
+/* Memory of any size, aligned to 16, with undefined contents. Returns NULL if there is not enough.
+ * What has been freed is used again, but stays with the program until it ends. */
+void *malloc(size_t size);
+void free(void *pointer);
 
 /* Files. Reading and writing can transfer less than asked for. */
 int open(const char *path, int flags);
@@ -99,6 +109,22 @@ bool process_files(const char *program, char *const names[],
 int console_info(int fd, struct console_info *info);
 int console_mode(int fd, enum console_mode mode);
 int console_foreground(int fd, int group, enum console_mode mode);
+
+/* The screen, for a program that uses all of it; see abi/display.h. The first one returns a file for
+ * the others. The colours are 0xRRGGBB, for the whole screen row by row, of which the second one
+ * shows an area. The last one waits for an event until the timeout, in milliseconds, or for ever if
+ * it is negative. It returns 1, or 0 if there was none. */
+int display_open(struct display_info *info);
+int display_draw(int fd, const uint32_t *colours, const struct display_area *area);
+int display_event(int fd, struct event *event, int64_t timeout);
+
+/* A terminal for a window; see abi/terminal.h. It gives fds[0] for the window and fds[1] for the
+ * programs in it. The last one gets some rows of the screen, counted from 0, or from the history,
+ * where they are negative. */
+int terminal_open(int columns, int rows, int fds[2]);
+int terminal_resize(int fd, int columns, int rows);
+int terminal_read(int fd, int first_row, int row_count, struct terminal_cell *cells,
+                  struct terminal_state *state);
 
 /* Formatted output; see lib/format.h for what is supported. The first one ends the program like
  * write_output() does; other errors are ignored. */

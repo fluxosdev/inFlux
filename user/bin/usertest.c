@@ -912,6 +912,68 @@ static void test_pipes(void)
     printf("usertest: pipes ok\n");
 }
 
+/* --- Memory -------------------------------------------------------------- */
+
+static int64_t memory_end(void)
+{
+    return system_call(SYS_GROW, 0, 0, 0, 0);
+}
+
+static void test_growing(void)
+{
+    int64_t end = memory_end();
+    CHECK(end > 0 && end % 4096 == 0);
+    CHECK(system_call(SYS_GROW, 3 * 4096 + 1, 0, 0, 0) == end && memory_end() == end + 4 * 4096);
+    uint8_t *bytes = (uint8_t *)end;
+    for (int i = 0; i < 4 * 4096; i++) {
+        CHECK(bytes[i] == 0);
+        bytes[i] = 1;
+    }
+    CHECK(system_call(SYS_GROW, UINT64_MAX, 0, 0, 0) == -ENOMEM);
+    CHECK(system_call(SYS_GROW, 1ul << 40, 0, 0, 0) == -ENOMEM);
+    CHECK(memory_end() == end + 4 * 4096);
+}
+
+static void test_memory(void)
+{
+    enum { COUNT = 64, MAX_SIZE = 5000 };
+    static struct {
+        uint8_t *bytes;
+        size_t size;
+    } blocks[COUNT];
+    test_growing();
+
+    int64_t end = 0;
+    uint32_t random = 1;
+    for (int i = 0; i < 20000; i++) {
+        uint32_t index = next_random(&random) % COUNT;
+        uint8_t *bytes = blocks[index].bytes;
+        for (size_t j = 0; j < blocks[index].size; j++)
+            CHECK(bytes[j] == (uint8_t)(index + j));
+        free(bytes);
+        size_t size = next_random(&random) % MAX_SIZE;
+        bytes = malloc(size);
+        CHECK(bytes && (uint64_t)bytes % 16 == 0);
+        for (size_t j = 0; j < size; j++)
+            bytes[j] = (uint8_t)(index + j);
+        blocks[index].bytes = bytes;
+        blocks[index].size = size;
+        if (i == 10000)
+            end = memory_end();
+    }
+    CHECK(memory_end() - end < 0x40000); /* what has been freed is used again */
+
+    for (int i = 0; i < COUNT; i++)
+        free(blocks[i].bytes);
+    end = memory_end();
+    void *large = malloc(COUNT * MAX_SIZE / 2); /* this only fits if they have been merged */
+    CHECK(large && memory_end() == end);
+    free(large);
+    free(NULL);
+    CHECK(!malloc(SIZE_MAX) && !malloc(PTRDIFF_MAX) && !malloc(1ul << 40));
+    printf("usertest: memory ok\n");
+}
+
 /* --- The console --------------------------------------------------------- */
 
 static bool in_foreground(void)
@@ -995,6 +1057,193 @@ static void test_console(void)
     CHECK(console_info(fd, &info) == -ENOTTY && console_mode(fd, CONSOLE_RAW_MODE) == -ENOTTY);
     CHECK(console_foreground(fd, 0, CONSOLE_LINE_MODE) == -ENOTTY && close(fd) == 0);
     printf("console ok\n");
+}
+
+/* --- Terminals in windows ------------------------------------------------ */
+
+/* Whether a row shows a text, and nothing after it. */
+static bool shows(int window, int row, const char *text)
+{
+    struct terminal_cell cells[TERMINAL_MAX_COLUMNS];
+    struct terminal_state state;
+    CHECK(terminal_read(window, row, 1, cells, &state) == 0);
+    for (int i = 0; i < state.columns; i++) {
+        if (cells[i].character != (*text ? *text++ : ' '))
+            return false;
+    }
+    return !*text;
+}
+
+static struct terminal_state state_of(int window)
+{
+    struct terminal_cell cells[TERMINAL_MAX_COLUMNS];
+    struct terminal_state state;
+    CHECK(terminal_read(window, 0, 1, cells, &state) == 0);
+    return state;
+}
+
+/* Start one of our modes in a terminal. */
+static int start_there(const char *mode, const char *argument, int console, int group)
+{
+    char *const argv[] = { "usertest", (char *)mode, (char *)argument, NULL };
+    int pid = spawn_in_group(SELF, argv, (const int[]){ console, console, console }, group);
+    CHECK(pid > 0);
+    return pid;
+}
+
+static void test_terminal_output(int window, int console)
+{
+    struct console_info info;
+    struct terminal_cell cells[2 * 30];
+    struct terminal_state state;
+    CHECK(console_info(console, &info) == 0 && info.columns == 30 && info.rows == 4);
+    fdprintf(console, "one\n\e[1;31;44mtwo");
+    CHECK(terminal_read(window, 0, 2, cells, &state) == 0);
+    CHECK(state.columns == 30 && state.rows == 4 && state.in_use && state.history == 0);
+    CHECK(state.cursor_row == 1 && state.cursor_column == 3);
+    CHECK(cells[0].character == 'o' && cells[0].foreground == 7 && cells[0].background == 0);
+    CHECK(cells[30].character == 't' && cells[30].foreground == 9 && cells[30].background == 4);
+
+    fdprintf(console, "\e[m\n3\n4\n5\n6");
+    state = state_of(window);
+    CHECK(state.history == 2 && state.scrolled == 2 && state.cursor_row == 3);
+    CHECK(shows(window, -2, "one") && shows(window, -1, "two") && shows(window, 3, "6"));
+    CHECK(shows(window, -3, "") && shows(window, 4, ""));
+
+    /* Fewer rows move lines to the history, and more of them bring those back. */
+    CHECK(terminal_resize(window, 2, 2) == 0 && console_info(console, &info) == 0);
+    CHECK(info.columns == 2 && info.rows == 2);
+    CHECK(shows(window, -4, "on") && shows(window, 1, "6") && state_of(window).cursor_row == 1);
+    CHECK(terminal_resize(window, TERMINAL_MAX_COLUMNS, TERMINAL_MAX_ROWS) == 0);
+    CHECK(shows(window, 0, "on") && shows(window, 5, "6") && state_of(window).cursor_row == 5);
+    for (int i = 0; i < 2000; i++)
+        fdprintf(console, "\nline %d", i);
+    CHECK(shows(window, TERMINAL_MAX_ROWS - 1, "line 1999"));
+    CHECK(shows(window, -state_of(window).history, "line 900"));
+    CHECK(terminal_resize(window, 30, 4) == 0);
+    CHECK(shows(window, 3, "line 1999") && shows(window, -996, "line 1000"));
+    fdprintf(console, "\e[H\e[J");
+}
+
+static void test_terminal_input(int window, int console)
+{
+    int reader = start_there("read-typed", "hello\n", console, GROUP_FOREGROUND);
+    CHECK(write_all(window, "helpp\b\blo\n", 10) == 0 && finish(reader) == 0);
+    CHECK(shows(window, 0, "hello"));
+
+    /* Only those that had the foreground can pass it on, even if they do not exist any more. */
+    char *const argv[] = { "usertest", "none", NULL };
+    const int files[3] = { console, console, console };
+    CHECK(spawn_in_group(SELF, argv, files, GROUP_FOREGROUND) == -EPERM);
+
+    /* Ctrl-C there is not for those that run here, or in the background. */
+    int fds[2];
+    CHECK(terminal_open(80, 25, fds) == 0);
+    int victim = start_there("busy", "read", fds[1], GROUP_FOREGROUND);
+    int other = start_there("busy", "sleep", fds[1], GROUP_NEW);
+    CHECK(write_all(fds[0], "\3", 1) == 0 && finish(victim) == STATUS_KILLED);
+    CHECK(shows(fds[0], 0, "^C") && try_wait(other, NULL) == 0);
+    CHECK(kill(other) == 0 && finish(other) == STATUS_KILLED);
+    CHECK(close(fds[0]) == 0 && close(fds[1]) == 0);
+}
+
+static void test_terminal_end(void)
+{
+    /* It is in use as long as a program can print there. */
+    int fds[2];
+    CHECK(terminal_open(80, 25, fds) == 0);
+    int last = start_there("exit-after", "30", fds[1], GROUP_FOREGROUND);
+    CHECK(close(fds[1]) == 0 && state_of(fds[0]).in_use);
+    CHECK(finish(last) == 30);
+    for (int i = 0; state_of(fds[0]).in_use; i++) {
+        CHECK(i < 1000);
+        sleep(1);
+    }
+    CHECK(close(fds[0]) == 0);
+
+    /* Without the window, nothing can run there. */
+    CHECK(terminal_open(80, 25, fds) == 0);
+    int first = start_there("busy", "wait", fds[1], GROUP_FOREGROUND);
+    int second = start_there("lines", NULL, fds[1], GROUP_NEW);
+    sleep(20);
+    CHECK(close(fds[0]) == 0);
+    CHECK(finish(first) == STATUS_KILLED && finish(second) == STATUS_KILLED);
+    CHECK(finish(start_there("busy", "sleep", fds[1], GROUP_NEW)) == STATUS_KILLED);
+    CHECK(write(fds[1], "text", 4) == 4 && close(fds[1]) == 0);
+}
+
+static void test_terminals(void)
+{
+    int fds[2];
+    struct terminal_cell cells[TERMINAL_MAX_COLUMNS];
+    struct terminal_state state;
+    CHECK(terminal_open(0, 4, fds) == -EINVAL && terminal_open(30, -1, fds) == -EINVAL);
+    CHECK(terminal_open(TERMINAL_MAX_COLUMNS + 1, 4, fds) == -EINVAL);
+    CHECK(terminal_open(30, TERMINAL_MAX_ROWS + 1, fds) == -EINVAL);
+    CHECK(terminal_open(30, 4, KERNEL_ADDRESS) == -EFAULT);
+    CHECK(terminal_open(30, 4, fds) == 0 && fds[0] == 3 && fds[1] == 4);
+
+    CHECK(terminal_read(fds[1], 0, 1, cells, &state) == -EINVAL);
+    CHECK(terminal_read(99, 0, 1, cells, &state) == -EBADF);
+    CHECK(terminal_read(fds[0], 0, 0, cells, &state) == -EINVAL);
+    CHECK(terminal_read(fds[0], 0, 1, KERNEL_ADDRESS, &state) == -EFAULT);
+    CHECK(terminal_read(fds[0], 0, 1, cells, UNMAPPED) == -EFAULT);
+    CHECK(terminal_resize(fds[0], 0, 4) == -EINVAL && terminal_resize(STDIN, 30, 4) == -EINVAL);
+    CHECK(read(fds[0], cells, 1) == -EBADF && console_info(fds[0], UNMAPPED) == -ENOTTY);
+
+    test_terminal_output(fds[0], fds[1]);
+    test_terminal_input(fds[0], fds[1]);
+    CHECK(close(fds[0]) == 0 && close(fds[1]) == 0);
+    test_terminal_end();
+    printf("usertest: terminals ok\n");
+}
+
+/* --- The display --------------------------------------------------------- */
+
+static void test_display(void)
+{
+    struct display_info info;
+    int fd = display_open(&info);
+    if (fd == -ENODEV || fd == -EBUSY) { /* there is no screen, or this runs in the desktop */
+        printf("usertest: display skipped, %s\n", error_text(fd));
+        return;
+    }
+    CHECK(fd >= 0 && info.width > 0 && info.height > 0 && display_open(&info) == -EBUSY);
+
+    size_t size = (size_t)info.width * (size_t)info.height * sizeof(uint32_t);
+    uint32_t *colours = malloc(size);
+    CHECK(colours);
+    memset(colours, 0x55, size);
+    struct display_area all = { 0, 0, info.width, info.height }, wrong = all, none = { 0 };
+    CHECK(display_draw(fd, colours, &all) == 0 && display_draw(fd, colours, &none) == 0);
+    CHECK(display_draw(fd, UNMAPPED, &all) == -EFAULT);
+    CHECK(display_draw(fd, colours, UNMAPPED) == -EFAULT);
+    wrong.x = 1;
+    CHECK(display_draw(fd, colours, &wrong) == -EINVAL);
+    wrong = (struct display_area){ 0, INT32_MAX, 1, INT32_MAX };
+    CHECK(display_draw(fd, colours, &wrong) == -EINVAL);
+    CHECK(display_draw(STDOUT, colours, &all) == -EINVAL && display_draw(99, colours, &all) == -EBADF);
+    free(colours);
+
+    /* Somebody might be using the mouse, so there can be other events. */
+    struct event event;
+    int fds[2];
+    CHECK(display_event(fd, KERNEL_ADDRESS, 0) == -EFAULT && read(fd, &event, 1) == -EINVAL);
+    CHECK(terminal_open(80, 25, fds) == 0);
+    int writer = start_there("exit-after", "20", fds[1], GROUP_FOREGROUND);
+    CHECK(close(fds[1]) == 0);
+    do {
+        CHECK(display_event(fd, &event, 5000) == 1);
+    } while (event.type != EVENT_TERMINAL);
+    CHECK(event.terminal == fds[0] && !state_of(fds[0]).in_use && finish(writer) == 20);
+    CHECK(close(fds[0]) == 0);
+    while (display_event(fd, &event, 0) == 1)
+        ;
+    uint64_t before = uptime();
+    CHECK(display_event(fd, &event, 20) == 1 || uptime() - before >= 20);
+
+    CHECK(close(fd) == 0 && power(77) == -EINVAL);
+    printf("usertest: display ok\n");
 }
 
 /* --- The shell and the commands ------------------------------------------ */
@@ -1529,7 +1778,10 @@ int main(int argc, char **argv)
     test_directory_in_use();
     test_groups();
     test_pipes();
+    test_memory();
     test_console();
+    test_terminals();
+    test_display();
     test_shell();
     return 0;
 }

@@ -4,8 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "drivers/screen.h"
 #include "drivers/serial.h"
-#include "drivers/terminal.h"
 #include "lib/format.h"
 #include "proc/spinlock.h"
 
@@ -16,7 +16,7 @@ static void write_out(const char *text, size_t length)
 {
     for (size_t i = 0; i < length; i++)
         serial_putc(text[i]);
-    terminal_write(text, length);
+    screen_write(text, length);
 }
 
 struct text_buffer {
@@ -56,7 +56,7 @@ void kvprintf(const char *format, va_list args)
 void kprintf_enter_panic(void)
 {
     in_panic = true;
-    terminal_enter_panic();
+    screen_enter_panic();
 }
 
 void kprintf(const char *format, ...)

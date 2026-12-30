@@ -1,9 +1,12 @@
 #include <influx.h>
 
-/* The first program. The kernel starts it at boot, and it must never exit: it keeps a shell
- * running in the foreground of the console. */
+/* The first program. The kernel starts it at boot, and it must never exit: it keeps the desktop
+ * running, or a shell on the console if there is no screen for that. When the desktop ends, which
+ * should not happen, there is a shell before it is started again. With the argument "text" there is
+ * just the shell. */
 
-#define SHELL "/bin/sh"
+#define DESKTOP "/bin/desktop"
+#define SHELL   "/bin/sh"
 
 static void print_file(const char *path)
 {
@@ -16,17 +19,28 @@ static void print_file(const char *path)
     close(fd);
 }
 
-int main(void)
+/* Run a program until it ends. Returns false if that is not possible. */
+static bool run(const char *path)
 {
+    char *const arguments[] = { (char *)path, NULL };
+    int pid = spawn_in_group(path, arguments, NULL, GROUP_FOREGROUND);
+    if (pid < 0) {
+        complain("init", path, pid);
+        return false;
+    }
+    wait(pid, NULL);
+    return true;
+}
+
+int main(int argc, char **argv)
+{
+    bool text_only = argc > 1 && strcmp(argv[1], "text") == 0;
     print_file("/etc/motd");
     for (;;) {
-        char *const arguments[] = { SHELL, NULL };
-        int pid = spawn_in_group(SHELL, arguments, NULL, GROUP_FOREGROUND);
-        if (pid < 0) {
-            complain("init", SHELL, pid);
+        if (!text_only)
+            run(DESKTOP);
+        if (!run(SHELL))
             return 1;
-        }
-        wait(pid, NULL);
-        sleep(100); /* in case it fails right away, do not keep the system busy with that */
+        sleep(100); /* in case they fail right away, do not keep the system busy with that */
     }
 }

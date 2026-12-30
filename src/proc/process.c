@@ -1,5 +1,7 @@
 #include "proc/process.h"
 
+#include <stdarg.h>
+
 #include "abi/errno.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/idt.h"
@@ -7,10 +9,12 @@
 #include "drivers/console.h"
 #include "fs/vfs.h"
 #include "kernel/panic.h"
+#include "lib/format.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/memory.h"
+#include "mm/pmm.h"
 #include "mm/usercopy.h"
 #include "proc/elf.h"
 
@@ -122,6 +126,16 @@ static int inherit_directory(struct process *process)
     return 0;
 }
 
+static void set_console(struct process *process)
+{
+    const struct process *parent = process_current();
+    process->console = console_from_file(process->files[0]);
+    if (!process->console && parent)
+        process->console = parent->console;
+    if (process->console)
+        console_get(process->console);
+}
+
 static int load_program(struct process *process, const char *path,
                         const struct process_arguments *arguments)
 {
@@ -129,7 +143,7 @@ static int load_program(struct process *process, const char *path,
     int error = vfs_open(path, O_RDONLY, &file);
     if (error)
         return error;
-    error = elf_load(file, &process->space, &process->entry);
+    error = elf_load(file, &process->space, &process->entry, &process->memory_end);
     vfs_close(file);
     return error ? error : set_up_stack(process, arguments);
 }
@@ -166,6 +180,8 @@ static int add_to_lists(struct process *process, int group)
     } else {
         process->group = process->id;
     }
+    if (process->console && console_is_closed(process->console))
+        process->killed = true;
     process->next_running = running;
     running = process;
     process->next_sibling = process->parent->children;
@@ -207,6 +223,9 @@ static void free_resources(struct process *process)
     process->working_directory = NULL;
     if (process->space.root)
         address_space_destroy(&process->space);
+    if (process->console)
+        console_put(process->console);
+    process->console = NULL;
 }
 
 /* Let a complete process run. As soon as its thread exists it can also exit and, if another
@@ -218,7 +237,9 @@ static int start(struct process *process, int group)
         return error;
     int id = process->id;
     if (group == GROUP_FOREGROUND)
-        error = console_set_foreground(process->parent->group, id, CONSOLE_LINE_MODE);
+        error = process->console ? console_set_foreground(process->console, process->parent->group,
+                                                          id, CONSOLE_LINE_MODE)
+                                 : -ENOTTY;
     if (!error && !thread_create_in_process(process->name, run_process, process, process,
                                             &process->space))
         error = -ENOMEM;
@@ -246,6 +267,7 @@ int process_spawn(const char *path, const struct process_arguments *arguments,
         vfs_share(files[i]);
         process->files[i] = files[i];
     }
+    set_console(process);
 
     int error = inherit_directory(process);
     if (!error)
@@ -331,20 +353,37 @@ int process_wait(int id, int *status, bool block)
     }
 }
 
+/* Needs the lock. Returns whether the process can be killed. */
+static bool kill_process(struct process *process)
+{
+    if (process->parent == &kernel)
+        return false;
+    process->killed = true;
+    if (process->thread)
+        thread_interrupt(process->thread);
+    return true;
+}
+
 int process_kill_group(int group)
 {
     int result = -ESRCH;
     uint64_t flags = spin_lock(&lock);
     for (struct process *process = running; process; process = process->next_running) {
-        if (process->group != group || process->parent == &kernel)
-            continue;
-        process->killed = true;
-        if (process->thread)
-            thread_interrupt(process->thread);
-        result = 0;
+        if (process->group == group && kill_process(process))
+            result = 0;
     }
     spin_unlock(&lock, flags);
     return result;
+}
+
+void process_kill_all_on(const struct console *console)
+{
+    uint64_t flags = spin_lock(&lock);
+    for (struct process *process = running; process; process = process->next_running) {
+        if (process->console == console)
+            kill_process(process);
+    }
+    spin_unlock(&lock, flags);
 }
 
 void process_check_killed(void)
@@ -356,17 +395,59 @@ void process_check_killed(void)
     process_exit(STATUS_KILLED);
 }
 
+struct message {
+    char text[160];
+    size_t length;
+};
+
+static void put_in_message(char c, void *context)
+{
+    struct message *message = context;
+    if (message->length < sizeof(message->text))
+        message->text[message->length++] = c;
+}
+
+/* Print a message, also where the user of the process can see it. */
+__attribute__((format(printf, 2, 3)))
+static void report_fault(const struct process *process, const char *format, ...)
+{
+    struct message message = { .length = 0 };
+    va_list args;
+    va_start(args, format);
+    format_text(put_in_message, &message, format, args);
+    va_end(args);
+    kwrite(message.text, message.length);
+    if (process->console)
+        console_notify(process->console, message.text, message.length);
+}
+
 _Noreturn void process_fault(const struct interrupt_frame *frame)
 {
     uint64_t address = read_cr2();
     const struct process *process = process_current();
     if (frame->vector == VECTOR_PAGE_FAULT)
-        kprintf("%s (%d): killed by %s at RIP %#lx, address %#lx\n", process->name,
-                process->id, exception_name(frame->vector), frame->rip, address);
+        report_fault(process, "%s (%d): killed by %s at RIP %#lx, address %#lx\n", process->name,
+                     process->id, exception_name(frame->vector), frame->rip, address);
     else
-        kprintf("%s (%d): killed by %s at RIP %#lx\n", process->name, process->id,
-                exception_name(frame->vector), frame->rip);
+        report_fault(process, "%s (%d): killed by %s at RIP %#lx\n", process->name, process->id,
+                     exception_name(frame->vector), frame->rip);
 
     interrupts_enable(); /* this is now ordinary kernel code, on the thread's own stack */
     process_exit(STATUS_FAULT | (int)frame->vector);
+}
+
+/* --- Memory ---------------------------------------------------------------- */
+
+int64_t process_grow(uint64_t size)
+{
+    struct process *process = process_current();
+    uint64_t start = process->memory_end;
+    if (size > USER_PROGRAM_END - start)
+        return -ENOMEM;
+    size = align_up(size, PAGE_SIZE);
+    if (size > pmm_free_frames() * PAGE_SIZE ||
+        !vmm_alloc(&process->space, start, size, PAGE_USER | PAGE_WRITE | PAGE_NOEXEC))
+        return -ENOMEM;
+    process->memory_end = start + size;
+    return (int64_t)start;
 }

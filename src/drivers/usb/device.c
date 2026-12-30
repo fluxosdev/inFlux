@@ -92,6 +92,7 @@ _Static_assert(sizeof(struct endpoint_descriptor) == 7, "USB endpoint descriptor
 static const struct usb_driver *const drivers[] = {
     &usb_hub_driver,
     &usb_keyboard_driver,
+    &usb_mouse_driver,
     &usb_storage_driver,
 };
 

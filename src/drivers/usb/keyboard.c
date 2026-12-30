@@ -194,7 +194,7 @@ static bool attach(struct usb_interface *interface)
 
     struct keyboard *keyboard = kmalloc(sizeof(*keyboard));
     if (keyboard) {
-        *keyboard = (struct keyboard){ .keys.typed = usb_typed };
+        memset(keyboard, 0, sizeof(*keyboard));
         interface->data = keyboard;
         if (!thread_create("usb keyboard", repeat, keyboard)) {
             kfree(keyboard);

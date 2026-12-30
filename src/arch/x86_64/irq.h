@@ -4,6 +4,7 @@
 
 #define IRQ_TIMER    0
 #define IRQ_KEYBOARD 1
+#define IRQ_MOUSE    12
 #define IRQ_COUNT    16
 
 typedef void (*irq_handler_t)(void);

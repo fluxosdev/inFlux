@@ -62,12 +62,12 @@ ASM_OBJS := $(ASM_SRCS:%=$(BUILD)/%.o)
 
 # Every user/bin/<name>.c is a program, /bin/<name>, and so is every directory
 # user/bin/<name>/ with C files. If there is a <name>.asm it is linked in. User programs share
-# the kernel's freestanding code for strings, formatting and Unicode.
+# the kernel's freestanding code for strings, formatting and Unicode, and the font of the terminal.
 USER_PROGRAMS := $(sort $(patsubst user/bin/%.c,%,$(wildcard user/bin/*.c)) \
 	$(patsubst user/bin/%/,%,$(dir $(wildcard user/bin/*/*.c))))
 USER_BIN_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/bin/*.c user/bin/*/*.c))
 USER_LIB_SRCS := $(wildcard user/lib/*.c user/lib/*.asm) \
-	src/lib/string.c src/lib/format.c src/lib/unicode.c
+	src/lib/string.c src/lib/format.c src/lib/unicode.c src/drivers/font.c
 USER_LIB_OBJS := $(USER_LIB_SRCS:%=$(USER_BUILD)/%.o)
 USER_BINARIES := $(USER_PROGRAMS:%=$(USER_BUILD)/bin/%)
 
@@ -103,9 +103,10 @@ LDFLAGS   := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 --build-id=
 # The machine "pc" has an IDE controller, where the hard disk is hda in inFlux, and the CD hdc. With
 # "q35" it is one for SATA, and they are sda and sdc. FAT32 keeps times as local time, so the clock
 # has to show that. There always is a USB controller, so that devices can be added while it runs.
-QEMUFLAGS := -M $(MACHINE) -m 256M -serial stdio -no-reboot -cdrom $(ISO) -boot d \
+# The tablet is a mouse that knows where it is, so the pointer can leave the window of QEMU.
+QEMUFLAGS := -M $(MACHINE) -m 256M -serial stdio -cdrom $(ISO) -boot d \
 	-drive file=$(DISK),format=raw,if=ide,index=0,media=disk -rtc base=localtime \
-	-device qemu-xhci
+	-device qemu-xhci -device usb-tablet
 ifneq ($(USB),)
 QEMUFLAGS += -drive file=$(USB),format=raw,if=none,id=stick \
 	-device usb-storage,drive=stick,id=stick,removable=on
@@ -179,7 +180,7 @@ $(LIMINE_TOOL): $(LIMINE_STAMP)
 # Owners, timestamps and order are fixed so that the same files always give the same archive.
 $(INITRAMFS): $(INITRAMFS_FILES) $(USER_BINARIES) Makefile
 	rm -rf $(ROOTFS)
-	mkdir -p $(ROOTFS)/bin $(ROOTFS)/mnt
+	mkdir -p $(ROOTFS)/bin $(ROOTFS)/mnt $(ROOTFS)/tmp
 	cp -r initramfs/. $(ROOTFS)/
 	for program in $(USER_PROGRAMS); do \
 		$(STRIP) -o $(ROOTFS)/bin/$$program $(USER_BUILD)/bin/$$program || exit 1; \
@@ -221,7 +222,7 @@ run-uefi: $(ISO) | $(DISK) $(USB)
 
 debug: $(ISO) | $(DISK) $(USB)
 	@echo "Attach with: gdb $(KERNEL) -ex 'target remote :1234'"
-	$(QEMU) $(QEMUFLAGS) -s -S $(QEMU_EXTRA)
+	$(QEMU) $(QEMUFLAGS) -no-reboot -s -S $(QEMU_EXTRA)
 
 # --- Cleaning ----------------------------------------------------------------
 

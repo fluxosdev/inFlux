@@ -2,7 +2,8 @@
 
 A small Unix-like operating system for x86-64, written from scratch in C and assembly. It boots
 in QEMU through the [Limine](https://github.com/limine-bootloader/limine) bootloader and runs
-programs in user mode, with a shell that has pipes and background jobs.
+programs in user mode. It has a [desktop](#desktop) in the style of the 1990s, and a shell with
+pipes and background jobs.
 
 It is a hobby project for learning how an operating system works, not something to rely on. Files
 are kept in memory and are gone after a restart, unless you put them on a [disk](#disks).
@@ -37,8 +38,8 @@ make run
 ```
 
 The first build needs an internet connection, because it downloads Limine. After three seconds
-in the boot menu, inFlux starts. Type in the QEMU window; the terminal only shows a copy of the
-output. `help` lists all commands.
+in the boot menu, inFlux starts with its desktop and a terminal window, where `help` lists all
+commands. The terminal that you started QEMU from only shows the messages of the kernel.
 
 | Command | What it does |
 | --- | --- |
@@ -53,6 +54,31 @@ output. `help` lists all commands.
 | `make distclean` | also remove the downloaded Limine files |
 
 To build with a cross compiler, set its prefix, such as `make CROSS_COMPILE=x86_64-elf-`.
+
+## Desktop
+
+A click with the right mouse button on the desktop opens a menu:
+
+| | |
+| --- | --- |
+| **Terminal** | open another terminal window |
+| **Files** | open the file manager |
+| **Shut Down** | switch the computer off, which also ends QEMU |
+| **Restart** | start it again |
+
+Windows are moved by their title bar, resized by their edges and corners, and closed with the button
+on the right. Closing a terminal ends all programs in it. The mouse wheel, Page Up and Page Down
+scroll back to what has left its screen, up to 1000 lines.
+
+**The file manager** opens folders with a double click, runs programs and shows text files. The
+buttons at the top go back, up, to the top folder and look for changes, and create, cut, copy, paste
+and delete; what they do appears at the bottom. The right mouse button has a menu for the file
+under the pointer, where you can also rename it, or for the folder, to open a terminal there. These
+keys work as well: the arrows, Enter, Backspace to go up, Delete, and Ctrl-X, Ctrl-C and Ctrl-V.
+There is no trash, so what is deleted is gone. A mounted [disk](#disks) has its own icon.
+
+To get just a shell on the whole screen, choose *inFlux (text mode)* in the boot menu. That also
+happens if there is no screen that the desktop can draw on. Then QEMU's terminal shows all output.
 
 ## Disks
 
@@ -105,6 +131,10 @@ go into its monitor, which is in the menu under *View*, *compatmonitor0*:
 | `drive_add 0 if=none,id=other,file=other.img,format=raw` | get the file `other.img` ready |
 | `device_add usb-storage,drive=other,id=other` | plug it in as another stick |
 | `device_add usb-kbd,id=kbd` | plug in a USB keyboard, which QEMU then uses for what you type |
+| `device_add usb-mouse,id=mouse` | plug in a USB mouse |
+
+The mouse of `make run` is a USB tablet, because that tells inFlux where the pointer is, and so QEMU
+does not have to capture it.
 
 Use `umount` before you unplug a stick. If you forget it, what was written before is still there,
 but programs that use the stick get errors, and its directory has to be unmounted afterwards.
@@ -121,10 +151,16 @@ but programs that use the stick get errors, and its directory has to be unmounte
 
 **Programs and files**
 - Programs are ELF files that run in ring 3, each in its own address space, and talk to the
-  kernel through 27 system calls
+  kernel through 35 system calls
 - New processes are started with `spawn` instead of `fork` and `exec`
 - A virtual file system with files and directories in memory, filled from an archive at boot
 - Pipes and process groups
+
+**Desktop**
+- One program in user mode, which draws everything itself, and only draws what has changed
+- Windows that can be moved, resized and overlap, terminals, a file manager and a viewer for text
+- The kernel gives it the screen, passes on keys and the mouse, and does the work of a terminal for
+  each window. Mice can be PS/2 or USB ones
 
 **Disks**
 - SATA (AHCI), IDE and USB hard disks and CD drives, and partitions (MBR and GPT)
@@ -134,8 +170,8 @@ but programs that use the stick get errors, and its directory has to be unmounte
 
 **USB**
 - Controllers for USB 3 (xHCI), which also handle older devices
-- Keyboards, sticks, hard disks, CD drives, card readers and hubs, which can be plugged in and
-  unplugged at any time
+- Keyboards, mice, tablets, sticks, hard disks, CD drives, card readers and hubs, which can be
+  plugged in and unplugged at any time
 
 **Shell**
 - Pipes (`a | b`), background jobs (`a &`, `jobs`, `fg`, `kill`) and redirection (`<`, `>`,
@@ -153,8 +189,10 @@ but programs that use the stick get errors, and its directory has to be unmounte
 **Not there (yet)**
 - Networking, or more than one processor
 - NVMe disks, FAT12 and FAT16, and creating partitions
-- USB mice, sound and so on, controllers older than USB 3 (EHCI, OHCI, UHCI), and noticing that a
-  card is put into a card reader that is already plugged in
+- Other programs with windows, selecting text in a terminal, a text editor, and choosing several
+  files at once in the file manager
+- USB sound and so on, controllers older than USB 3 (EHCI, OHCI, UHCI), and noticing that a card is
+  put into a card reader that is already plugged in
 - Showing when a file was changed
 - `2>&1`, `if` and loops, arguments of scripts (`$1`), passing variables on to programs, and pausing
   a program with Ctrl-Z
@@ -181,7 +219,8 @@ in `initramfs/` appear in the root directory of the running system.
 ## Testing
 
 The boot menu has self-tests for memory, the scheduler, the file system, disks and user space.
-Each one prints `all passed` and then goes on to the shell. The one for disks only uses a
+Each one prints `all passed`, which is easiest to see in QEMU's terminal, and then goes on to the
+desktop. The one for disks only uses a
 directory of its own, `influx-selftest`, on the first disk with FAT32, and removes it at the end.
 It only formats disks that it simulates in memory.
 The crash tests in the same menu make the kernel fail on purpose, to show that it notices and
@@ -191,27 +230,31 @@ reports it.
 
 | Path | Contents |
 | --- | --- |
-| `src/arch/x86_64` | startup, interrupts, timer, PCI, context switch, entry into user mode |
+| `src/arch/x86_64` | startup, interrupts, timer, PCI, power, context switch, entry into user mode |
 | `src/mm` | page frames, page tables, heap, access to user memory |
 | `src/proc` | threads, locks, processes, ELF loader, system calls |
 | `src/fs` | virtual file system, mounting, in-memory file system, ISO 9660, disk cache, pipes |
 | `src/fs/fat32` | FAT32 |
-| `src/drivers` | serial port, screen, keyboard, console, clock, IDE, SATA, partitions |
-| `src/drivers/usb` | USB controllers, hubs, keyboards and drives |
+| `src/drivers` | serial port, screen, keyboard, mouse, consoles, clock, IDE, SATA, partitions |
+| `src/drivers/usb` | USB controllers, hubs, keyboards, mice and drives |
 | `src/kernel` | `kmain`, boot information, panics |
 | `src/lib` | strings, Unicode and formatted output |
 | `src/abi` | what the kernel and programs share: system calls, error numbers, structures |
 | `user/lib`, `user/include` | the library for programs |
-| `user/bin` | the programs, with the shell in `user/bin/sh` |
+| `user/bin` | the programs, with the shell in `user/bin/sh` and the desktop in `user/bin/desktop` |
 | `initramfs` | other files for the root directory |
 | `limine.conf` | the boot menu |
 
 ## License
 
-inFlux is available under the [MIT license](LICENSE). Two parts come from others and keep their
+inFlux is available under the [MIT license](LICENSE). Some parts come from others and keep their
 own licenses:
 
 - The console font in `src/drivers/font.c` is by Dmitry Bolkhovityanov, under the terms at the
   top of that file.
+- The fonts of the desktop in `user/bin/desktop/fonts.c` are Helvetica from the X Window System, by
+  Adobe and Digital Equipment Corporation, also under the terms at the top of the file.
+- The icons in `initramfs/usr/share/icons` are from the Tango Desktop Project, which has released
+  them into the [public domain](https://commons.wikimedia.org/wiki/Tango_icons).
 - Limine is downloaded during the build and is part of the finished image. If you pass on
   `build/influx.iso`, include its license, `third_party/limine/LICENSE`.

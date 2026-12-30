@@ -4,6 +4,7 @@
 
 /* start.asm */
 int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
+int64_t system_call_5(uint64_t number, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
 
 _Noreturn void exit(int code)
 {
@@ -156,6 +157,46 @@ int console_foreground(int fd, int group, enum console_mode mode)
 {
     return (int)system_call(SYS_CONSOLE_FOREGROUND, (uint64_t)fd, (uint64_t)group,
                             (uint64_t)mode, 0);
+}
+
+int power(enum power_action action)
+{
+    return (int)system_call(SYS_POWER, (uint64_t)action, 0, 0, 0);
+}
+
+int display_open(struct display_info *info)
+{
+    return (int)system_call(SYS_DISPLAY_OPEN, (uint64_t)info, 0, 0, 0);
+}
+
+int display_draw(int fd, const uint32_t *colours, const struct display_area *area)
+{
+    return (int)system_call(SYS_DISPLAY_DRAW, (uint64_t)fd, (uint64_t)colours, (uint64_t)area, 0);
+}
+
+int display_event(int fd, struct event *event, int64_t timeout)
+{
+    return (int)system_call(SYS_DISPLAY_EVENT, (uint64_t)fd, (uint64_t)event, (uint64_t)timeout,
+                            0);
+}
+
+int terminal_open(int columns, int rows, int fds[2])
+{
+    return (int)system_call(SYS_TERMINAL_OPEN, (uint64_t)columns, (uint64_t)rows, (uint64_t)fds,
+                            0);
+}
+
+int terminal_resize(int fd, int columns, int rows)
+{
+    return (int)system_call(SYS_TERMINAL_RESIZE, (uint64_t)fd, (uint64_t)columns, (uint64_t)rows,
+                            0);
+}
+
+int terminal_read(int fd, int first_row, int row_count, struct terminal_cell *cells,
+                  struct terminal_state *state)
+{
+    return (int)system_call_5(SYS_TERMINAL_READ, (uint64_t)fd, (uint64_t)first_row,
+                              (uint64_t)row_count, (uint64_t)cells, (uint64_t)state);
 }
 
 int write_all(int fd, const void *buffer, size_t count)

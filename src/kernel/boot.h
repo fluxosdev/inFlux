@@ -25,6 +25,8 @@ struct boot_info {
     uint64_t initramfs_address; /* virtual, in the direct map */
     uint64_t initramfs_size;
 
+    uint64_t acpi_address; /* virtual, of the tables of the firmware; 0 if there are none */
+
     /* The address is 0 if there is no framebuffer. */
     struct {
         uint64_t address; /* virtual, in the direct map */

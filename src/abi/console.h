@@ -1,6 +1,9 @@
 #pragma once
 
 /*
+ * There is one console with the screen and the keyboard, and one for each terminal window of the
+ * desktop, see terminal.h. A process belongs to the one that it has been started with as its input.
+ *
  * Any process can print to the console, but only the process group in the foreground can read
  * from it. Others that try wait until it is their turn. In line mode, Ctrl-C kills the
  * foreground group.

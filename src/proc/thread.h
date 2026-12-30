@@ -97,6 +97,11 @@ bool wait_queue_sleep_interruptible(struct wait_queue *queue, struct spinlock *l
  * timer_ticks() reaches `tick`. This one cannot be interrupted. */
 bool wait_queue_sleep_until(struct wait_queue *queue, struct spinlock *lock, uint64_t tick);
 
+/* Both at once: returns false if the thread is interrupted. Whether the time is over has to be
+ * checked with timer_ticks(). */
+bool wait_queue_sleep_until_interruptible(struct wait_queue *queue, struct spinlock *lock,
+                                          uint64_t tick);
+
 /* Cut short whatever interruptible waiting the thread does, now or later, so that it can
  * notice that it is to end. It must not have ended already. */
 void thread_interrupt(struct thread *thread);

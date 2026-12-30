@@ -4,12 +4,11 @@
 #include <stdint.h>
 
 /*
- * Turns the keys of a keyboard into characters, with the US layout. They are what a terminal
- * would send: Ctrl+letter gives a control character, and keys without a character give an
- * escape sequence, such as "\e[A" for the up arrow.
+ * Turns the keys of a keyboard into characters, with the US layout, and passes them on to
+ * input_typed(). They are what a terminal would send: Ctrl+letter gives a control character, and
+ * keys without a character give an escape sequence, such as "\e[A" for the up arrow.
  */
 struct keys {
-    void (*typed)(char c); /* is called for every character */
     bool left_shift, right_shift, left_ctrl, right_ctrl;
     bool caps_lock, caps_lock_held;
 };

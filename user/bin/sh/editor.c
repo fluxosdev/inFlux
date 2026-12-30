@@ -80,9 +80,21 @@ static void flush(void)
     output_length = 0;
 }
 
+/* The window of a terminal can get another size at any time. Returns false if the input is not a
+ * console. */
+static bool get_columns(void)
+{
+    struct console_info console;
+    if (console_info(STDIN, &console) != 0)
+        return false;
+    columns = console.columns;
+    return true;
+}
+
 /* Print everything and put the cursor at its place, given that it is in `cursor_row`. */
 static void redraw(void)
 {
+    get_columns();
     if (cursor_row > 0)
         PRINT("\e[%dA", cursor_row);
     PRINT("\r%s%.*s", prompt->text, length, line);
@@ -250,10 +262,8 @@ static enum edit_result edit(void)
 
 enum edit_result edit_line(const struct prompt *new_prompt, char result[LINE_SIZE])
 {
-    struct console_info console;
-    if (console_info(STDIN, &console) != 0)
+    if (!get_columns())
         return EDIT_END;
-    columns = console.columns;
     prompt = new_prompt;
     line = result;
     length = cursor = 0;

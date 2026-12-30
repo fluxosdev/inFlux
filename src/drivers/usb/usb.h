@@ -17,7 +17,7 @@
  *   xhci.c      the controller: transfers, and the devices as far as it has to know them
  *   hub.c       what is connected where, and noticing when that changes
  *   device.c    asking a device what it is, and finding its drivers
- *   keyboard.c, storage.c, and hub.c again: the drivers
+ *   keyboard.c, mouse.c, storage.c, and hub.c again: the drivers
  *
  * Functions return a negated error number on failure: -EPIPE if the device has refused what it
  * was asked for, and -EIO if anything else went wrong, or if it is not connected any more.
@@ -99,7 +99,8 @@ struct usb_driver {
     void (*detach)(struct usb_interface *interface);
 };
 
-extern const struct usb_driver usb_hub_driver, usb_keyboard_driver, usb_storage_driver;
+extern const struct usb_driver usb_hub_driver, usb_keyboard_driver, usb_mouse_driver,
+    usb_storage_driver;
 
 #define USB_NAME_SIZE 32
 
@@ -123,12 +124,8 @@ struct usb_device {
 };
 
 /* Find the controllers and what is connected to them, and keep track of that from then on.
- * Characters from keyboards go to `on_typed`, usually from an interrupt handler. Needs a running
- * scheduler and enabled interrupts, and pci_init(). */
-void usb_init(void (*on_typed)(char c));
-
-/* The function given to usb_init(). */
-extern void (*usb_typed)(char c);
+ * Needs a running scheduler and enabled interrupts, and pci_init(). */
+void usb_init(void);
 
 /* --- Transfers ------------------------------------------------------------- */
 

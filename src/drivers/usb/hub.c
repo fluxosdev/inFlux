@@ -5,7 +5,7 @@
 
 #include "abi/errno.h"
 #include "arch/x86_64/timer.h"
-#include "drivers/terminal.h"
+#include "drivers/screen.h"
 #include "drivers/usb/xhci.h"
 #include "kernel/panic.h"
 #include "lib/kprintf.h"
@@ -118,7 +118,7 @@ static bool wait_until_stable(struct usb_hub *hub, unsigned port)
 /* What is reported about devices can come at any time, such as while a command is being typed. */
 static void start_new_line(void)
 {
-    if (terminal_get_info().cursor_column > 0)
+    if (screen_get_info().cursor_column > 0)
         kprintf("\n");
 }
 
@@ -390,11 +390,8 @@ const struct usb_driver usb_hub_driver = {
 
 /* --------------------------------------------------------------------------- */
 
-void (*usb_typed)(char c);
-
-void usb_init(void (*on_typed)(char c))
+void usb_init(void)
 {
-    usb_typed = on_typed;
     if (!xhci_init())
         return;
     /* What is connected already should be there before anything else starts. */

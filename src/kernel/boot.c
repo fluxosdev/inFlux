@@ -38,6 +38,10 @@ LIMINE_REQUEST struct limine_framebuffer_request framebuffer_request = {
     .id = LIMINE_FRAMEBUFFER_REQUEST_ID,
 };
 
+LIMINE_REQUEST struct limine_rsdp_request rsdp_request = {
+    .id = LIMINE_RSDP_REQUEST_ID,
+};
+
 /* Have the bootloader load a file from the directory the kernel is in. */
 static struct limine_internal_module initramfs_module = {
     .path = "initramfs.tar",
@@ -124,6 +128,9 @@ void boot_info_init(struct boot_info *info)
         panic("boot: the bootloader did not say where it loaded the kernel");
     info->kernel_phys_base = address->physical_base;
     info->kernel_virt_base = address->virtual_base;
+
+    const struct limine_rsdp_response *rsdp = rsdp_request.response;
+    info->acpi_address = rsdp ? (uint64_t)rsdp->address : 0;
 
     /* Internal modules come before any that are listed in limine.conf. */
     const struct limine_module_response *modules = module_request.response;

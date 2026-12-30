@@ -25,6 +25,10 @@
 #define USER_STACK_SIZE     0x10000ul
 #define USER_STACK_BASE     (USER_END - USER_ARGUMENTS_SIZE - USER_STACK_SIZE)
 
+/* Programs, and the memory that they allocate after that, end below the stack, with an unmapped
+ * page in between. */
+#define USER_PROGRAM_END (USER_STACK_BASE - PAGE_SIZE)
+
 #define KERNEL_HEAP_BASE 0xFFFFC00000000000ul
 #define KERNEL_HEAP_SIZE 0x0000008000000000ul /* 512 GiB: one PML4 entry */
 
