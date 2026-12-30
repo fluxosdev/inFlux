@@ -5,7 +5,7 @@
  * opens a menu, and the others start programs.
  */
 
-#define TILE_SIZE 64
+#define TILE_SIZE DOCK_HEIGHT
 #define ICON_SIZE 48
 
 /* The tiles share the black lines between them. */
@@ -42,6 +42,18 @@ static struct area area_of(int tile)
     return (struct area){ tile * TILE_STEP, screen_height - TILE_SIZE, TILE_SIZE, TILE_SIZE };
 }
 
+void draw_tile(int width, int height, bool down)
+{
+    fill(0, 0, width, height, COLOUR_FACE);
+    draw_outline(0, 0, width, height, COLOUR_OUTLINE);
+    for (int edge = 1; edge <= 2; edge++) {
+        if (down)
+            draw_sunken(edge, edge, width - 2 * edge, height - 2 * edge);
+        else
+            draw_raised(edge, edge, width - 2 * edge, height - 2 * edge);
+    }
+}
+
 void dock_draw(struct area area)
 {
     for (int i = 0; i < TILE_COUNT; i++) {
@@ -50,14 +62,7 @@ void dock_draw(struct area area)
             continue;
         bool down = (i == held && pressed) || menu_belongs_to(tile);
         draw_within(visible, tile.x, tile.y);
-        fill(0, 0, TILE_SIZE, TILE_SIZE, COLOUR_FACE);
-        draw_outline(0, 0, TILE_SIZE, TILE_SIZE, COLOUR_OUTLINE);
-        for (int edge = 1; edge <= 2; edge++) {
-            if (down)
-                draw_sunken(edge, edge, TILE_SIZE - 2 * edge, TILE_SIZE - 2 * edge);
-            else
-                draw_raised(edge, edge, TILE_SIZE - 2 * edge, TILE_SIZE - 2 * edge);
-        }
+        draw_tile(TILE_SIZE, TILE_SIZE, down);
         int margin = (TILE_SIZE - ICON_SIZE) / 2 + down;
         draw_icon(tiles[i].icon, ICON_HUGE, margin, margin, true);
     }
@@ -82,6 +87,8 @@ static void press(int tile)
 bool dock_pointer(const struct pointer *pointer)
 {
     if (held < 0) {
+        if (area_contains(clock_area(), pointer->x, pointer->y))
+            return true; /* nothing happens there */
         if (!area_contains(dock_area(), pointer->x, pointer->y))
             return false;
         /* A double click should not open two windows. */

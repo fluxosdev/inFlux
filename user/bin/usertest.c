@@ -1246,6 +1246,18 @@ static void test_display(void)
     printf("usertest: display ok\n");
 }
 
+/* --- The clock ----------------------------------------------------------- */
+
+static void test_time(void)
+{
+    struct date_time now;
+    CHECK(current_time(&now) == 0);
+    CHECK(now.month >= 1 && now.month <= 12 && now.day >= 1 && now.day <= 31);
+    CHECK(now.hour <= 23 && now.minute <= 59 && now.second <= 59);
+    CHECK(current_time(KERNEL_ADDRESS) == -EFAULT && current_time(UNMAPPED) == -EFAULT);
+    printf("usertest: time ok\n");
+}
+
 /* --- The shell and the commands ------------------------------------------ */
 
 static const char script[] =
@@ -1782,6 +1794,7 @@ int main(int argc, char **argv)
     test_console();
     test_terminals();
     test_display();
+    test_time();
     test_shell();
     return 0;
 }

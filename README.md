@@ -59,7 +59,8 @@ To build with a cross compiler, set its prefix, such as `make CROSS_COMPILE=x86_
 
 The dock in the bottom left corner has three buttons. The first one, with the logo of inFlux, opens
 a menu with the programs, and to shut down or restart the computer. The others open the file manager
-and a terminal. It is always above the windows.
+and a terminal. In the bottom right corner is a clock with the time and date, which QEMU is told to
+take from your computer. Both are always above the windows.
 
 A click with the right mouse button on the desktop opens a menu as well:
 
@@ -162,8 +163,8 @@ but programs that use the stick get errors, and its directory has to be unmounte
 
 **Desktop**
 - One program in user mode, which draws everything itself, and only draws what has changed
-- Windows that can be moved, resized and overlap, a dock, terminals, a file manager and a viewer for
-  text
+- Windows that can be moved, resized and overlap, a dock, a clock, terminals, a file manager and a
+  viewer for text
 - The kernel gives it the screen, passes on keys and the mouse, and does the work of a terminal for
   each window. Mice can be PS/2 or USB ones
 

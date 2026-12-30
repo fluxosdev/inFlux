@@ -267,6 +267,7 @@ static void draw(struct area area)
 {
     windows_draw(area);
     dock_draw(area);
+    clock_draw(area);
     menu_draw(area);
 }
 
@@ -289,6 +290,7 @@ int main(void)
         uint64_t now = uptime();
         if (now >= next_look) {
             files_update();
+            clock_update();
             next_look = now + LOOK_INTERVAL;
         }
         int timeout = (int)(next_look - now);

@@ -275,6 +275,11 @@ bool menu_pointer(const struct pointer *pointer);
 
 /* --- dock.c ---------------------------------------------------------------- */
 
+#define DOCK_HEIGHT 64 /* and that of the clock */
+
+/* The face of a tile of that size, at the origin, standing out or pressed in. */
+void draw_tile(int width, int height, bool down);
+
 /* Where it is on the screen. Windows can be there too, but below it. */
 struct area dock_area(void);
 void dock_draw(struct area area);
@@ -284,6 +289,15 @@ bool dock_pointer(const struct pointer *pointer);
 
 /* Whether one of its buttons is held down. Then it has to get everything until the release. */
 bool dock_is_used(void);
+
+/* --- clock.c --------------------------------------------------------------- */
+
+/* Where it is on the screen. Like the dock, it is above all windows. */
+struct area clock_area(void);
+void clock_draw(struct area area);
+
+/* Look at the time, and draw the clock again if that has changed. */
+void clock_update(void);
 
 /* --- actions.c ------------------------------------------------------------- */
 

@@ -12,6 +12,7 @@
 #include "abi/files.h"
 #include "abi/syscall.h"
 #include "abi/terminal.h"
+#include "abi/time.h"
 #include "lib/string.h"
 
 /*
@@ -31,6 +32,9 @@ _Noreturn void exit(int code);
 void yield(void);
 void sleep(uint64_t milliseconds);
 uint64_t uptime(void); /* milliseconds since boot */
+
+/* The date and time of day. */
+int current_time(struct date_time *now);
 int getpid(void);
 
 /* Start a program. `argv` ends with NULL. The new process gets the files `fds` of this one

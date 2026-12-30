@@ -8,12 +8,14 @@
 #include "abi/errno.h"
 #include "abi/syscall.h"
 #include "abi/terminal.h"
+#include "abi/time.h"
 #include "arch/x86_64/power.h"
 #include "arch/x86_64/timer.h"
 #include "arch/x86_64/usermode.h"
 #include "drivers/block.h"
 #include "drivers/console.h"
 #include "drivers/display.h"
+#include "drivers/rtc.h"
 #include "drivers/screen.h"
 #include "fs/format.h"
 #include "fs/mount.h"
@@ -569,6 +571,15 @@ static int64_t sys_display_event(uint64_t fd, uint64_t user_event, uint64_t user
     return result;
 }
 
+/* --- The clock ------------------------------------------------------------- */
+
+static int64_t sys_time(uint64_t user_now)
+{
+    struct date_time now;
+    rtc_read(&now);
+    return copy_to_user(user_now, &now, sizeof(now)) ? 0 : -EFAULT;
+}
+
 /* --- Power ----------------------------------------------------------------- */
 
 static int64_t sys_power(uint64_t action)
@@ -738,6 +749,8 @@ static int64_t dispatch(uint64_t number, const uint64_t *arguments)
     case SYS_TERMINAL_READ:
         return sys_terminal_read(arguments[0], arguments[1], arguments[2], arguments[3],
                                  arguments[4]);
+    case SYS_TIME:
+        return sys_time(arguments[0]);
     default:
         return -ENOSYS;
     }

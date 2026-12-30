@@ -54,6 +54,8 @@ enum syscall_number {
     SYS_TERMINAL_RESIZE, /* (int fd, int columns, int rows) */
     SYS_TERMINAL_READ,   /* (int fd, int first_row, int row_count, struct terminal_cell *cells,
                             struct terminal_state *state) */
+
+    SYS_TIME, /* (struct date_time *now), as the clock of the computer has it. See time.h. */
 };
 
 /* For SYS_POWER. All that has been written to disks is there before it happens. Switching off

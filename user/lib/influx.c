@@ -27,6 +27,11 @@ uint64_t uptime(void)
     return (uint64_t)system_call(SYS_UPTIME, 0, 0, 0, 0);
 }
 
+int current_time(struct date_time *now)
+{
+    return (int)system_call(SYS_TIME, (uint64_t)now, 0, 0, 0);
+}
+
 int getpid(void)
 {
     return (int)system_call(SYS_GETPID, 0, 0, 0, 0);

@@ -40,10 +40,10 @@ static struct area title_of(const struct window *window)
                           TITLE_HEIGHT };
 }
 
-/* The topmost window at a place, or NULL. The dock is above all of them. */
+/* The topmost window at a place, or NULL. The dock and the clock are above all of them. */
 static struct window *window_at(int x, int y)
 {
-    if (area_contains(dock_area(), x, y))
+    if (area_contains(dock_area(), x, y) || area_contains(clock_area(), x, y))
         return NULL;
     struct window *window = top;
     while (window && !area_contains(window->frame, x, y))
@@ -369,14 +369,18 @@ static void set_frame(struct window *window, struct area frame)
     }
 }
 
-/* The title bar must not get out of reach, or behind the dock. */
+/* The title bar must not get out of reach, or behind the dock or the clock. */
 static void move_to(struct window *window, int x, int y)
 {
     struct area frame = window->frame, dock = dock_area();
     int min_x = 60 - frame.width, max_x = screen_width - 60;
     frame.x = x < min_x ? min_x : x > max_x ? max_x : x;
-    bool beside_dock = frame.x + frame.width >= dock.x + dock.width + 60;
-    int max_y = (beside_dock ? screen_height : dock.y) - BORDER - TITLE_HEIGHT;
+    int left = dock.x + dock.width, right = clock_area().x; /* what is between them */
+    if (frame.x > left)
+        left = frame.x;
+    if (frame.x + frame.width < right)
+        right = frame.x + frame.width;
+    int max_y = (right - left >= 60 ? screen_height : dock.y) - BORDER - TITLE_HEIGHT;
     frame.y = y < 0 ? 0 : y > max_y ? max_y : y;
     set_frame(window, frame);
 }
