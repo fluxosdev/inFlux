@@ -2,6 +2,10 @@
 
 static int run_cd(int argc, char *const argv[], const int files[3])
 {
+    if (argc > 2) {
+        fdprintf(files[STDERR], "cd: too many arguments\n");
+        return 1;
+    }
     const char *path = argc > 1 ? argv[1] : "/";
     int error = chdir(path);
     if (error)
@@ -40,10 +44,13 @@ static int run_help(int argc, char *const argv[], const int files[3])
              "Disks      lsblk, mount [-r] disk directory, umount directory, mkfs [-f] [-n name] disk\n"
              "Text       grep [-v] text, head [-n lines], wc, echo [-n]\n"
              "Other      sleep, clear, hello, sh [script]\n"
-             "Shell      cd, history, exit, help\n"
+             "Shell      cd, history, set, unset, exit, help\n"
              "Jobs       jobs, fg [%%job], kill %%job\n"
-             "Syntax     a; b   'quotes' \"quotes\" \\   # comment   $? (last exit code)\n"
+             "Syntax     a; b   'quotes' \"quotes\" \\   # comment\n"
              "           a | b (b reads what a prints)   a & (run in the background)\n"
+             "           a && b (b only if a succeeds)   a || b (b only if a fails)\n"
+             "Variables  name=value   $name ${name}   $? (last exit code)\n"
+             "Wildcards  *  any text   ?  any character   [a-z] [!a-z]  one of these, or not\n"
              "Redirect   < input   > output   >> append   2> errors\n"
              "Editing    arrow keys, Home, End, Delete; Up and Down for earlier commands\n"
              "           Ctrl-A/E start/end   Ctrl-W/U/K cut word/before/after   Ctrl-Y paste\n"
@@ -59,6 +66,8 @@ static const struct builtin builtins[] = {
     { "history", run_history, true },
     { "jobs", run_jobs, true },
     { "kill", run_kill, false },
+    { "set", run_set, true },
+    { "unset", run_unset, false },
 };
 
 const struct builtin *find_builtin(const char *name)

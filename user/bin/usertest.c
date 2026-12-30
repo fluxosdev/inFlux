@@ -32,7 +32,7 @@ int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c, uint64_
 
 /* Room for whichever test is running. There is only one such area because many of us have to fit
  * into memory at the same time. */
-static uint8_t scratch[256 * 1024];
+static uint8_t scratch[256 * 1024] __attribute__((aligned(16)));
 
 #define KERNEL_ADDRESS ((void *)0xffffffff80000000)
 #define UNMAPPED       ((void *)0x10000000)
@@ -73,18 +73,54 @@ static int check_arguments(int argc, char **argv)
                ? 42 : 1;
 }
 
+/* As many arguments as possible, which together also are as long as possible. */
+#define FULL_ARGUMENT_SIZE (MAX_ARGUMENT_BYTES / MAX_ARGUMENTS)
+
+static void make_full_argument(char text[FULL_ARGUMENT_SIZE], int number)
+{
+    snprintf(text, FULL_ARGUMENT_SIZE, "%0*d", FULL_ARGUMENT_SIZE - 1, number);
+}
+
+static int check_full_arguments(int argc, char **argv)
+{
+    /* They must not take away from the stack. */
+    volatile uint8_t room[60 * 1024];
+    room[0] = 42;
+    char expected[FULL_ARGUMENT_SIZE];
+    for (int i = 2; i < argc; i++) {
+        make_full_argument(expected, i);
+        if (strcmp(argv[i], expected) != 0)
+            return 1;
+    }
+    return argc == MAX_ARGUMENTS && !argv[argc] ? room[0] : 1;
+}
+
 static void test_arguments(void)
 {
     char *const argv[] = { "", "arguments", "two words", "", "last", NULL };
     CHECK(finish(spawn(SELF, argv, NULL)) == 42);
 
-    static char *many[MAX_ARGUMENTS + 2];
-    for (int i = 0; i <= MAX_ARGUMENTS; i++)
-        many[i] = "x";
+    char **many = (char **)scratch;
+    char *strings = (char *)scratch + (MAX_ARGUMENTS + 2) * sizeof(many[0]);
+    for (int i = 0; i < MAX_ARGUMENTS; i++) {
+        many[i] = strings + i * FULL_ARGUMENT_SIZE;
+        make_full_argument(many[i], i);
+    }
+    many[MAX_ARGUMENTS] = NULL;
+    many[1] = "full-arguments!"; /* just as long */
+    CHECK(strlen(many[1]) == FULL_ARGUMENT_SIZE - 1);
+    CHECK(finish(spawn(SELF, many, NULL)) == 42);
+    many[1] = "full-arguments!!";
     CHECK(spawn(SELF, many, NULL) == -E2BIG);
 
-    static char long_argument[MAX_ARGUMENT_BYTES + 1];
+    for (int i = 0; i <= MAX_ARGUMENTS; i++)
+        many[i] = "x";
+    many[MAX_ARGUMENTS + 1] = NULL;
+    CHECK(spawn(SELF, many, NULL) == -E2BIG);
+
+    char *long_argument = (char *)scratch;
     memset(long_argument, 'x', MAX_ARGUMENT_BYTES);
+    long_argument[MAX_ARGUMENT_BYTES] = '\0';
     char *const too_long[] = { long_argument, NULL };
     CHECK(spawn(SELF, too_long, NULL) == -E2BIG);
 
@@ -948,8 +984,19 @@ static const char script[] =
     "cat none > out 2> errors; cat none 2>> errors; cat errors; echo $? 1>out; cat out\n"
     "> empty; ls -l empty; < none\n"
     "echo \"open; echo no\n"
-    "echo no; echo no || echo no\n"
-    "echo no && echo no\n"
+    "echo no; echo no || ; echo no\n"
+    "echo no && && echo no\n"
+    "echo no && # echo no\n"
+    "echo no; || echo no\n"
+    "echo no ||| echo no\n"
+    "echo no; echo no && echo no & echo no\n"
+    "echo no; x=no echo $x\n"
+    "echo no; x=no $none\n"
+    "echo no | x=no\n"
+    "x=no & echo no\n"
+    "echo no; echo \"${x\"\n"
+    "echo ${} no\n"
+    "echo ${x-no}\n"
     "echo no | | echo no\n"
     "echo no |\n"
     "| echo no\n"
@@ -976,6 +1023,41 @@ static const char script[] =
     "cd t/u; cp -r .. /s/x/a; ls /s/x/a\n"
     "cp -x a c; cp -r a; cp -r a t none; mkfs; mkfs none; mkfs -n 'a b/c' x none; cd /s\n"
     "cd /; rm -r /s; ls /s\n"
+    "mkdir /w /w/d /w/e; cd /w; touch b a.c a.b .h 'a b' d/x.c e/x.c e/y 'q*r' qxr [z\n"
+    "echo *; echo .*; echo */ */*.c ./*/y /w/?; echo d/../[a-c] *//x.c */../b\n"
+    "echo a?? [a-c]* [!a-z]* *[.]b [^q]?? [b-]\n"
+    "echo \"q*\"? q\\*? 'q'[*]r q[!\"*\"]r a[' '-.]* **q**r*\n"
+    "echo '*' \"?\" \\*.c [ [] a[b [] [!] [d/x.c] \"[a-z]\" '['b]\n"
+    "echo no *.none > out; echo $?; ls out; echo no | cat *.none; echo *x*/; echo b/* [d]x\n"
+    "echo no > a.?; echo text > ?\\*?; cat < q[*]r; echo more >> q'*'*; cat q\\*r; > none?\n"
+    "cd d*; pwd; cd ..; cd *; /bin/ech[o] hi | cat; grep '' */* q*r | cat\n"
+    "mkdir n; cd n; touch 1 2; echo *; rm *; cd ..; rmdir n; touch a\303\244b a\342\202\254b\n"
+    "echo a?b a[\303\240-\303\266]b a[!\303\244]b; echo a??b\n"
+    "cp *.? d; ls d; rm -r *; ls -a; cd /; rm -r /w\n"
+    "mkdir /v; cd /v; echo a && echo b || echo no; cat none || echo c && echo d\n"
+    "cat none && echo no; echo $?; cat none && echo no || echo e $? && cat none || echo f $?\n"
+    "echo g || echo no && echo h||echo no&&echo i;echo j; cat none && echo no && echo no; echo $?\n"
+    "cd none || pwd && missing || echo $?\n"
+    "echo *.none || echo k | cat && echo l; sleep 0.01 &pwd &&pwd\n"
+    "echo 'cat none && exit 1; echo m && exit 5 || exit 6; echo no' > run\n"
+    "sh run || echo $? && rm run\n"
+    "a=1; echo $a ${a}2 \"$a\" '$a' \\$a $a$a \"${a}b\" \"\\$a\" $ab. $ $$ $1 a$ \"$\" ${?}0\n"
+    "echo $a#b $a # $a\n"
+    "b='two  words'; echo $b \"$b\"; b=; echo x $b \"$b\" y\n"
+    "$b; echo $?; $b echo z | $b cat; $b | cat\n"
+    "b='*  ? > \"$a\" | \\'; echo $b; touch '*x' yx\n"
+    "b='*'; echo $b $b* *${b}x \"$b\"* [$b]x; c=*; echo $c\n"
+    "a=x b=$a$a c=$b/$a ; echo $a $b $c\n"
+    "a=$a$a a=$a$a; set | cat; unset a none c; echo -$a- $c; set\n"
+    "unset 1 b= b; echo $?; unset; set b; echo $?; set\n"
+    "cat none; s=$?; echo $? $s; cat none || s=2$?; echo $s\n"
+    "e=echo; $e n > $e; cat ec${h}ho; cat < $none; s=1 > $e && wc $e; x=\\$e; echo $x\n"
+    "_a1=r; echo $_a1 ${_a1}_a1 $_a1-; 1a=s; a-b=s; a =s; 'a'=s; echo a=$_a1 b=\n"
+    "l=0123456789abcdef; l=$l$l$l$l; l=$l$l$l$l; l=$l$l$l$l; l=$l$l$l$l\n"
+    "echo $l | wc; m=$l$l; echo $m | wc\n"
+    "echo $m$_a1 || echo no; echo no\n"
+    "echo $?; n=$l || echo t; echo $n u; unset m; n=$l\n"
+    "echo $n | wc; cd /; rm -r /v; echo echo '$l' v | sh\n"
     "cat\n"
     "echo not run, but printed\n";
 
@@ -1002,8 +1084,19 @@ static const char expected_output[] =
     "cat: none: no such file or directory\ncat: none: no such file or directory\n0\n"
     "-          0 empty\nsh: none: no such file or directory\n"
     "sh: unmatched \"\n"
-    "sh: || is not supported\n"
-    "sh: && is not supported\n"
+    "sh: expected a command after ||\n"
+    "sh: expected a command after &&\n"
+    "sh: expected a command after &&\n"
+    "sh: expected a command before ||\n"
+    "sh: expected a command after ||\n"
+    "sh: && and || cannot be used in the background\n"
+    "sh: setting a variable has to be a command of its own\n"
+    "sh: setting a variable has to be a command of its own\n"
+    "sh: setting a variable has to be a command of its own\n"
+    "sh: setting a variable has to be a command of its own\n"
+    "sh: expected the name of a variable and } after ${\n"
+    "sh: expected the name of a variable and } after ${\n"
+    "sh: expected the name of a variable and } after ${\n"
     "sh: expected a command after |\n"
     "sh: expected a command after |\n"
     "sh: expected a command before |\n"
@@ -1046,6 +1139,33 @@ static const char expected_output[] =
     "mkfs: none: no such disk\n"
     "usage: mkfs [-f] [-n name] disk\nThis erases the disk. lsblk lists the disks.\n"
     "ls: /s: no such file or directory\n"
+    "[z a b a.b a.c b d e q*r qxr\n.h\nd/ e/ d/x.c e/x.c ./e/y /w/b /w/d /w/e\n"
+    "d/../b d//x.c e//x.c d/../b e/../b\n"
+    "a b a.b a.c a b a.b a.c b [z a.b a b a.b a.c b\n"
+    "q*r q*r q*r qxr a b a.b a.c q*r qxr\n"
+    "* ? *.c [ [] a[b [] [!] [d/x.c] [a-z] [b]\n"
+    "sh: no matches found: *.none\n1\nls: out: no such file or directory\n"
+    "sh: no matches found: *.none\nsh: no matches found: *x*/\nsh: no matches found: b/*\n"
+    "sh: a.?: more than one file matches\ntext\ntext\nmore\nsh: no matches found: none?\n"
+    "/w/d\ncd: too many arguments\nhi\nq*r:text\nq*r:more\n"
+    "1 2\na b a.b a\303\244b a\342\202\254b a\303\244b a b a.b a\342\202\254b\n"
+    "sh: no matches found: a??b\n"
+    "a.b\na.c\nx.c\n.h\n"
+    "a\nb\ncat: none: no such file or directory\nc\nd\ncat: none: no such file or directory\n1\n"
+    "cat: none: no such file or directory\ne 1\ncat: none: no such file or directory\nf 1\ng\nh\n"
+    "i\nj\ncat: none: no such file or directory\n1\ncd: none: no such file or directory\n/v\n"
+    "sh: command not found: missing\n127\nsh: no matches found: *.none\nk\nl\n/v\n/v\n"
+    "cat: none: no such file or directory\nm\n5\n1 12 1 $a $a 11 1b $a . $ $$ $1 a$ $ 00\n1#b 1\n"
+    "two  words two  words\nx  y\n0\nz\n*  ? > \"$a\" | \\\n* *x *x *x *x\n*\nx xx xx/x\nb=xx\n"
+    "c=xx/x\na=xxxx\n--\nb=xx\nunset: 1: not the name of a variable\n"
+    "unset: b=: not the name of a variable\n1\nusage: unset name...\nusage: set\n"
+    "This lists the variables. name=value sets one.\n2\ncat: none: no such file or directory\n"
+    "0 1\ncat: none: no such file or directory\n21\nn\nsh: : no such file or directory\n"
+    "      0       0       0 echo\n$e\nr r_a1 r-\nsh: command not found: 1a=s\n"
+    "sh: command not found: a-b=s\nsh: command not found: a\nsh: command not found: a=s\na=r b=\n"
+    "      1       1    4097\n      1       1    8193\n"
+    "sh: the values of the variables are too long\n1\nsh: no room for more variables\nt\nu\n"
+    "      1       1    4097\nv\n"
     "echo not run, but printed\n";
 
 /* "jobs" looks for programs that have exited. If one of those is in its own pipeline, the shell
@@ -1072,6 +1192,47 @@ static void test_jobs_in_pipeline(void)
     CHECK(status == 127);
     await_end(pid);
     CHECK(close(errors[0]) == 0 && remove("/script") == 0);
+}
+
+static bool has_contents(const char *path, const char *contents)
+{
+    char found[64];
+    int fd = open(path, O_RDONLY);
+    int64_t count = read(fd, found, sizeof(found));
+    close(fd);
+    return count == (int64_t)strlen(contents) && memcmp(found, contents, (size_t)count) == 0;
+}
+
+/* Wildcards can fill all the room that a program has for its arguments, and if that is not enough,
+ * it does not run. */
+static void test_many_matches(void)
+{
+    char name[FULL_ARGUMENT_SIZE];
+    CHECK(mkdir("/many") == 0 && chdir("/many") == 0);
+    for (int i = MAX_ARGUMENTS - 1; i > 0; i--) { /* one less, as "echo" is an argument too */
+        make_full_argument(name, i);
+        create(name, "");
+    }
+    create("/script", "cd /many; echo * > /names\n"
+                      "touch more; echo * 2> /errors; echo $? >> /errors; rm more\n"
+                      "rm *; cd /; rmdir many\n");
+    char *const argv[] = { "sh", "/script", NULL };
+    CHECK(finish(spawn("/bin/sh", argv, NULL)) == 0);
+
+    int fd = open("/names", O_RDONLY);
+    CHECK(fd >= 0);
+    for (int i = 1; i < MAX_ARGUMENTS; i++) {
+        char found[FULL_ARGUMENT_SIZE];
+        read_all(fd, found, sizeof(found));
+        CHECK(found[sizeof(found) - 1] == (i < MAX_ARGUMENTS - 1 ? ' ' : '\n'));
+        found[sizeof(found) - 1] = '\0';
+        make_full_argument(name, i);
+        CHECK(strcmp(found, name) == 0);
+    }
+    CHECK(read(fd, name, 1) == 0 && close(fd) == 0);
+    CHECK(has_contents("/errors", "sh: echo: argument list too long\n126\n"));
+    CHECK(chdir("/") == 0 && remove("/script") == 0);
+    CHECK(remove("/names") == 0 && remove("/errors") == 0);
 }
 
 static int start_rm(const char *path)
@@ -1135,15 +1296,6 @@ static void test_remove_tree(void)
         }
         CHECK(remove_tree("/tree") == 0);
     }
-}
-
-static bool has_contents(const char *path, const char *contents)
-{
-    char found[32];
-    int fd = open(path, O_RDONLY);
-    int64_t count = read(fd, found, sizeof(found));
-    close(fd);
-    return count == (int64_t)strlen(contents) && memcmp(found, contents, (size_t)count) == 0;
 }
 
 static int run_cp(const char *source, const char *target, int errors)
@@ -1249,6 +1401,7 @@ static void test_shell(void)
     }
     CHECK(status == 0 && remove("/script") == 0 && remove("/output") == 0);
     test_jobs_in_pipeline();
+    test_many_matches();
     test_remove_tree();
     test_copy_tree();
     printf("usertest: shell ok\n");
@@ -1268,6 +1421,8 @@ int main(int argc, char **argv)
         const char *mode = argv[1], *argument = argc > 2 ? argv[2] : "";
         if (strcmp(mode, "arguments") == 0)
             return check_arguments(argc, argv);
+        if (strcmp(mode, "full-arguments!") == 0)
+            return check_full_arguments(argc, argv);
         if (strcmp(mode, "misbehave") == 0)
             return misbehave(argument);
         if (strcmp(mode, "isolation") == 0)

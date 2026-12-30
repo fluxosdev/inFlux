@@ -159,10 +159,15 @@ int run_pipeline(const struct pipeline *pipeline)
         return 1;
     }
 
+    const struct command *first = &pipeline->commands[0];
+    for (int i = 0; i < first->assignment_count; i++) {
+        if (!set_variable(first->assignments[i]))
+            return 1;
+    }
+
     static struct job job;
     memset(&job, 0, sizeof(job));
     strcpy(job.text, pipeline->source);
-    const struct command *first = &pipeline->commands[0];
     const struct builtin *builtin = first->argc ? find_builtin(first->argv[0]) : NULL;
     int files[3];
     if (start_commands(pipeline, builtin, files, &job)) {

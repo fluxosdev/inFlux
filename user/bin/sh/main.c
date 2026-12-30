@@ -25,24 +25,43 @@ void leave_shell(int status, int errors)
     exit(status);
 }
 
+static struct pipeline pipeline;
+
+/* Look for mistakes, and report the first one. */
+static bool is_correct(const char *line)
+{
+    enum parse_result result;
+    enum condition condition = ALWAYS;
+    while ((result = parse_pipeline(&line, &pipeline, false)) == PARSED_PIPELINE) {
+        if (pipeline.background && condition != ALWAYS) {
+            fdprintf(STDERR, "sh: && and || cannot be used in the background\n");
+            return false;
+        }
+        condition = pipeline.next;
+    }
+    return result == PARSED_ALL;
+}
+
 static void run_line(const char *line)
 {
-    static struct pipeline pipeline;
-
     /* If there is a mistake anywhere, do not run a part of it. */
-    enum parse_result result;
-    const char *rest = line;
-    while ((result = parse_pipeline(&rest, &pipeline)) == PARSED_PIPELINE)
-        ;
-    if (result == PARSE_ERROR) {
+    if (!is_correct(line)) {
         last_status = 2;
         return;
     }
 
+    /* What is left out does not change the status, so "a && b || c" runs c if a or b fails. */
     interrupted = false;
-    while (!interrupted && parse_pipeline(&line, &pipeline) == PARSED_PIPELINE) {
-        if (pipeline.count > 0)
-            last_status = run_pipeline(&pipeline);
+    bool run = true;
+    while (!interrupted) {
+        enum parse_result result = parse_pipeline(&line, &pipeline, run);
+        if (result == PARSE_ERROR) /* the values of variables are too long */
+            last_status = 1;
+        if (result != PARSED_PIPELINE)
+            return;
+        if (run && pipeline.count > 0)
+            last_status = expand_wildcards(&pipeline) ? run_pipeline(&pipeline) : 1;
+        run = pipeline.next == ALWAYS || (last_status == 0) == (pipeline.next == IF_SUCCEEDED);
     }
 }
 

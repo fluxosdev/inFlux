@@ -112,6 +112,11 @@ unless you add `-f`. It needs at least 33 MiB. `-n` gives the disk a name, as in
 **Shell**
 - Pipes (`a | b`), background jobs (`a &`, `jobs`, `fg`, `kill`) and redirection (`<`, `>`,
   `>>`, `2>`)
+- `a && b` runs `b` only if `a` succeeds, `a || b` only if it fails
+- Variables: `name=value`, `$name`, `${name}`, `set` to list them and `unset name`. As in zsh, a
+  value is not split at blanks, and a `*` in it is no wildcard
+- Wildcards (`*`, `?`, `[a-z]`, `[!a-z]`), also for directories, as in `cp */*.txt /mnt`. If no file
+  matches, the command does not run, as in zsh
 - Line editing, history, quoting, scripts, and Ctrl-C to stop a program
 - Commands: `cat`, `clear`, `cp`, `echo`, `grep`, `head`, `hello`, `ls`, `lsblk`, `mkdir`,
   `mkfs`, `mount`, `mv`, `pwd`, `rm`, `rmdir`, `sleep`, `touch`, `umount`, `wc`. `cp -r`, `mv` and
@@ -121,7 +126,8 @@ unless you add `-f`. It needs at least 33 MiB. `-n` gives the disk a name, as in
 - Networking, or more than one processor
 - NVMe and USB disks, FAT12 and FAT16, and creating partitions
 - Showing when a file was changed
-- `&&`, `||`, `2>&1`, wildcards such as `*`, variables, and pausing a program with Ctrl-Z
+- `2>&1`, `if` and loops, arguments of scripts (`$1`), passing variables on to programs, and pausing
+  a program with Ctrl-Z
 - Keyboard layouts other than US
 
 ## Adding a program

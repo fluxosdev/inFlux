@@ -43,19 +43,28 @@ int process_add_argument(struct process_arguments *arguments, const char *argume
     return 0;
 }
 
+/* The strings, the words below them, and what is lost by aligning those and then the stack. */
+_Static_assert(MAX_ARGUMENT_BYTES + (1 + MAX_ARGUMENTS + 2) * sizeof(uint64_t) + 16 + PAGE_SIZE <=
+               USER_ARGUMENTS_SIZE, "there must be room for all arguments");
+
 /*
  * Lay out the initial stack as the System V ABI wants it, from the stack pointer upwards:
  * the argument count, the argument pointers, NULL, the (empty) environment, NULL, and then
- * the strings.
+ * the strings. The program can use USER_STACK_SIZE bytes below that.
  */
 static int set_up_stack(struct process *process, const struct process_arguments *arguments)
 {
-    if (!vmm_alloc(&process->space, USER_STACK_BASE, USER_STACK_SIZE,
+    uint64_t strings = USER_END - arguments->size;
+    size_t words_size = (1 + (size_t)arguments->count + 2) * sizeof(uint64_t);
+    uint64_t stack_pointer = align_down(strings - words_size, 16);
+    uint64_t base = align_down(stack_pointer, PAGE_SIZE) - USER_STACK_SIZE;
+    if (!vmm_alloc(&process->space, base, USER_END - base,
                    PAGE_USER | PAGE_WRITE | PAGE_NOEXEC))
         return -ENOMEM;
 
-    uint64_t strings = USER_END - arguments->size;
-    uint64_t words[1 + MAX_ARGUMENTS + 2];
+    uint64_t *words = kmalloc(words_size);
+    if (!words)
+        return -ENOMEM;
     size_t count = 0;
     words[count++] = (uint64_t)arguments->count;
     const char *string = arguments->strings;
@@ -66,12 +75,12 @@ static int set_up_stack(struct process *process, const struct process_arguments 
     words[count++] = 0;
     words[count++] = 0;
 
-    uint64_t stack_pointer = align_down(strings - count * sizeof(words[0]), 16);
-    if (!address_space_write(&process->space, strings, arguments->strings, arguments->size) ||
-        !address_space_write(&process->space, stack_pointer, words, count * sizeof(words[0])))
-        return -EFAULT;
+    bool written =
+        address_space_write(&process->space, strings, arguments->strings, arguments->size) &&
+        address_space_write(&process->space, stack_pointer, words, words_size);
+    kfree(words);
     process->stack_pointer = stack_pointer;
-    return 0;
+    return written ? 0 : -EFAULT;
 }
 
 /* First code of the new thread, still in the kernel. */

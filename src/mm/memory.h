@@ -8,7 +8,8 @@
 /*
  * Address space:
  *   0x0000000000010000  programs; what lies below stays unmapped to catch null pointers
- *   0x00007ffffffef000  user stack, 64 KiB
+ *   0x00007ffffffcf000  user stack: 64 KiB, and above that up to 128 KiB for the arguments of
+ *                       the program. If they take less, the stack starts higher up.
  *   0x00007ffffffff000  end of user space. The page above it is left out because SYSRET
  *                       misbehaves when returning to the very end of the lower half.
  *   0xffff800000000000  higher-half direct map (HHDM) of physical memory; the
@@ -18,10 +19,11 @@
  *   0xffffc10000000000  registers of devices
  *   0xffffffff80000000  kernel image
  */
-#define USER_BASE       0x0000000000010000ul
-#define USER_END        0x00007FFFFFFFF000ul
-#define USER_STACK_SIZE 0x10000ul
-#define USER_STACK_BASE (USER_END - USER_STACK_SIZE)
+#define USER_BASE           0x0000000000010000ul
+#define USER_END            0x00007FFFFFFFF000ul
+#define USER_ARGUMENTS_SIZE 0x20000ul
+#define USER_STACK_SIZE     0x10000ul
+#define USER_STACK_BASE     (USER_END - USER_ARGUMENTS_SIZE - USER_STACK_SIZE)
 
 #define KERNEL_HEAP_BASE 0xFFFFC00000000000ul
 #define KERNEL_HEAP_SIZE 0x0000008000000000ul /* 512 GiB: one PML4 entry */

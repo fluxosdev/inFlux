@@ -61,11 +61,12 @@ ASM_OBJS := $(ASM_SRCS:%=$(BUILD)/%.o)
 
 # Every user/bin/<name>.c is a program, /bin/<name>, and so is every directory
 # user/bin/<name>/ with C files. If there is a <name>.asm it is linked in. User programs share
-# the kernel's freestanding string and formatting code.
+# the kernel's freestanding code for strings, formatting and Unicode.
 USER_PROGRAMS := $(sort $(patsubst user/bin/%.c,%,$(wildcard user/bin/*.c)) \
 	$(patsubst user/bin/%/,%,$(dir $(wildcard user/bin/*/*.c))))
 USER_BIN_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/bin/*.c user/bin/*/*.c))
-USER_LIB_SRCS := $(wildcard user/lib/*.c user/lib/*.asm) src/lib/string.c src/lib/format.c
+USER_LIB_SRCS := $(wildcard user/lib/*.c user/lib/*.asm) \
+	src/lib/string.c src/lib/format.c src/lib/unicode.c
 USER_LIB_OBJS := $(USER_LIB_SRCS:%=$(USER_BUILD)/%.o)
 USER_BINARIES := $(USER_PROGRAMS:%=$(USER_BUILD)/bin/%)
 

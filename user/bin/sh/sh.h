@@ -6,6 +6,10 @@
 #define MAX_REDIRECTIONS 8
 #define MAX_COMMANDS     16 /* in a pipeline */
 
+/* What the variables in a pipeline can add to its text, and how long that can get. */
+#define MAX_VALUES (8 * 1024)
+#define TEXT_SIZE  (2 * LINE_SIZE + MAX_VALUES)
+
 /* Exit codes with a special meaning, the same as in other shells. */
 #define EXIT_CANNOT_RUN  126
 #define EXIT_NOT_FOUND   127
@@ -39,10 +43,19 @@ struct redirection {
 };
 
 struct command {
-    int argc; /* can be 0 if there are redirections */
-    char *argv[MAX_ARGUMENTS + 1];
+    int argc;    /* can be 0, for example if there are just redirections */
+    char **argv; /* ends with NULL */
+    int assignment_count; /* 0 if there are arguments, or other commands in the pipeline */
+    char **assignments;   /* each is "name=value" */
     int redirection_count;
     struct redirection redirections[MAX_REDIRECTIONS];
+};
+
+/* When to run what follows a pipeline. */
+enum condition {
+    ALWAYS,
+    IF_SUCCEEDED, /* after "&&" */
+    IF_FAILED,    /* after "||" */
 };
 
 /* Commands of which each reads what the one before it prints. */
@@ -50,8 +63,14 @@ struct pipeline {
     int count; /* 0 if there was nothing between two separators */
     struct command commands[MAX_COMMANDS];
     bool background;
-    char source[LINE_SIZE];   /* as it was typed */
-    char text[2 * LINE_SIZE]; /* the strings of the commands; "$?" can grow by half */
+    enum condition next;
+    char source[LINE_SIZE]; /* as it was typed */
+
+    /* What the commands consist of. There is enough room for any line, as words are at least a
+     * character apart, and so are commands. */
+    char text[TEXT_SIZE];
+    bool unquoted[TEXT_SIZE]; /* whether a character of the text can be a wildcard */
+    char *words[LINE_SIZE];
 };
 
 enum parse_result {
@@ -61,12 +80,42 @@ enum parse_result {
 };
 
 /*
- * Take the next pipeline from *line and advance it. Pipelines end with ";", or with "&" to run
- * in the background, and their commands are separated by "|". Words are separated by blanks,
- * quotes and backslashes work as usual, "#" starts a comment, "<", ">", ">>", "2>" and "2>>"
- * redirect, and "$?" is `last_status`.
+ * Take the next pipeline from *line and advance it. Pipelines end with ";", "&&" or "||", or with
+ * "&" to run in the background, and their commands are separated by "|". Words are separated by
+ * blanks, quotes and backslashes work as usual, "#" starts a comment, "<", ">", ">>", "2>" and
+ * "2>>" redirect, and "name=value" sets a variable. Wildcards are not replaced yet.
+ *
+ * "$name", "${name}" and "$?", which is `last_status`, are replaced by their values if `expand` is
+ * set. A value is never split into words, and nothing in it has a special meaning. Without
+ * `expand`, this is just good for finding mistakes and the end of the pipeline.
  */
-enum parse_result parse_pipeline(const char **line, struct pipeline *pipeline);
+enum parse_result parse_pipeline(const char **line, struct pipeline *pipeline, bool expand);
+
+/* --- wildcards.c ----------------------------------------------------------- */
+
+/*
+ * Replace words with wildcards by the files that they match now, sorted by name: "*" is any text,
+ * "?" one character, "[a-z_]" one of these and "[!a-z_]" any other. None of them matches a slash,
+ * or a dot at the start of a name. Returns false after reporting an error, which it also is if
+ * there are no such files, or more than one for a redirection.
+ *
+ * The commands then refer to memory that the next call uses again.
+ */
+bool expand_wildcards(struct pipeline *pipeline);
+
+/* --- variables.c ----------------------------------------------------------- */
+
+/* The length of the name that a text starts with, or 0 if there is none. */
+size_t name_length(const char *text);
+
+/* The value of a variable, which is empty if it has not been set. */
+const char *get_variable(const char *name, size_t length);
+
+/* Set a variable to what comes after the "=". Returns false after reporting an error. */
+bool set_variable(const char *assignment);
+
+int run_set(int argc, char *const argv[], const int files[3]);
+int run_unset(int argc, char *const argv[], const int files[3]);
 
 /* --- run.c ----------------------------------------------------------------- */
 

@@ -49,8 +49,8 @@ enum syscall_number {
 #define REMOVE_TREE 1
 
 /* Limits on the arguments of a new process. */
-#define MAX_ARGUMENTS      64
-#define MAX_ARGUMENT_BYTES 4096 /* all of them together, with terminators */
+#define MAX_ARGUMENTS      4096
+#define MAX_ARGUMENT_BYTES 0x10000 /* all of them together, with terminators */
 
 /* The group of a new process, for SYS_SPAWN: that of its parent, or one of its own that has
  * the same id as the process. The latter can also be put in the foreground of the console, as

@@ -3,8 +3,11 @@
 struct parser {
     const char *input;
     struct pipeline *pipeline;
+    bool expand;             /* whether to replace variables */
     struct command *command; /* the one being parsed */
-    size_t text_length;
+    bool quoted;             /* whether a part of the last word was */
+    size_t text_length, word_count;
+    size_t values_length; /* how much of the text comes from variables */
 };
 
 static bool is_blank(char c)
@@ -23,21 +26,60 @@ static void skip_blanks(struct parser *parser)
         parser->input++;
 }
 
-static void add(struct parser *parser, char c)
+static void add(struct parser *parser, char c, bool unquoted)
 {
-    parser->pipeline->text[parser->text_length++] = c;
+    parser->pipeline->text[parser->text_length] = c;
+    parser->pipeline->unquoted[parser->text_length++] = unquoted;
 }
 
-/* If the input continues with "$?", replace it. */
-static bool expand_status(struct parser *parser)
+/* Get the value of a variable, which the same command may just be setting. */
+static const char *find_value(const struct parser *parser, const char *name, size_t length)
 {
-    if (parser->input[0] != '$' || parser->input[1] != '?')
+    const struct command *command = parser->command;
+    for (int i = command->assignment_count - 1; i >= 0; i--) {
+        const char *assignment = command->assignments[i];
+        if (strncmp(assignment, name, length) == 0 && assignment[length] == '=')
+            return assignment + length + 1;
+    }
+    return get_variable(name, length);
+}
+
+/* Add the value of a variable to the word, if there is one here. Returns false after an error. */
+static bool parse_variable(struct parser *parser, bool *found)
+{
+    *found = false;
+    if (*parser->input != '$')
+        return true;
+    const char *name = parser->input + 1;
+    bool braces = *name == '{';
+    if (braces)
+        name++;
+    size_t length = *name == '?' ? 1 : name_length(name);
+    if (braces && (length == 0 || name[length] != '}')) {
+        fdprintf(STDERR, "sh: expected the name of a variable and } after ${\n");
         return false;
+    }
+    if (length == 0)
+        return true; /* it is just a dollar sign */
+    *found = true;
+    parser->input = name + length + (braces ? 1 : 0);
+    if (!parser->expand)
+        return true;
+
     char digits[12];
-    snprintf(digits, sizeof(digits), "%d", last_status);
-    for (const char *digit = digits; *digit; digit++)
-        add(parser, *digit);
-    parser->input += 2;
+    const char *value = digits;
+    if (*name == '?')
+        snprintf(digits, sizeof(digits), "%d", last_status);
+    else
+        value = find_value(parser, name, length);
+    size_t value_length = strlen(value);
+    if (value_length > MAX_VALUES - parser->values_length) {
+        fdprintf(STDERR, "sh: the values of the variables are too long\n");
+        return false;
+    }
+    parser->values_length += value_length;
+    while (*value)
+        add(parser, *value++, false);
     return true;
 }
 
@@ -50,36 +92,44 @@ static bool parse_quoted(struct parser *parser, char quote)
             return false;
         }
         if (quote == '"') {
-            if (expand_status(parser))
+            bool found;
+            if (!parse_variable(parser, &found))
+                return false;
+            if (found)
                 continue;
             char next = parser->input[1];
             if (*parser->input == '\\' && (next == '"' || next == '\\' || next == '$'))
                 parser->input++;
         }
-        add(parser, *parser->input++);
+        add(parser, *parser->input++, false);
     }
     parser->input++;
     return true;
 }
 
-/* Take a word, which must not be empty unless it is quoted. Returns NULL after an error. */
+/* Take a word, of which there must be something in the input. Returns NULL after an error. */
 static char *parse_word(struct parser *parser)
 {
     char *word = parser->pipeline->text + parser->text_length;
+    parser->quoted = false;
     while (!ends_word(*parser->input)) {
-        if (expand_status(parser))
+        bool found;
+        if (!parse_variable(parser, &found))
+            return NULL;
+        if (found)
             continue;
         char c = *parser->input++;
         if (c == '\'' || c == '"') {
+            parser->quoted = true;
             if (!parse_quoted(parser, c))
                 return NULL;
         } else if (c == '\\' && *parser->input) {
-            add(parser, *parser->input++);
+            add(parser, *parser->input++, false);
         } else {
-            add(parser, c);
+            add(parser, c, true);
         }
     }
-    add(parser, '\0');
+    add(parser, '\0', false);
     return word;
 }
 
@@ -128,12 +178,28 @@ static bool parse_argument(struct parser *parser)
     char *word = parse_word(parser);
     if (!word)
         return false;
-    if (parser->command->argc == MAX_ARGUMENTS) {
-        fdprintf(STDERR, "sh: too many arguments\n");
-        return false;
-    }
-    parser->command->argv[parser->command->argc++] = word;
+    if (!*word && !parser->quoted)
+        return true; /* there were only variables, and all are empty */
+    parser->pipeline->words[parser->word_count++] = word;
+    parser->command->argc++;
     return true;
+}
+
+static bool parse_assignment(struct parser *parser)
+{
+    char *word = parse_word(parser);
+    if (!word)
+        return false;
+    parser->pipeline->words[parser->word_count++] = word;
+    parser->command->assignment_count++;
+    parser->command->argv++; /* the arguments come after it */
+    return true;
+}
+
+static bool at_assignment(const struct parser *parser)
+{
+    size_t length = name_length(parser->input);
+    return length > 0 && parser->input[length] == '=';
 }
 
 /* Whether the input is at something that cannot belong to a command any more. */
@@ -143,66 +209,98 @@ static bool at_end_of_command(const struct parser *parser)
     return !c || c == '#' || c == ';' || c == '|' || c == '&';
 }
 
+/* What is between this command and the next, or "" if there cannot be one. */
+static const char *find_separator(const struct parser *parser)
+{
+    static const char *const separators[] = { "&&", "||", "&", "|", ";" }; /* longer ones first */
+    for (size_t i = 0; i < sizeof(separators) / sizeof(separators[0]); i++) {
+        if (strncmp(parser->input, separators[i], strlen(separators[i])) == 0)
+            return separators[i];
+    }
+    return "";
+}
+
 /* Take the words and redirections of one command, of which there may be none. Returns false
  * after an error. */
 static bool parse_command(struct parser *parser)
 {
     struct command *command = parser->command;
     command->argc = 0;
+    command->argv = &parser->pipeline->words[parser->word_count];
+    command->assignment_count = 0;
+    command->assignments = command->argv;
     command->redirection_count = 0;
+    bool has_arguments = false; /* even if all turn out to be empty */
     for (skip_blanks(parser); !at_end_of_command(parser); skip_blanks(parser)) {
         bool found;
-        if (!parse_redirection(parser, &found) || (!found && !parse_argument(parser)))
+        if (!parse_redirection(parser, &found))
+            return false;
+        if (found)
+            continue;
+        if (!has_arguments && at_assignment(parser)) {
+            if (!parse_assignment(parser))
+                return false;
+            continue;
+        }
+        has_arguments = true;
+        if (!parse_argument(parser))
             return false;
     }
-    command->argv[command->argc] = NULL;
+    parser->pipeline->words[parser->word_count++] = NULL;
+
+    const char *separator = find_separator(parser);
+    bool alone = !has_arguments && parser->pipeline->count == 0 &&
+                 strcmp(separator, "|") != 0 && strcmp(separator, "&") != 0;
+    if (command->assignment_count > 0 && !alone) {
+        fdprintf(STDERR, "sh: setting a variable has to be a command of its own\n");
+        return false;
+    }
     return true;
 }
 
-/* Take commands up to one that is not followed by "|". Returns false after an error. */
-static bool parse_commands(struct parser *parser)
+/* Take commands up to one that is not followed by "|". Returns what is there instead, or NULL
+ * after an error. */
+static const char *parse_commands(struct parser *parser)
 {
     struct pipeline *pipeline = parser->pipeline;
     for (;;) {
         if (pipeline->count == MAX_COMMANDS) {
             fdprintf(STDERR, "sh: too many commands in a pipeline\n");
-            return false;
+            return NULL;
         }
+        skip_blanks(parser);
+        bool empty = at_end_of_command(parser);
         parser->command = &pipeline->commands[pipeline->count];
         if (!parse_command(parser))
-            return false;
+            return NULL;
 
-        char next = *parser->input;
-        bool separator = next == '|' || next == '&';
-        if (separator && parser->input[1] == next) {
-            fdprintf(STDERR, "sh: %c%c is not supported\n", next, next);
-            return false;
-        }
-        if (parser->command->argc > 0 || parser->command->redirection_count > 0) {
+        const char *separator = find_separator(parser);
+        if (!empty) {
             pipeline->count++;
         } else if (pipeline->count > 0) {
             fdprintf(STDERR, "sh: expected a command after |\n");
-            return false;
-        } else if (separator) {
-            fdprintf(STDERR, "sh: expected a command before %c\n", next);
-            return false;
+            return NULL;
+        } else if (*separator && *separator != ';') {
+            fdprintf(STDERR, "sh: expected a command before %s\n", separator);
+            return NULL;
         }
-        if (next != '|')
-            return true;
+        if (strcmp(separator, "|") != 0)
+            return separator;
         parser->input++;
     }
 }
 
-enum parse_result parse_pipeline(const char **line, struct pipeline *pipeline)
+enum parse_result parse_pipeline(const char **line, struct pipeline *pipeline, bool expand)
 {
-    struct parser parser = { .input = *line, .pipeline = pipeline };
+    struct parser parser = { .input = *line, .pipeline = pipeline, .expand = expand };
     pipeline->count = 0;
 
     skip_blanks(&parser);
     const char *start = parser.input;
     if (!*start || *start == '#')
         return PARSED_ALL;
-    if (!parse_commands(&parser))
+    const char *separator = parse_commands(&parser);
+    if (!separator)
         return PARSE_ERROR;
 
     size_t length = (size_t)(parser.input - start);
@@ -211,9 +309,15 @@ enum parse_result parse_pipeline(const char **line, struct pipeline *pipeline)
     memcpy(pipeline->source, start, length);
     pipeline->source[length] = '\0';
 
-    pipeline->background = *parser.input == '&';
-    if (*parser.input == '&' || *parser.input == ';')
-        parser.input++;
+    pipeline->background = strcmp(separator, "&") == 0;
+    pipeline->next = strcmp(separator, "&&") == 0 ? IF_SUCCEEDED
+                   : strcmp(separator, "||") == 0 ? IF_FAILED : ALWAYS;
+    parser.input += strlen(separator);
+    skip_blanks(&parser);
+    if (pipeline->next != ALWAYS && at_end_of_command(&parser)) {
+        fdprintf(STDERR, "sh: expected a command after %s\n", separator);
+        return PARSE_ERROR;
+    }
     *line = parser.input;
     return PARSED_PIPELINE;
 }
