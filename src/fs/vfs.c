@@ -1,6 +1,7 @@
 #include "fs/vfs.h"
 
 #include "abi/errno.h"
+#include "fs/mount.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 
@@ -28,7 +29,48 @@ static int lookup(struct inode *directory, const char *name, struct inode **resu
 {
     if (directory->type != INODE_DIRECTORY)
         return -ENOTDIR;
-    return directory->operations->lookup(directory, name, result);
+    /* The way up from a mounted file system goes on where it is mounted. */
+    struct inode *covered = strcmp(name, "..") == 0 ? mount_leave(directory) : NULL;
+    if (covered)
+        directory = covered;
+    int error = directory->operations->lookup(directory, name, result);
+    if (covered)
+        inode_put(covered);
+    if (!error)
+        *result = mount_enter(*result);
+    return error;
+}
+
+/* The operations that change a directory. */
+
+static int create(struct inode *directory, const char *name, enum inode_type type,
+                  struct inode **result)
+{
+    if (directory->operations->create)
+        return directory->operations->create(directory, name, type, result);
+    /* If it exists, that is the better explanation. */
+    int error = lookup(directory, name, result);
+    if (error)
+        return error == -ENOENT ? -EROFS : error;
+    inode_put(*result);
+    return -EEXIST;
+}
+
+static int remove_entry(struct inode *directory, const char *name, bool with_contents)
+{
+    if (!directory->operations->remove)
+        return -EROFS;
+    return directory->operations->remove(directory, name, with_contents);
+}
+
+static int rename_entry(struct inode *old_directory, const char *old_name,
+                        struct inode *new_directory, const char *new_name)
+{
+    if (old_directory->operations != new_directory->operations)
+        return -EXDEV;
+    if (!old_directory->operations->rename)
+        return -EROFS;
+    return old_directory->operations->rename(old_directory, old_name, new_directory, new_name);
 }
 
 /* The last component of a path, and the directory it is in. */
@@ -106,8 +148,7 @@ static int find_or_create(const struct target *target, int flags, struct inode *
         int error = lookup(target->parent, target->name, result);
         if (error != -ENOENT || !(flags & O_CREAT))
             return error;
-        struct inode *parent = target->parent;
-        error = parent->operations->create(parent, target->name, INODE_FILE, result);
+        error = create(target->parent, target->name, INODE_FILE, result);
         if (error != -EEXIST)
             return error;
         /* Another thread created it in the meantime, so look again. */
@@ -142,15 +183,31 @@ int vfs_open(const char *path, int flags, struct file **result)
     return vfs_open_inode(inode, flags, result);
 }
 
+/* Whether the contents of a file can be changed as the flags demand. */
+static int check_write(struct inode *inode, int flags)
+{
+    if (inode->type != INODE_FILE || !(can_write(flags) || flags & O_TRUNC))
+        return 0;
+    if (!inode->operations->write)
+        return -EROFS;
+    return inode->operations->check_write ? inode->operations->check_write(inode) : 0;
+}
+
 int vfs_open_inode(struct inode *inode, int flags, struct file **result)
 {
-    struct file *file = kmalloc(sizeof(*file));
-    if (!file) {
-        inode_put(inode);
-        return -ENOMEM;
+    struct file *file = NULL;
+    int error = check_write(inode, flags);
+    if (!error) {
+        file = kmalloc(sizeof(*file));
+        error = file ? 0 : -ENOMEM;
     }
-    if (flags & O_TRUNC && inode->type == INODE_FILE)
-        inode->operations->truncate(inode);
+    if (!error && flags & O_TRUNC && inode->type == INODE_FILE)
+        error = inode->operations->truncate(inode);
+    if (error) {
+        kfree(file);
+        inode_put(inode);
+        return error;
+    }
     *file = (struct file){ .inode = inode, .flags = flags, .references = 1 };
     *result = file;
     return 0;
@@ -234,11 +291,11 @@ int vfs_mkdir(const char *path)
     if (error)
         return error;
 
-    struct inode *parent = target.parent, *inode;
-    error = parent->operations->create(parent, target.name, INODE_DIRECTORY, &inode);
+    struct inode *inode;
+    error = create(target.parent, target.name, INODE_DIRECTORY, &inode);
     if (!error)
         inode_put(inode);
-    inode_put(parent);
+    inode_put(target.parent);
     return error;
 }
 
@@ -268,19 +325,27 @@ static bool is_special(const char *name)
     return strcmp(name, ".") == 0 || strcmp(name, "..") == 0;
 }
 
+/* Needs the lock for mounts. */
 static int rename(const struct target *old, const struct target *new)
 {
     if (is_special(old->name) || is_special(new->name))
         return -EBUSY;
 
-    struct inode *inode;
+    struct inode *inode, *replaced;
     int error = lookup(old->parent, old->name, &inode);
     if (error)
         return error;
-    if (inode->type != INODE_DIRECTORY && (old->trailing_slash || new->trailing_slash))
+    bool busy = mount_is_in_use(inode);
+    if (lookup(new->parent, new->name, &replaced) == 0) {
+        busy |= mount_is_in_use(replaced);
+        inode_put(replaced);
+    }
+    if (busy)
+        error = -EBUSY;
+    else if (inode->type != INODE_DIRECTORY && (old->trailing_slash || new->trailing_slash))
         error = -ENOTDIR;
     else
-        error = old->parent->operations->rename(old->parent, old->name, new->parent, new->name);
+        error = rename_entry(old->parent, old->name, new->parent, new->name);
     inode_put(inode);
     return error;
 }
@@ -293,7 +358,9 @@ int vfs_rename(const char *old_path, const char *new_path)
         return error;
     error = find_target(new_path, &new);
     if (!error) {
+        mount_lock();
         error = rename(&old, &new);
+        mount_unlock();
         inode_put(new.parent);
     }
     inode_put(old.parent);
@@ -308,18 +375,20 @@ static int remove(const char *path, bool with_contents)
         return error;
 
     struct inode *inode;
+    mount_lock();
     error = lookup(target.parent, target.name, &inode);
     if (!error) {
-        if (inode == root)
+        if (inode == root || mount_is_in_use(inode))
             error = -EBUSY;
         else if (inode->type != INODE_DIRECTORY && target.trailing_slash)
             error = -ENOTDIR;
         else if (is_special(target.name))
             error = -EINVAL; /* a directory can only be removed by its name */
         else
-            error = target.parent->operations->remove(target.parent, target.name, with_contents);
+            error = remove_entry(target.parent, target.name, with_contents);
         inode_put(inode);
     }
+    mount_unlock();
     inode_put(target.parent);
     return error;
 }

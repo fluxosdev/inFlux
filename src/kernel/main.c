@@ -4,12 +4,17 @@
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/irq.h"
+#include "arch/x86_64/pci.h"
 #include "arch/x86_64/timer.h"
 #include "arch/x86_64/usermode.h"
+#include "drivers/ahci.h"
+#include "drivers/block.h"
 #include "drivers/console.h"
+#include "drivers/ide.h"
 #include "drivers/keyboard.h"
 #include "drivers/serial.h"
 #include "drivers/terminal.h"
+#include "fs/disktest.h"
 #include "fs/fstest.h"
 #include "fs/initramfs.h"
 #include "fs/tmpfs.h"
@@ -43,6 +48,15 @@ static void mount_root(void)
     vfs_mount_root(root);
     initramfs_unpack((const void *)boot.initramfs_address, boot.initramfs_size);
     pmm_reclaim_module(boot.initramfs_address - boot.hhdm_offset, boot.initramfs_size);
+}
+
+static void find_disks(void)
+{
+    pci_init();
+    ide_init();
+    ahci_init();
+    if (!block_get(0))
+        kprintf("block: no disks found\n");
 }
 
 /* Start the first program, and wait for it forever. */
@@ -106,9 +120,11 @@ _Noreturn void kmain(void)
     interrupts_enable();
 
     mount_root();
+    find_disks();
 
     schedtest_run(boot.cmdline);
     fstest_run(boot.cmdline);
+    disktest_run(boot.cmdline);
     usertest_run(boot.cmdline);
     crashtest_run(boot.cmdline);
 

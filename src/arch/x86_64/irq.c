@@ -25,7 +25,9 @@
 #define LINES_PER_PIC 8
 #define CASCADE_LINE  2 /* where the second PIC is wired to the first */
 
-static irq_handler_t handlers[IRQ_COUNT];
+#define MAX_HANDLERS 4 /* per line */
+
+static irq_handler_t handlers[IRQ_COUNT][MAX_HANDLERS];
 static uint16_t masked_lines = 0xFFFF;
 
 static void write_masks(void)
@@ -67,9 +69,10 @@ static void on_interrupt(struct interrupt_frame *frame)
         outb(PIC2_COMMAND, OCW2_END_OF_INTERRUPT);
     outb(PIC1_COMMAND, OCW2_END_OF_INTERRUPT);
 
-    if (!handlers[irq])
+    if (!handlers[irq][0])
         panic("irq: no handler for line %u", irq);
-    handlers[irq]();
+    for (int i = 0; i < MAX_HANDLERS && handlers[irq][i]; i++)
+        handlers[irq][i]();
     sched_preempt();
 }
 
@@ -101,7 +104,12 @@ void irq_register(unsigned irq, irq_handler_t handler)
         panic("irq: there is no line %u", irq);
 
     uint64_t flags = interrupts_save();
-    handlers[irq] = handler;
+    int slot = 0;
+    while (slot < MAX_HANDLERS && handlers[irq][slot] && handlers[irq][slot] != handler)
+        slot++;
+    if (slot == MAX_HANDLERS)
+        panic("irq: too many handlers for line %u", irq);
+    handlers[irq][slot] = handler;
     masked_lines &= ~(1u << irq);
     if (irq >= LINES_PER_PIC)
         masked_lines &= ~(1u << CASCADE_LINE);

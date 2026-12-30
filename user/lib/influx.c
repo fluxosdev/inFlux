@@ -122,6 +122,26 @@ int stat(const char *path, struct file_status *status)
     return (int)system_call(SYS_STAT, (uint64_t)path, (uint64_t)status, 0, 0);
 }
 
+int disk_info(unsigned index, struct disk_info *info)
+{
+    return (int)system_call(SYS_DISK_INFO, index, (uint64_t)info, 0, 0);
+}
+
+int mount(const char *disk, const char *directory, int flags)
+{
+    return (int)system_call(SYS_MOUNT, (uint64_t)disk, (uint64_t)directory, (uint64_t)flags, 0);
+}
+
+int unmount(const char *directory)
+{
+    return (int)system_call(SYS_UNMOUNT, (uint64_t)directory, 0, 0, 0);
+}
+
+int format_disk(const char *disk, const char *label, int flags)
+{
+    return (int)system_call(SYS_FORMAT, (uint64_t)disk, (uint64_t)label, (uint64_t)flags, 0);
+}
+
 int console_info(int fd, struct console_info *info)
 {
     return (int)system_call(SYS_CONSOLE_INFO, (uint64_t)fd, (uint64_t)info, 0, 0);
@@ -264,14 +284,17 @@ const char *error_text(int error)
     case ENOENT:       return "no such file or directory";
     case ESRCH:        return "no such process";
     case EINTR:        return "interrupted";
+    case EIO:          return "disk error";
     case E2BIG:        return "argument list too long";
     case ENOEXEC:      return "not a program that can be run";
     case EBADF:        return "bad file descriptor";
     case ECHILD:       return "no such child process";
     case ENOMEM:       return "out of memory";
     case EFAULT:       return "bad address";
-    case EBUSY:        return "in use by the system";
+    case EBUSY:        return "in use";
     case EEXIST:       return "already exists";
+    case EXDEV:        return "on another file system";
+    case ENODEV:       return "no such disk";
     case ENOTDIR:      return "not a directory";
     case EISDIR:       return "is a directory";
     case EINVAL:       return "invalid argument";
@@ -279,10 +302,14 @@ const char *error_text(int error)
     case ENOTTY:       return "not the console";
     case EFBIG:        return "file too large";
     case ENOSPC:       return "no space left";
+    case EROFS:        return "read-only file system";
     case EPIPE:        return "nobody reads the output";
     case ENAMETOOLONG: return "name too long";
     case ENOSYS:       return "no such system call";
     case ENOTEMPTY:    return "directory not empty";
+    case ELOOP:        return "too many symbolic links";
+    case ENOMEDIUM:    return "no disc in the drive";
+    case EMEDIUMTYPE:  return "no supported file system";
     default:           return "unknown error";
     }
 }
@@ -307,7 +334,10 @@ const char *path_in_directory(const char *path, const char *target, char *buffer
     struct file_status status;
     if (stat(target, &status) != 0 || status.type != INODE_DIRECTORY)
         return target;
-    if (snprintf(buffer, PATH_MAX, "%s/%s", target, base_name(path)) >= PATH_MAX)
+    const char *name = base_name(path);
+    if (strncmp(name, "..", 2) == 0 && (name[2] == '\0' || name[2] == '/'))
+        return target;
+    if (snprintf(buffer, PATH_MAX, "%s/%s", target, name) >= PATH_MAX)
         return NULL;
     return buffer;
 }

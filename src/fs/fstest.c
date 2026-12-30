@@ -134,6 +134,9 @@ static uint8_t pattern(size_t i)
     return (uint8_t)(i * 7 + i / PAGE_SIZE);
 }
 
+/* Whether the memory for files comes back when they are closed. */
+static bool in_memory;
+
 static void test_contents(void)
 {
     /* Chunks that keep crossing page boundaries at different places. */
@@ -162,7 +165,7 @@ static void test_contents(void)
     CHECK(offset == SIZE);
     size_t before = pmm_free_frames();
     vfs_close(file);
-    CHECK(pmm_free_frames() - before == SIZE / PAGE_SIZE);
+    CHECK(!in_memory || pmm_free_frames() - before == SIZE / PAGE_SIZE);
 
     /* Truncating a file under a writer leaves a hole, which must read as zeros. */
     memset(buffer, 0xFF, CHUNK);
@@ -212,9 +215,10 @@ static void test_directories(void)
 /* Directories that are removed along with their contents. */
 static void test_trees(void)
 {
-    enum { DEPTH = 2000 }; /* no stack is large enough to do this with recursion */
+    /* No stack is large enough to do this with recursion. On a disk, that would take too long. */
+    int depth = in_memory ? 2000 : 200;
     CHECK(vfs_mkdir("/t/tree") == 0);
-    for (int i = 0; i < DEPTH; i++) {
+    for (int i = 0; i < depth; i++) {
         /* Put what there is so far into a new directory, between two files. */
         CHECK(vfs_mkdir("/t/outer") == 0);
         write_string("/t/outer/first", O_WRONLY | O_CREAT, "first");
@@ -411,6 +415,18 @@ static void test_shared_append(void)
     kprintf("fstest: shared append ok, %lu records\n", total);
 }
 
+void fstest_run_general(void)
+{
+    test_basics();
+    test_errors();
+    test_contents();
+    test_directories();
+    test_trees();
+    test_shared_directory();
+    test_shared_tree();
+    test_shared_append();
+}
+
 void fstest_run(const char *cmdline)
 {
     if (strcmp(cmdline, "test=fs") != 0)
@@ -418,19 +434,13 @@ void fstest_run(const char *cmdline)
 
     unsigned threads = thread_count();
     size_t frames = 0, bytes = 0;
+    in_memory = true;
     /* The first round can leave something behind for the others to use; after that, nothing may
      * be lost. */
     for (int round = 0; round < 2; round++) {
         CHECK(vfs_mkdir("/t") == 0);
-        test_basics();
-        test_errors();
-        test_contents();
-        test_directories();
-        test_trees();
+        fstest_run_general();
         test_full();
-        test_shared_directory();
-        test_shared_tree();
-        test_shared_append();
         CHECK(vfs_remove("/t") == 0);
         while (thread_count() > threads)
             thread_sleep(1);

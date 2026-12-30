@@ -36,7 +36,8 @@ static int run_help(int argc, char *const argv[], const int files[3])
     (void)argc;
     (void)argv;
     fdprintf(files[STDOUT],
-             "Files      ls [-a] [-l], cat, cp, mv, rm [-f] [-r], touch, mkdir, rmdir, pwd\n"
+             "Files      ls [-a] [-l], cat, cp [-r], mv, rm [-f] [-r], touch, mkdir, rmdir, pwd\n"
+             "Disks      lsblk, mount [-r] disk directory, umount directory, mkfs [-f] [-n name] disk\n"
              "Text       grep [-v] text, head [-n lines], wc, echo [-n]\n"
              "Other      sleep, clear, hello, sh [script]\n"
              "Shell      cd, history, exit, help\n"

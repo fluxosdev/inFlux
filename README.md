@@ -4,8 +4,8 @@ A small Unix-like operating system for x86-64, written from scratch in C and ass
 in QEMU through the [Limine](https://github.com/limine-bootloader/limine) bootloader and runs
 programs in user mode, with a shell that has pipes and background jobs.
 
-It is a hobby project for learning how an operating system works, not something to rely on. All
-files are kept in memory and are gone after a restart.
+It is a hobby project for learning how an operating system works, not something to rely on. Files
+are kept in memory and are gone after a restart, unless you put them on a [disk](#disks).
 
 > [!NOTE]
 > **This whole project is vibecoded.** The code, the tests and this README were written by
@@ -32,7 +32,7 @@ influx / % kill %1
 On Ubuntu or Debian, install the tools, then build and boot it:
 
 ```sh
-sudo apt install build-essential git nasm xorriso qemu-system-x86
+sudo apt install build-essential git nasm xorriso qemu-system-x86 dosfstools
 make run
 ```
 
@@ -45,12 +45,46 @@ output. `help` lists all commands.
 | `make` | build the bootable image, `build/influx.iso` |
 | `make run` | boot it in QEMU |
 | `make run QEMU_EXTRA="-accel kvm"` | the same, but faster, if your computer supports KVM |
+| `make run MACHINE=q35` | the same on a computer with SATA instead of IDE |
 | `make run-uefi` | boot it through UEFI (needs the package `ovmf`) |
 | `make debug` | wait for GDB to connect before booting |
-| `make clean` | remove everything that was built |
+| `make clean` | remove everything that was built, but not `disk.img` |
 | `make distclean` | also remove the downloaded Limine files |
 
 To build with a cross compiler, set its prefix, such as `make CROSS_COMPILE=x86_64-elf-`.
+
+## Disks
+
+`make run` creates `disk.img`, an empty FAT32 disk of 512 MiB, and connects it as `hda`. The CD
+that inFlux starts from is `hdc`. To use the files on a disk, mount it on a directory:
+
+```
+influx / % mount hda /mnt
+influx / % echo this stays > /mnt/note.txt
+influx / % mkdir /cd; mount hdc /cd
+influx / % lsblk
+NAME    TYPE         SIZE       FREE  MOUNTED ON
+hda     disk    512.0 MiB  510.9 MiB  /mnt (fat32)
+hdc     cdrom     5.1 MiB             /cd (iso9660, read-only)
+influx / % umount /mnt
+```
+
+Changes are written right away, so nothing is lost if you close QEMU without `umount`. While it is
+not running, you can also access the disk from Linux, for example with
+`mcopy -i disk.img ::/note.txt .` from the package `mtools`. After `make run-uefi` there is also a
+file `NvVars` on it, in which the UEFI firmware keeps its settings.
+
+To use another disk image, run `make run DISK=<path>`. For more drives, add something like
+`QEMU_EXTRA="-drive file=other.iso,if=ide,index=3,media=cdrom"`, which becomes `hdd`. Partitions
+are called `hda1`, `hda2` and so on. With `MACHINE=q35`, the names start with `sd` instead, such as
+`sda` for the disk and `sdc` for the CD.
+
+`mkfs hda` formats a disk or partition with FAT32. If there is something on it, `mkfs` refuses,
+unless you add `-f`. It needs at least 33 MiB. `-n` gives the disk a name, as in
+`mkfs -f -n backup hda`.
+
+> [!WARNING]
+> Don't give inFlux a disk with files that you have no copy of.
 
 ## What it can do
 
@@ -64,20 +98,29 @@ To build with a cross compiler, set its prefix, such as `make CROSS_COMPILE=x86_
 
 **Programs and files**
 - Programs are ELF files that run in ring 3, each in its own address space, and talk to the
-  kernel through 23 system calls
+  kernel through 27 system calls
 - New processes are started with `spawn` instead of `fork` and `exec`
 - A virtual file system with files and directories in memory, filled from an archive at boot
 - Pipes and process groups
+
+**Disks**
+- SATA (AHCI) and IDE hard disks and CD drives, and partitions (MBR and GPT)
+- FAT32, for reading, writing and formatting, with long names. What belongs together is written
+  in an order that keeps the disk intact if the power fails
+- ISO 9660, with the long names of Rock Ridge and Joliet, and symbolic links
 
 **Shell**
 - Pipes (`a | b`), background jobs (`a &`, `jobs`, `fg`, `kill`) and redirection (`<`, `>`,
   `>>`, `2>`)
 - Line editing, history, quoting, scripts, and Ctrl-C to stop a program
-- Commands: `cat`, `clear`, `cp`, `echo`, `grep`, `head`, `hello`, `ls`, `mkdir`, `mv`, `pwd`,
-  `rm`, `rmdir`, `sleep`, `touch`, `wc`
+- Commands: `cat`, `clear`, `cp`, `echo`, `grep`, `head`, `hello`, `ls`, `lsblk`, `mkdir`,
+  `mkfs`, `mount`, `mv`, `pwd`, `rm`, `rmdir`, `sleep`, `touch`, `umount`, `wc`. `cp -r`, `mv` and
+  `rm -r` work on whole directories
 
 **Not there (yet)**
-- Storage on disk, networking, or more than one processor
+- Networking, or more than one processor
+- NVMe and USB disks, FAT12 and FAT16, and creating partitions
+- Showing when a file was changed
 - `&&`, `||`, `2>&1`, wildcards such as `*`, variables, and pausing a program with Ctrl-Z
 - Keyboard layouts other than US
 
@@ -101,21 +144,25 @@ in `initramfs/` appear in the root directory of the running system.
 
 ## Testing
 
-The boot menu has self-tests for memory, the scheduler, the file system and user space. Each one
-prints `all passed` and then goes on to the shell. The crash tests in the same menu make the
-kernel fail on purpose, to show that it notices and reports it.
+The boot menu has self-tests for memory, the scheduler, the file system, disks and user space.
+Each one prints `all passed` and then goes on to the shell. The one for disks only uses a
+directory of its own, `influx-selftest`, on the first disk with FAT32, and removes it at the end.
+It only formats disks that it simulates in memory.
+The crash tests in the same menu make the kernel fail on purpose, to show that it notices and
+reports it.
 
 ## Where things are
 
 | Path | Contents |
 | --- | --- |
-| `src/arch/x86_64` | startup, interrupts, timer, context switch, entry into user mode |
+| `src/arch/x86_64` | startup, interrupts, timer, PCI, context switch, entry into user mode |
 | `src/mm` | page frames, page tables, heap, access to user memory |
 | `src/proc` | threads, locks, processes, ELF loader, system calls |
-| `src/fs` | virtual file system, in-memory file system, pipes |
-| `src/drivers` | serial port, screen, keyboard, console |
+| `src/fs` | virtual file system, mounting, in-memory file system, ISO 9660, disk cache, pipes |
+| `src/fs/fat32` | FAT32 |
+| `src/drivers` | serial port, screen, keyboard, console, clock, IDE, SATA, partitions |
 | `src/kernel` | `kmain`, boot information, panics |
-| `src/lib` | strings and formatted output |
+| `src/lib` | strings, Unicode and formatted output |
 | `src/abi` | what the kernel and programs share: system calls, error numbers, structures |
 | `user/lib`, `user/include` | the library for programs |
 | `user/bin` | the programs, with the shell in `user/bin/sh` |

@@ -37,3 +37,9 @@ uint64_t timer_ticks(void)
 {
     return ticks;
 }
+
+uint64_t timer_ticks_after(uint64_t milliseconds)
+{
+    /* One more, because the current tick is already partly over. */
+    return ticks + (milliseconds * TIMER_HZ + 999) / 1000 + 1;
+}

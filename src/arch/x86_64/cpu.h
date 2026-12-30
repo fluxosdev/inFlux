@@ -23,16 +23,61 @@
 #define EFER_SCE (1ull << 0) /* enables SYSCALL */
 #define EFER_NXE (1ull << 11)
 
+/* A device can access memory by itself, so what the program does with memory before and after
+ * these has to stay before and after them. */
+
 static inline void outb(uint16_t port, uint8_t value)
 {
-    __asm__ volatile("outb %0, %1" : : "a"(value), "Nd"(port));
+    __asm__ volatile("outb %0, %1" : : "a"(value), "Nd"(port) : "memory");
 }
 
 static inline uint8_t inb(uint16_t port)
 {
     uint8_t value;
-    __asm__ volatile("inb %1, %0" : "=a"(value) : "Nd"(port));
+    __asm__ volatile("inb %1, %0" : "=a"(value) : "Nd"(port) : "memory");
     return value;
+}
+
+static inline void outw(uint16_t port, uint16_t value)
+{
+    __asm__ volatile("outw %0, %1" : : "a"(value), "Nd"(port) : "memory");
+}
+
+static inline uint16_t inw(uint16_t port)
+{
+    uint16_t value;
+    __asm__ volatile("inw %1, %0" : "=a"(value) : "Nd"(port) : "memory");
+    return value;
+}
+
+static inline void outl(uint16_t port, uint32_t value)
+{
+    __asm__ volatile("outl %0, %1" : : "a"(value), "Nd"(port) : "memory");
+}
+
+static inline uint32_t inl(uint16_t port)
+{
+    uint32_t value;
+    __asm__ volatile("inl %1, %0" : "=a"(value) : "Nd"(port) : "memory");
+    return value;
+}
+
+/* Transfer `count` 16-bit words between a port and memory. */
+static inline void inw_repeated(uint16_t port, void *buffer, uint64_t count)
+{
+    __asm__ volatile("rep insw" : "+D"(buffer), "+c"(count) : "d"(port) : "memory");
+}
+
+static inline void outw_repeated(uint16_t port, const void *buffer, uint64_t count)
+{
+    __asm__ volatile("rep outsw" : "+S"(buffer), "+c"(count) : "d"(port) : "memory");
+}
+
+/* The same for registers that are accessed like memory. The CPU itself does not reorder these
+ * accesses in a way that matters, so this only concerns the compiler. */
+static inline void memory_barrier(void)
+{
+    __asm__ volatile("" : : : "memory");
 }
 
 static inline void cpu_relax(void)

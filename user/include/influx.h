@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "abi/console.h"
+#include "abi/disk.h"
 #include "abi/errno.h"
 #include "abi/files.h"
 #include "abi/syscall.h"
@@ -67,6 +68,18 @@ int getcwd(char *buffer, size_t size); /* returns the length */
  * copies of the other end are closed, and writing fails with -EPIPE. */
 int pipe(int fds[2]);
 
+/* Disks; see abi/disk.h. The first one describes a disk or partition, counted from 0, and returns
+ * 1, or 0 if there are no more. The others make the files on one appear in a directory, with
+ * 0 or MOUNT_READ_ONLY as flags, and undo that. */
+int disk_info(unsigned index, struct disk_info *info);
+int mount(const char *disk, const char *directory, int flags);
+int unmount(const char *directory);
+
+/* Write an empty FAT32 file system to a disk or partition, whose name can be an empty string.
+ * Fails with -ENOTEMPTY if there is something on it, unless the flags are FORMAT_ERASE, with
+ * -EINVAL if the name is not allowed, and with -ENOSPC if the disk is too small. */
+int format_disk(const char *disk, const char *label, int flags);
+
 /* Write everything. Returns 0 on success. */
 int write_all(int fd, const void *buffer, size_t count);
 
@@ -104,7 +117,8 @@ void complain(const char *program, const char *subject, int error);
 /* The last component of a path, along with any slashes after it. */
 const char *base_name(const char *path);
 
-/* Where copying or moving `path` to `target` should put it: in there if it is a directory.
+/* Where copying or moving `path` to `target` should put it: in there if it is a directory. If
+ * the path ends with "..", which is no name to use there, it is the target itself.
  * The result can be in `buffer`, which has room for PATH_MAX characters. Returns NULL if the
  * path gets too long. */
 const char *path_in_directory(const char *path, const char *target, char *buffer);

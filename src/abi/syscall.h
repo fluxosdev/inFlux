@@ -33,6 +33,12 @@ enum syscall_number {
     SYS_CONSOLE_FOREGROUND, /* (int fd, int group, enum console_mode mode) */
 
     SYS_PIPE,     /* (int fds[2]), for reading and for writing */
+
+    /* See disk.h. */
+    SYS_DISK_INFO, /* (unsigned index, struct disk_info *info) -> 1, or 0 if there is none */
+    SYS_MOUNT,     /* (const char *disk, const char *directory, int flags) */
+    SYS_UNMOUNT,   /* (const char *directory) */
+    SYS_FORMAT,    /* (const char *disk, const char *label, int flags) */
 };
 
 /* One read or write transfers at most this much; the rest takes another call. */

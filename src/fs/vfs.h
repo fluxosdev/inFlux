@@ -17,14 +17,18 @@ struct inode;
 
 /* What a file system implements. The directory operations are only called on directories,
  * and reading, writing and truncating only on files. Devices only need to read, write,
- * release and give their status, and the ends of pipes to read or write and release. */
+ * release and give their status, and the ends of pipes to read or write and release. A file
+ * system that can only be read leaves out everything that would change it. */
 struct inode_operations {
+    /* Whether a file may be opened for writing or truncating. Can be left out if it always may,
+     * or never because there is no operation to write. Returns 0 or an error. */
+    int (*check_write)(struct inode *file);
     /* Read or write at *offset and advance it. Reading returns 0 at the end. Writing
      * with `append` set moves *offset to the end first, as one atomic step. */
     int64_t (*read)(struct inode *file, void *buffer, size_t count, uint64_t *offset);
     int64_t (*write)(struct inode *file, const void *buffer, size_t count, uint64_t *offset,
                      bool append);
-    void (*truncate)(struct inode *file); /* to size 0 */
+    int (*truncate)(struct inode *file); /* to size 0 */
     void (*status)(struct inode *inode, struct file_status *status);
 
     /* Both return a new reference in *result. "." and ".." are looked up like any other

@@ -1,16 +1,44 @@
-#include <influx.h>
+#include <copy.h>
 
 /* mv source... target: rename or move, into the target if that is a directory. */
 
-static bool move(const char *source, const char *target)
+/* Returns 0 or an error. If it was reported already, `reported` is set as well. */
+static int move(const char *source, const char *target, bool *reported)
 {
-    char buffer[PATH_MAX];
-    target = path_in_directory(source, target, buffer);
-    int error = target ? rename(source, target) : -ENAMETOOLONG;
+    static struct copier copier = {
+        .program = "mv", .with_directories = true, .stop_at_error = true,
+    };
+    int error = rename(source, target);
+    if (error != -EXDEV)
+        return error;
+
+    /* It has to be copied to the other file system. As with rename(), a directory can only take
+     * the place of an empty one, and nothing else can take the place of a directory. */
+    struct file_status from, to;
+    error = stat(source, &from);
     if (error)
-        fdprintf(STDERR, "mv: %s to %s: %s\n", source, target ? target : "target",
-                 error_text(error));
-    return !error;
+        return error;
+    bool is_directory = from.type == INODE_DIRECTORY, replaced = false;
+    if (stat(target, &to) == 0) {
+        if (is_directory && to.type != INODE_DIRECTORY)
+            return -ENOTDIR;
+        if (!is_directory && to.type == INODE_DIRECTORY)
+            return -EISDIR;
+        if (is_directory)
+            error = remove(target);
+        if (error)
+            return error;
+        replaced = is_directory;
+    }
+    if (!copy(&copier, source, target)) {
+        if (copier.changed)
+            remove_tree(target); /* it is incomplete, and the source still there */
+        if (replaced)
+            mkdir(target);
+        *reported = true;
+        return -EIO;
+    }
+    return remove_tree(source);
 }
 
 int main(int argc, char **argv)
@@ -27,7 +55,14 @@ int main(int argc, char **argv)
     }
     int result = 0;
     for (int i = 1; i < argc - 1; i++) {
-        if (!move(argv[i], target))
+        char buffer[PATH_MAX];
+        const char *path = path_in_directory(argv[i], target, buffer);
+        bool reported = false;
+        int error = path ? move(argv[i], path, &reported) : -ENAMETOOLONG;
+        if (error && !reported)
+            fdprintf(STDERR, "mv: %s to %s: %s\n", argv[i], path ? path : target,
+                     error_text(error));
+        if (error)
             result = 1;
     }
     return result;

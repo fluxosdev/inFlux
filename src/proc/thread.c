@@ -45,6 +45,7 @@ static struct thread *idle_thread; /* runs when no other thread can; never queue
 static struct thread_queue ready;
 static struct thread_queue dead;     /* waiting for reap_dead_threads() */
 static struct thread *sleeping;      /* sorted by wake_tick */
+static struct thread *timed;         /* on wait queues with a time limit; in no order */
 static unsigned slice_ticks;         /* used by the current thread */
 static bool reschedule;              /* switch at the end of the current interrupt */
 static uint64_t next_id;
@@ -149,6 +150,13 @@ void sched_tick(void)
         sleeping = thread->next;
         make_ready(thread);
     }
+    for (struct thread *thread = timed; thread; thread = thread->next_timed) {
+        if (thread->state != THREAD_BLOCKED || thread->wake_tick > timer_ticks())
+            continue;
+        remove_from_queue(&thread->timed_wait->threads, thread);
+        thread->timed_wait = NULL; /* tells it why it runs */
+        make_ready(thread);
+    }
     if (++slice_ticks >= TIME_SLICE_TICKS && ready.head)
         reschedule = true;
     spin_release(&sched_lock);
@@ -175,15 +183,12 @@ void thread_yield(void)
 
 void thread_sleep(uint64_t milliseconds)
 {
-    /* One more, because the current tick is already partly over. */
-    uint64_t ticks = (milliseconds * TIMER_HZ + 999) / 1000 + 1;
-
     uint64_t flags = spin_lock(&sched_lock);
     if (current->interrupted) {
         spin_unlock(&sched_lock, flags);
         return;
     }
-    current->wake_tick = timer_ticks() + ticks;
+    current->wake_tick = timer_ticks_after(milliseconds);
     current->state = THREAD_SLEEPING;
     struct thread **link = &sleeping;
     while (*link && (*link)->wake_tick <= current->wake_tick)
@@ -221,6 +226,41 @@ void wait_queue_sleep(struct wait_queue *queue, struct spinlock *lock)
 bool wait_queue_sleep_interruptible(struct wait_queue *queue, struct spinlock *lock)
 {
     return wait_on(queue, lock, true);
+}
+
+bool wait_queue_sleep_until(struct wait_queue *queue, struct spinlock *lock, uint64_t tick)
+{
+    spin_acquire(&sched_lock); /* as in wait_on() */
+    spin_release(lock);
+    current->state = THREAD_BLOCKED;
+    current->interruptible_wait = NULL;
+    current->wake_tick = tick;
+    current->timed_wait = queue;
+    current->next_timed = timed;
+    timed = current;
+    enqueue(&queue->threads, current);
+    switch_to_next();
+
+    bool woken = current->timed_wait;
+    current->timed_wait = NULL;
+    struct thread **link = &timed;
+    while (*link != current)
+        link = &(*link)->next_timed;
+    *link = current->next_timed;
+    spin_release(&sched_lock);
+    spin_acquire(lock);
+    return woken;
+}
+
+void thread_pause(uint64_t milliseconds)
+{
+    struct spinlock lock = { 0 };
+    struct wait_queue nobody = { 0 };
+    uint64_t tick = timer_ticks_after(milliseconds);
+    uint64_t flags = spin_lock(&lock);
+    while (timer_ticks() < tick)
+        wait_queue_sleep_until(&nobody, &lock, tick);
+    spin_unlock(&lock, flags);
 }
 
 void thread_interrupt(struct thread *thread)

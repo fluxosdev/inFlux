@@ -1,13 +1,14 @@
 # inFlux build system
 #
 #   make            build build/influx.iso
-#   make run        boot it in QEMU (BIOS), COM1 on this terminal
+#   make run        boot it in QEMU (BIOS), COM1 on this terminal, with disk.img as hard disk
 #   make run-uefi   boot it in QEMU through OVMF
 #   make debug      like `run`, but wait for GDB on localhost:1234
-#   make clean      remove build output
+#   make clean      remove build output, but not disk.img
 #   make distclean  also remove the downloaded Limine files
 #
-# Overridable: CROSS_COMPILE=x86_64-elf-  QEMU_EXTRA="-accel kvm"  OVMF=<path>
+# Overridable: CROSS_COMPILE=x86_64-elf-  QEMU_EXTRA="-accel kvm"  OVMF=<path>  DISK=<path>
+#              MACHINE=q35 (SATA instead of IDE)
 
 .SUFFIXES:
 .DELETE_ON_ERROR:
@@ -24,6 +25,8 @@ HOSTCC  := cc
 XORRISO := xorriso
 QEMU    := qemu-system-x86_64
 OVMF    ?= /usr/share/ovmf/OVMF.fd
+DISK    ?= disk.img
+MACHINE ?= pc
 
 # --- Pinned dependencies -----------------------------------------------------
 # Fetched by commit hash, so the content is verified by git itself. The protocol
@@ -95,7 +98,11 @@ CPPFLAGS := \
 NASMFLAGS := -f elf64 -g -F dwarf
 LDFLAGS   := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 --build-id=none
 
-QEMUFLAGS := -M q35 -m 256M -serial stdio -no-reboot -cdrom $(ISO) -boot d
+# The machine "pc" has an IDE controller, where the hard disk is hda in inFlux, and the CD hdc. With
+# "q35" it is one for SATA, and they are sda and sdc. FAT32 keeps times as local time, so the clock
+# has to show that.
+QEMUFLAGS := -M $(MACHINE) -m 256M -serial stdio -no-reboot -cdrom $(ISO) -boot d \
+	-drive file=$(DISK),format=raw,if=ide,index=0,media=disk -rtc base=localtime
 QEMU_EXTRA ?=
 
 # --- Kernel ------------------------------------------------------------------
@@ -165,7 +172,7 @@ $(LIMINE_TOOL): $(LIMINE_STAMP)
 # Owners, timestamps and order are fixed so that the same files always give the same archive.
 $(INITRAMFS): $(INITRAMFS_FILES) $(USER_BINARIES) Makefile
 	rm -rf $(ROOTFS)
-	mkdir -p $(ROOTFS)/bin
+	mkdir -p $(ROOTFS)/bin $(ROOTFS)/mnt
 	cp -r initramfs/. $(ROOTFS)/
 	for program in $(USER_PROGRAMS); do \
 		$(STRIP) -o $(ROOTFS)/bin/$$program $(USER_BUILD)/bin/$$program || exit 1; \
@@ -193,14 +200,19 @@ $(ISO): $(KERNEL) $(INITRAMFS) limine.conf $(LIMINE_STAMP) $(LIMINE_TOOL)
 
 # --- Running -----------------------------------------------------------------
 
+# An empty FAT32 disk to keep files on. The file only takes up as much space as is used of it.
+# mkfs.vfat can be in a directory that is not in the PATH of ordinary users.
+$(DISK):
+	PATH="$$PATH:/usr/sbin:/sbin" mkfs.vfat -F 32 -n INFLUX -C $@ 524288
+
 .PHONY: run run-uefi debug
-run: $(ISO)
+run: $(ISO) | $(DISK)
 	$(QEMU) $(QEMUFLAGS) $(QEMU_EXTRA)
 
-run-uefi: $(ISO)
+run-uefi: $(ISO) | $(DISK)
 	$(QEMU) $(QEMUFLAGS) -bios $(OVMF) $(QEMU_EXTRA)
 
-debug: $(ISO)
+debug: $(ISO) | $(DISK)
 	@echo "Attach with: gdb $(KERNEL) -ex 'target remote :1234'"
 	$(QEMU) $(QEMUFLAGS) -s -S $(QEMU_EXTRA)
 

@@ -33,6 +33,8 @@ struct thread {
     struct thread *next; /* in whichever queue the thread is on */
     struct wait_queue *interruptible_wait; /* what it is blocked on, if that can be cut short */
     bool interrupted; /* by thread_interrupt(); stays set */
+    struct wait_queue *timed_wait; /* what it is blocked on, if only until wake_tick */
+    struct thread *next_timed;     /* in the list of all that wait like that */
 };
 
 struct thread_queue {
@@ -71,6 +73,9 @@ void thread_yield(void);
 /* Sleep for at least this long, unless interrupted. */
 void thread_sleep(uint64_t milliseconds);
 
+/* The same, but this cannot be interrupted, so it should not take long. */
+void thread_pause(uint64_t milliseconds);
+
 _Noreturn void thread_exit(void);
 
 /*
@@ -87,6 +92,10 @@ void wait_queue_wake_all(struct wait_queue *queue);
 
 /* The same, but returns false, with the lock held, if the thread is interrupted. */
 bool wait_queue_sleep_interruptible(struct wait_queue *queue, struct spinlock *lock);
+
+/* The same, but returns false, with the lock held, if nobody has woken the thread up before
+ * timer_ticks() reaches `tick`. This one cannot be interrupted. */
+bool wait_queue_sleep_until(struct wait_queue *queue, struct spinlock *lock, uint64_t tick);
 
 /* Cut short whatever interruptible waiting the thread does, now or later, so that it can
  * notice that it is to end. It must not have ended already. */

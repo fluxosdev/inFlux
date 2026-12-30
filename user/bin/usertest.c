@@ -123,6 +123,9 @@ static void test_pointers(void)
         if (bad[i] != end) {
             CHECK(open(bad[i], O_RDONLY) == -EFAULT);
             CHECK(chdir(bad[i]) == -EFAULT);
+            CHECK(mount(bad[i], "/", 0) == -EFAULT && mount("none", bad[i], 0) == -EFAULT);
+            CHECK(format_disk(bad[i], "", 0) == -EFAULT);
+            CHECK(format_disk("none", bad[i], 0) == -EFAULT);
         }
     }
     CHECK(read(fd, page, 10) == 0); /* nothing was written */
@@ -967,6 +970,11 @@ static const char script[] =
     "cat errors\n"
     "grep; head -n x; echo $?; grep first a c; grep '' a | wc; grep a none; echo $?\n"
     "sh /bin; echo $?; echo 'exit 256; exit 1x; exit 255' > run; sh run; echo $?\n"
+    "mkdir t t/u; echo 1 > t/v; echo 2 > t/u/w; cp t x; cp -r t x; cp -r t x; cat x/t/u/w\n"
+    "cp -r t t/u; ls x x/t t/u t/u/t t/u/t/u; cp -r t a; cp -r t ./../s; rm -r x; mkdir x x/a\n"
+    "cp -r a none t x; echo $?; ls x x/t; cp -r x/t/.. t; ls t\n"
+    "cd t/u; cp -r .. /s/x/a; ls /s/x/a\n"
+    "cp -x a c; cp -r a; cp -r a t none; mkfs; mkfs none; mkfs -n 'a b/c' x none; cd /s\n"
     "cd /; rm -r /s; ls /s\n"
     "cat\n"
     "echo not run, but printed\n";
@@ -1012,7 +1020,7 @@ static const char expected_output[] =
     "sh: none: no such file or directory\n      0       0       0\nfirst\nno\n"
     "line 1\nline 2\n0\n0\n"
     "in a script\nfirst\nsecond\n7\n"
-    "Files      ls [-a] [-l], cat, cp, mv, rm [-f] [-r], touch, mkdir, rmdir, pwd\n"
+    "Files      ls [-a] [-l], cat, cp [-r], mv, rm [-f] [-r], touch, mkdir, rmdir, pwd\n"
     "sh: help can only be the start of a pipeline\nsh: cd cannot be used in a pipeline\n/s\n"
     "b\nc\nsh: command not found: missing\nsh: help cannot run in the background\n1\n"
     "fg: there are no jobs\n"
@@ -1025,6 +1033,18 @@ static const char expected_output[] =
     "a:first\n      2       2      13\ngrep: none: no such file or directory\n2\n"
     "sh: /bin: is a directory\n126\n"
     "exit: 256: expected a number from 0 to 255\nexit: 1x: expected a number from 0 to 255\n255\n"
+    "cp: t: is a directory\n2\n"
+    "cp: t/u/t: cannot copy a directory into itself\n"
+    "x:\nt\nu\nv\n\nx/t:\nu\nv\n\nt/u:\nt\nw\n\nt/u/t:\nu\nv\n\nt/u/t/u:\nw\n"
+    "cp: a: not a directory\ncp: t and ./../s/t are the same file\n"
+    "cp: x/a: is a directory\ncp: none: no such file or directory\n1\n"
+    "x:\na\nt\n\nx/t:\nu\nv\n"
+    "a\nt\nu\nv\na\nt\nu\nv\n"
+    "usage: cp [-r] source... target\nusage: cp [-r] source... target\n"
+    "cp: none: not a directory\n"
+    "usage: mkfs [-f] [-n name] disk\nThis erases the disk. lsblk lists the disks.\n"
+    "mkfs: none: no such disk\n"
+    "usage: mkfs [-f] [-n name] disk\nThis erases the disk. lsblk lists the disks.\n"
     "ls: /s: no such file or directory\n"
     "echo not run, but printed\n";
 
@@ -1117,6 +1137,91 @@ static void test_remove_tree(void)
     }
 }
 
+static bool has_contents(const char *path, const char *contents)
+{
+    char found[32];
+    int fd = open(path, O_RDONLY);
+    int64_t count = read(fd, found, sizeof(found));
+    close(fd);
+    return count == (int64_t)strlen(contents) && memcmp(found, contents, (size_t)count) == 0;
+}
+
+static int run_cp(const char *source, const char *target, int errors)
+{
+    char *const argv[] = { "cp", "-r", (char *)source, (char *)target, NULL };
+    const int fds[3] = { STDIN, STDOUT, errors };
+    return finish(spawn("/bin/cp", argv, fds));
+}
+
+static void test_copy_tree(void)
+{
+    static char path[PATH_MAX], text[32];
+    struct file_status status;
+    enum { LEVELS = 24, FILES = 40 };
+
+    /* On every level there are files, then the way down, and more files after it, so "cp" has to
+     * find its place again on the way back. */
+    CHECK(mkdir("/tree") == 0);
+    size_t length = (size_t)snprintf(path, sizeof(path), "/tree");
+    for (int level = 0; level < LEVELS; level++) {
+        for (int i = 0; i <= FILES; i++) {
+            if (i == FILES / 2) {
+                snprintf(path + length, sizeof(path) - length, "/down");
+                CHECK(mkdir(path) == 0);
+                continue;
+            }
+            snprintf(path + length, sizeof(path) - length, "/%d", i);
+            snprintf(text, sizeof(text), "%d in %d", i, level);
+            create(path, text);
+        }
+        length += (size_t)snprintf(path + length, sizeof(path) - length, "/down");
+    }
+    for (int round = 0; round < 2; round++) { /* the second one goes over what is there */
+        CHECK(run_cp("/tree/.", round == 0 ? "/copy" : "/copy/..//copy/", STDERR) == 0);
+        length = (size_t)snprintf(path, sizeof(path), "/copy");
+        for (int level = 0; level < LEVELS; level++) {
+            int count = 0, fd = open(path, O_RDONLY);
+            struct directory_entry entry;
+            while (read_directory(fd, &entry) == 1)
+                count++;
+            CHECK(close(fd) == 0 && count == FILES + 1);
+            for (int i = 0; i <= FILES; i++) {
+                if (i == FILES / 2)
+                    continue;
+                snprintf(path + length, sizeof(path) - length, "/%d", i);
+                snprintf(text, sizeof(text), "%d in %d", i, level);
+                CHECK(has_contents(path, text));
+            }
+            length += (size_t)snprintf(path + length, sizeof(path) - length, "/down");
+        }
+        path[length] = '\0';
+        CHECK(stat(path, &status) == 0 && status.type == INODE_DIRECTORY);
+    }
+    CHECK(remove_tree("/copy") == 0 && remove_tree("/tree") == 0);
+
+    /* When a path gets too long, everything else is still copied. Here that only happens to the
+     * innermost file, and only because the target has a longer name than the source. */
+    enum { NAME_LENGTH = 200, DEPTH = 5 };
+    char name[NAME_LENGTH + 1];
+    memset(name, 'n', NAME_LENGTH);
+    name[NAME_LENGTH] = '\0';
+    CHECK(mkdir("/tree") == 0 && chdir("/tree") == 0);
+    for (int i = 0; i < DEPTH; i++) {
+        create("file", "text");
+        CHECK(mkdir(name) == 0 && chdir(name) == 0);
+    }
+    create("file", "text");
+    CHECK(chdir("/") == 0);
+    int errors = open("/errors", O_WRONLY | O_CREAT);
+    CHECK(errors >= 0 && run_cp("/tree", "/a longer name", errors) == 1 && close(errors) == 0);
+    CHECK(stat("/errors", &status) == 0 && status.size > PATH_MAX - NAME_LENGTH);
+    CHECK(remove("/errors") == 0 && chdir("/a longer name") == 0);
+    for (int i = 0; i < DEPTH; i++)
+        CHECK(has_contents("file", "text") && chdir(name) == 0);
+    CHECK(remove("file") == -ENOENT && chdir("/") == 0);
+    CHECK(remove_tree("/a longer name") == 0 && remove_tree("/tree") == 0);
+}
+
 static void test_shell(void)
 {
     create("/script", script);
@@ -1145,6 +1250,7 @@ static void test_shell(void)
     CHECK(status == 0 && remove("/script") == 0 && remove("/output") == 0);
     test_jobs_in_pipeline();
     test_remove_tree();
+    test_copy_tree();
     printf("usertest: shell ok\n");
 }
 

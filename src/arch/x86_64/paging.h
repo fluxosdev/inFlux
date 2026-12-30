@@ -14,6 +14,7 @@ enum page_flags {
     PAGE_USER = 1 << 1,
     PAGE_NOEXEC = 1 << 2,
     PAGE_WRITE_COMBINING = 1 << 3,
+    PAGE_UNCACHED = 1 << 4,
 };
 
 /* Allocate an empty PML4. Returns 0 if memory is exhausted. */

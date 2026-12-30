@@ -103,7 +103,8 @@ void vmm_init(const struct boot_info *boot)
     /* Processes copy the top-level entries of these when they are created, so the entries
      * have to exist by then. */
     if (!paging_reserve(kernel_space.root, KERNEL_HEAP_BASE) ||
-        !paging_reserve(kernel_space.root, KERNEL_STACKS_BASE))
+        !paging_reserve(kernel_space.root, KERNEL_STACKS_BASE) ||
+        !paging_reserve(kernel_space.root, KERNEL_DEVICES_BASE))
         panic("vmm: out of memory while building the kernel page tables");
 
     paging_activate(kernel_space.root);
@@ -161,4 +162,20 @@ void vmm_free(struct address_space *space, uint64_t virt, uint64_t size)
 {
     for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE)
         pmm_free(unmap_page(space, virt + offset));
+}
+
+volatile void *vmm_map_device(uint64_t phys, uint64_t size)
+{
+    static uint64_t next = KERNEL_DEVICES_BASE;
+    uint64_t start = align_down(phys, PAGE_SIZE);
+    uint64_t length = align_up(phys + size, PAGE_SIZE) - start;
+    uint64_t virt = __atomic_fetch_add(&next, length, __ATOMIC_RELAXED);
+    if (virt + length > KERNEL_DEVICES_BASE + KERNEL_DEVICES_SIZE)
+        return NULL;
+    for (uint64_t offset = 0; offset < length; offset += PAGE_SIZE) {
+        if (!map_page(&kernel_space, virt + offset, start + offset,
+                      PAGE_WRITE | PAGE_NOEXEC | PAGE_UNCACHED))
+            return NULL;
+    }
+    return (volatile void *)(virt + (phys - start));
 }

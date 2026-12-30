@@ -3,11 +3,14 @@
 #include <stdint.h>
 
 #include "abi/console.h"
+#include "abi/disk.h"
 #include "abi/errno.h"
 #include "abi/syscall.h"
 #include "arch/x86_64/timer.h"
 #include "arch/x86_64/usermode.h"
 #include "drivers/console.h"
+#include "fs/format.h"
+#include "fs/mount.h"
 #include "fs/pipe.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
@@ -285,6 +288,75 @@ static int64_t sys_getcwd(uint64_t user_buffer, uint64_t size)
     return copy_to_user(user_buffer, path, length + 1) ? (int64_t)length : -EFAULT;
 }
 
+/* --- Disks ----------------------------------------------------------------- */
+
+static int64_t sys_disk_info(uint64_t index, uint64_t user_info)
+{
+    struct disk_info *info = kmalloc(sizeof(*info));
+    if (!info)
+        return -ENOMEM;
+    int result = mount_get_disk((unsigned)index, info);
+    if (result == 1 && !copy_to_user(user_info, info, sizeof(*info)))
+        result = -EFAULT;
+    kfree(info);
+    return result;
+}
+
+/* The same as get_path(), but always gives the same path for the same directory. */
+static int get_normalised_path(uint64_t user_path, char **result)
+{
+    int error = get_path(user_path, result);
+    if (!error)
+        normalise_path(*result);
+    return error;
+}
+
+static int get_disk_name(uint64_t user_disk, char disk[DISK_NAME_SIZE])
+{
+    int64_t length = copy_string_from_user(disk, user_disk, DISK_NAME_SIZE);
+    if (length < 0)
+        return length == -ENAMETOOLONG ? -ENODEV : (int)length;
+    return 0;
+}
+
+static int64_t sys_mount(uint64_t user_disk, uint64_t user_path, uint64_t flags)
+{
+    char disk[DISK_NAME_SIZE];
+    int error = get_disk_name(user_disk, disk);
+    if (error)
+        return error;
+    char *path;
+    error = get_normalised_path(user_path, &path);
+    if (error)
+        return error;
+    error = mount_disk(disk, path, (int)flags);
+    kfree(path);
+    return error;
+}
+
+static int64_t sys_unmount(uint64_t user_path)
+{
+    char *path;
+    int error = get_normalised_path(user_path, &path);
+    if (error)
+        return error;
+    error = unmount(path);
+    kfree(path);
+    return error;
+}
+
+static int64_t sys_format(uint64_t user_disk, uint64_t user_label, uint64_t flags)
+{
+    char disk[DISK_NAME_SIZE], label[DISK_LABEL_MAX + 1];
+    int error = get_disk_name(user_disk, disk);
+    if (error)
+        return error;
+    int64_t length = copy_string_from_user(label, user_label, sizeof(label));
+    if (length < 0)
+        return length == -ENAMETOOLONG ? -EINVAL : length;
+    return format_disk(disk, label, (int)flags);
+}
+
 /* --- The console ----------------------------------------------------------- */
 
 /* Returns 0 if the file is the console. */
@@ -462,6 +534,14 @@ static int64_t dispatch(uint64_t number, const uint64_t *arguments)
         return sys_console_foreground(arguments[0], arguments[1], arguments[2]);
     case SYS_PIPE:
         return sys_pipe(arguments[0]);
+    case SYS_DISK_INFO:
+        return sys_disk_info(arguments[0], arguments[1]);
+    case SYS_MOUNT:
+        return sys_mount(arguments[0], arguments[1], arguments[2]);
+    case SYS_UNMOUNT:
+        return sys_unmount(arguments[0]);
+    case SYS_FORMAT:
+        return sys_format(arguments[0], arguments[1], arguments[2]);
     default:
         return -ENOSYS;
     }

@@ -15,6 +15,7 @@
  *                       exact base is chosen by the bootloader
  *   0xffffc00000000000  kernel heap
  *   0xffffc08000000000  kernel thread stacks
+ *   0xffffc10000000000  registers of devices
  *   0xffffffff80000000  kernel image
  */
 #define USER_BASE       0x0000000000010000ul
@@ -27,6 +28,9 @@
 
 #define KERNEL_STACKS_BASE 0xFFFFC08000000000ul
 #define KERNEL_STACKS_SIZE 0x0000008000000000ul
+
+#define KERNEL_DEVICES_BASE 0xFFFFC10000000000ul
+#define KERNEL_DEVICES_SIZE 0x0000008000000000ul
 
 /* Virtual address at which physical address 0 is mapped. Set by pmm_init(). */
 extern uint64_t hhdm_offset;

@@ -191,11 +191,12 @@ static int64_t tmpfs_write(struct inode *inode, const void *buffer, size_t count
     return done > 0 ? (int64_t)done : error;
 }
 
-static void tmpfs_truncate(struct inode *inode)
+static int tmpfs_truncate(struct inode *inode)
 {
     mutex_lock(&lock);
     free_contents(to_node(inode));
     mutex_unlock(&lock);
+    return 0;
 }
 
 /* --- Directories ----------------------------------------------------------- */

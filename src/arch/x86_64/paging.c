@@ -12,6 +12,7 @@
 #define PTE_WRITE         (1ull << 1)
 #define PTE_USER          (1ull << 2)
 #define PTE_WRITE_THROUGH (1ull << 3)
+#define PTE_CACHE_DISABLE (1ull << 4)
 #define PTE_LARGE         (1ull << 7)  /* level 2 and 3 entries only */
 #define PTE_PAT_4K        (1ull << 7)  /* the PAT bit moves with the page size */
 #define PTE_PAT_LARGE     (1ull << 12)
@@ -136,6 +137,8 @@ bool paging_map(uint64_t root, uint64_t virt, uint64_t phys, uint64_t size, unsi
         value |= PTE_NOEXEC;
     if (flags & PAGE_WRITE_COMBINING) /* PAT entry 5, set up by the bootloader */
         value |= PTE_WRITE_THROUGH | (large ? PTE_PAT_LARGE : PTE_PAT_4K);
+    if (flags & PAGE_UNCACHED) /* PAT entry 3, which always means this */
+        value |= PTE_WRITE_THROUGH | PTE_CACHE_DISABLE;
     *entry = value; /* was not present, so there is no stale TLB entry to flush */
     return true;
 }
