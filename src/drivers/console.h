@@ -15,7 +15,7 @@ int console_open(struct file **result);
 /* Whether an open file is the console. */
 bool console_is(const struct file *file);
 
-/* Take a typed character. Called by the keyboard's interrupt handler. */
+/* Take a typed character. Called by the interrupt handlers of keyboards. */
 void console_input(char c);
 
 /* These two are for the running process. The second returns 0, or -EPERM if the process is not in

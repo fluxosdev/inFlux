@@ -26,6 +26,10 @@ struct block_operations {
      * drive from opening, or allows it again. */
     int (*check_medium)(struct block_device *disk);
     void (*lock_medium)(struct block_device *disk, bool locked);
+
+    /* Only for disks that can be unplugged: free the memory of one that has been removed, as
+     * nobody uses it any more. */
+    void (*release)(struct block_device *disk);
 };
 
 struct block_device {
@@ -41,15 +45,18 @@ struct block_device {
     struct block_device *disk; /* the one it is on */
     uint64_t first_sector;
 
-    bool open; /* protected by the lock in block.c */
+    /* Protected by the lock in block.c. */
+    bool open;
+    bool removed; /* only for a whole disk */
+    unsigned references;
     struct block_device *next;
 };
 
-/* Add a disk, along with the partitions that are found on it. It must stay until it is
- * removed. */
+/* Add a disk, along with the partitions that are found on it. */
 void block_register(struct block_device *disk);
 
-/* Undo that. The disk must not be in use. */
+/* Take a disk away. If it or a partition is open, that stays until it is closed, but nothing can
+ * be transferred any more. */
 void block_remove(struct block_device *disk);
 
 /* Forget the partitions of a disk that the caller has opened, before it gets a different
@@ -60,17 +67,20 @@ void block_remove_partitions(struct block_device *disk);
 void block_add_partition(struct block_device *disk, unsigned number, uint64_t first_sector,
                          uint64_t sectors);
 
-/* The disks and partitions in the order in which they were added, or NULL at the end. If it is
- * a partition that gets removed, its memory remains valid, but can stand for another one
- * later. */
+/* Get a reference to one of the disks and partitions, in the order in which they were added, or
+ * NULL at the end. */
 struct block_device *block_get(unsigned index);
+void block_put(struct block_device *device);
 
 /* Reserve a disk for the caller. That fails with -EBUSY if somebody has it, one of its
  * partitions, or, for a partition, the whole disk. */
 int block_open(const char *name, struct block_device **device);
 void block_close(struct block_device *device);
 
-/* The size in bytes, or 0 if there is no disc in the drive. */
+/* Whether the disk has been removed while it was open. */
+bool block_is_removed(struct block_device *device);
+
+/* The size in bytes, or 0 if there is no disc in the drive or the disk has been removed. */
 uint64_t block_size(struct block_device *device);
 
 /* Transfer bytes. The offset and size must be multiples of the sector size. */

@@ -228,7 +228,8 @@ int unmount(const char *path)
     inode_put(mount->root); /* the last one, so the file system is done with the disk */
     inode_put(mount->covered);
     if (mount->device) {
-        error = block_flush(mount->device);
+        if (!block_is_removed(mount->device)) /* otherwise there is nothing left to be done */
+            error = block_flush(mount->device);
         block_close(mount->device);
     }
     kfree(mount);
@@ -259,5 +260,6 @@ int mount_get_disk(unsigned index, struct disk_info *info)
         info->read_only = read_only;
     }
     mutex_unlock(&changing);
+    block_put(device);
     return 1;
 }

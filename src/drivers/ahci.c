@@ -427,7 +427,7 @@ static int run(struct ata_drive *drive, uint8_t command)
 }
 
 static int run_packet(struct ata_drive *drive, const uint8_t packet[ATA_PACKET_SIZE],
-                      uint8_t *buffer, size_t size, bool dma, uint8_t sense[ATA_SENSE_SIZE])
+                      uint8_t *buffer, size_t size, bool dma, uint8_t sense[SCSI_SENSE_SIZE])
 {
     struct port *port = (struct port *)drive;
     struct command_fis fis = {
@@ -442,9 +442,9 @@ static int run_packet(struct ata_drive *drive, const uint8_t packet[ATA_PACKET_S
     int error = run_command(port, &fis, packet, buffer, size, false);
     if (error) {
         recover(port);
-        if (run_command(port, &fis_without_dma, ata_request_sense, sense, ATA_SENSE_SIZE,
+        if (run_command(port, &fis_without_dma, scsi_request_sense, sense, SCSI_SENSE_SIZE,
                         false) != 0) {
-            memset(sense, 0, ATA_SENSE_SIZE);
+            memset(sense, 0, SCSI_SENSE_SIZE);
             recover(port);
         }
     }

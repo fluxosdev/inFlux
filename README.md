@@ -46,9 +46,10 @@ output. `help` lists all commands.
 | `make run` | boot it in QEMU |
 | `make run QEMU_EXTRA="-accel kvm"` | the same, but faster, if your computer supports KVM |
 | `make run MACHINE=q35` | the same on a computer with SATA instead of IDE |
+| `make run USB=stick.img` | the same with a [USB stick](#usb) |
 | `make run-uefi` | boot it through UEFI (needs the package `ovmf`) |
 | `make debug` | wait for GDB to connect before booting |
-| `make clean` | remove everything that was built, but not `disk.img` |
+| `make clean` | remove everything that was built, but not `disk.img` or USB sticks |
 | `make distclean` | also remove the downloaded Limine files |
 
 To build with a cross compiler, set its prefix, such as `make CROSS_COMPILE=x86_64-elf-`.
@@ -86,6 +87,25 @@ unless you add `-f`. It needs at least 33 MiB. `-n` gives the disk a name, as in
 > [!WARNING]
 > Don't give inFlux a disk with files that you have no copy of.
 
+## USB
+
+`make run USB=stick.img` plugs in a USB stick, and creates it first if there is no such file. Its
+name is `usba`, and it can be used like any other disk. Further ones are called `usbb`, `usbc` and
+so on.
+
+Everything can also be plugged in and unplugged while inFlux is running. In QEMU, commands for that
+go into its monitor, which is in the menu under *View*, *compatmonitor0*:
+
+| Command | What it does |
+| --- | --- |
+| `device_del stick` | unplug the stick |
+| `drive_add 0 if=none,id=other,file=other.img,format=raw` | get the file `other.img` ready |
+| `device_add usb-storage,drive=other,id=other` | plug it in as another stick |
+| `device_add usb-kbd,id=kbd` | plug in a USB keyboard, which QEMU then uses for what you type |
+
+Use `umount` before you unplug a stick. If you forget it, what was written before is still there,
+but programs that use the stick get errors, and its directory has to be unmounted afterwards.
+
 ## What it can do
 
 **Kernel**
@@ -104,10 +124,15 @@ unless you add `-f`. It needs at least 33 MiB. `-n` gives the disk a name, as in
 - Pipes and process groups
 
 **Disks**
-- SATA (AHCI) and IDE hard disks and CD drives, and partitions (MBR and GPT)
+- SATA (AHCI), IDE and USB hard disks and CD drives, and partitions (MBR and GPT)
 - FAT32, for reading, writing and formatting, with long names. What belongs together is written
   in an order that keeps the disk intact if the power fails
 - ISO 9660, with the long names of Rock Ridge and Joliet, and symbolic links
+
+**USB**
+- Controllers for USB 3 (xHCI), which also handle older devices
+- Keyboards, sticks, hard disks, CD drives, card readers and hubs, which can be plugged in and
+  unplugged at any time
 
 **Shell**
 - Pipes (`a | b`), background jobs (`a &`, `jobs`, `fg`, `kill`) and redirection (`<`, `>`,
@@ -124,7 +149,9 @@ unless you add `-f`. It needs at least 33 MiB. `-n` gives the disk a name, as in
 
 **Not there (yet)**
 - Networking, or more than one processor
-- NVMe and USB disks, FAT12 and FAT16, and creating partitions
+- NVMe disks, FAT12 and FAT16, and creating partitions
+- USB mice, sound and so on, controllers older than USB 3 (EHCI, OHCI, UHCI), and noticing that a
+  card is put into a card reader that is already plugged in
 - Showing when a file was changed
 - `2>&1`, `if` and loops, arguments of scripts (`$1`), passing variables on to programs, and pausing
   a program with Ctrl-Z
@@ -167,6 +194,7 @@ reports it.
 | `src/fs` | virtual file system, mounting, in-memory file system, ISO 9660, disk cache, pipes |
 | `src/fs/fat32` | FAT32 |
 | `src/drivers` | serial port, screen, keyboard, console, clock, IDE, SATA, partitions |
+| `src/drivers/usb` | USB controllers, hubs, keyboards and drives |
 | `src/kernel` | `kmain`, boot information, panics |
 | `src/lib` | strings, Unicode and formatted output |
 | `src/abi` | what the kernel and programs share: system calls, error numbers, structures |

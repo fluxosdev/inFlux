@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "drivers/block.h"
+#include "drivers/scsi.h"
 
 /*
  * What IDE and SATA drives have in common: they understand the same commands and describe
@@ -43,11 +44,7 @@
 #define ATA_IDENTITY_WORDS 256
 
 /* The size of a command for an optical drive. Most only want the first 12 bytes. */
-#define ATA_PACKET_SIZE 16
-
-/* The reason why such a command has failed, which has to be asked for. */
-#define ATA_SENSE_SIZE 18
-extern const uint8_t ata_request_sense[ATA_PACKET_SIZE];
+#define ATA_PACKET_SIZE SCSI_COMMAND_SIZE
 
 struct ata_drive;
 
@@ -63,14 +60,17 @@ struct ata_operations {
     int (*run)(struct ata_drive *drive, uint8_t command);
 
     /* Send a command to an optical drive, and read exactly `size` bytes of reply. Use DMA only
-     * if `dma` is set. If the command fails, store the reply to ata_request_sense; if that
+     * if `dma` is set. If the command fails, store the reply to scsi_request_sense; if that
      * fails as well, store zeros. */
     int (*run_packet)(struct ata_drive *drive, const uint8_t packet[ATA_PACKET_SIZE],
-                      uint8_t *buffer, size_t size, bool dma, uint8_t sense[ATA_SENSE_SIZE]);
+                      uint8_t *buffer, size_t size, bool dma, uint8_t sense[SCSI_SENSE_SIZE]);
 };
 
 struct ata_drive {
-    struct block_device device; /* must come first */
+    union {
+        struct block_device device; /* must come first */
+        struct scsi_drive scsi;     /* for an optical drive, and starts with the same */
+    };
     const struct ata_operations *operations;
     bool extended; /* a disk that understands sector numbers of 48 bits */
     bool can_flush;

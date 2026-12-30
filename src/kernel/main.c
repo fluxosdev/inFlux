@@ -14,6 +14,7 @@
 #include "drivers/keyboard.h"
 #include "drivers/serial.h"
 #include "drivers/terminal.h"
+#include "drivers/usb/usb.h"
 #include "fs/disktest.h"
 #include "fs/fstest.h"
 #include "fs/initramfs.h"
@@ -50,13 +51,16 @@ static void mount_root(void)
     pmm_reclaim_module(boot.initramfs_address - boot.hhdm_offset, boot.initramfs_size);
 }
 
-static void find_disks(void)
+static void find_devices(void)
 {
     pci_init();
     ide_init();
     ahci_init();
-    if (!block_get(0))
+    usb_init(console_input);
+    struct block_device *disk = block_get(0);
+    if (!disk)
         kprintf("block: no disks found\n");
+    block_put(disk);
 }
 
 /* Start the first program, and wait for it forever. */
@@ -120,7 +124,7 @@ _Noreturn void kmain(void)
     interrupts_enable();
 
     mount_root();
-    find_disks();
+    find_devices();
 
     schedtest_run(boot.cmdline);
     fstest_run(boot.cmdline);

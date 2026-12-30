@@ -500,13 +500,13 @@ static int send_packet(struct drive *drive, const uint8_t packet[ATA_PACKET_SIZE
 
 /* The same, and if that fails, find out why. */
 static int run_packet(struct ata_drive *ata, const uint8_t packet[ATA_PACKET_SIZE],
-                      uint8_t *buffer, size_t size, bool dma, uint8_t sense[ATA_SENSE_SIZE])
+                      uint8_t *buffer, size_t size, bool dma, uint8_t sense[SCSI_SENSE_SIZE])
 {
     struct drive *drive = (struct drive *)ata;
     mutex_lock(&drive->channel->mutex);
     int error = send_packet(drive, packet, buffer, size, dma && drive->dma);
-    if (error && send_packet(drive, ata_request_sense, sense, ATA_SENSE_SIZE, false) != 0) {
-        memset(sense, 0, ATA_SENSE_SIZE);
+    if (error && send_packet(drive, scsi_request_sense, sense, SCSI_SENSE_SIZE, false) != 0) {
+        memset(sense, 0, SCSI_SENSE_SIZE);
         recover(drive->channel);
     }
     mutex_unlock(&drive->channel->mutex);

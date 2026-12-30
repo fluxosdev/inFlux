@@ -518,6 +518,47 @@ static void test_format(void)
     kprintf("disktest: formatting ok\n");
 }
 
+/* --- Removal --------------------------------------------------------------- */
+
+/* Unplug a disk with one partition while that is mounted. */
+static void test_removal(void)
+{
+    enum { SIZE = 100 << 20, FIRST_SECTOR = 2048, PARTITION_SECTORS = 80 << 11 };
+    struct sparse_disk *disk = create_sparse_disk(SIZE, 512);
+    uint8_t sector[512] = { [510] = 0x55, [511] = 0xAA };
+    const uint32_t entry[4] = { 0, 0x0C, FIRST_SECTOR, PARTITION_SECTORS };
+    memcpy(sector + 446, entry, sizeof(entry));
+    CHECK(sparse_write(&disk->device, 0, sector, 1) == 0);
+    block_remove(&disk->device);
+    block_register(&disk->device);
+    CHECK(vfs_mkdir("/ram") == 0);
+    CHECK(format_disk("ram1", "", 0) == 0 && mount_disk("ram1", "/ram", 0) == 0);
+    store("/ram/file", "text");
+
+    struct file *file;
+    char buffer[4];
+    CHECK(vfs_open("/ram/file", O_RDWR, &file) == 0);
+    unsigned writes = disk->count;
+    block_remove(&disk->device);
+    CHECK(vfs_write(file, "more", 4) == -EIO && disk->count == writes);
+    CHECK(vfs_mkdir("/ram/directory") == -EROFS); /* it does not even try any more */
+    CHECK(vfs_read(file, buffer, sizeof(buffer)) >= -EIO); /* it can still be in the cache */
+    CHECK(get_info("ram1")->size == 0 && strcmp(get_info("ram1")->path, "/ram") == 0);
+    CHECK(mount_disk("ram", "/ram", 0) == -ENODEV && mount_disk("ram1", "/ram", 0) == -EBUSY);
+    CHECK(unmount("/ram") == -EBUSY);
+    vfs_close(file);
+    CHECK(unmount("/ram") == 0);
+    CHECK(mount_disk("ram1", "/ram", 0) == -ENODEV);
+
+    /* The same disk can come back. */
+    block_register(&disk->device);
+    CHECK(mount_disk("ram1", "/ram", 0) == 0 && contains("/ram/file", "text"));
+    CHECK(unmount("/ram") == 0);
+    destroy_sparse_disk(disk);
+    CHECK(vfs_remove("/ram") == 0);
+    kprintf("disktest: removal ok\n");
+}
+
 /* --- ISO 9660 -------------------------------------------------------------- */
 
 /* The CD should be the one that this system was started from. */
@@ -595,8 +636,9 @@ void disktest_run(const char *cmdline)
      * may be lost. */
     for (int round = 0; round < 2; round++) {
         disk_found = cd_found = false;
-        const struct block_device *device;
+        struct block_device *device;
         test_format();
+        test_removal();
         CHECK(vfs_mkdir("/disk") == 0);
         for (unsigned i = 0; (device = block_get(i)) != NULL; i++) {
             if (device->type == DISK_OPTICAL && !cd_found &&
@@ -612,6 +654,7 @@ void disktest_run(const char *cmdline)
                 }
                 CHECK(unmount("/disk") == 0);
             }
+            block_put(device);
         }
         CHECK(vfs_remove("/disk") == 0);
         while (thread_count() > threads)

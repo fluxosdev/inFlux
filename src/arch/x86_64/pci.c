@@ -1,5 +1,7 @@
 #include "arch/x86_64/pci.h"
 
+#include <stdbool.h>
+
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/irq.h"
 #include "lib/kprintf.h"
@@ -17,6 +19,11 @@
 
 #define NO_FUNCTION           0xFFFFFFFFu
 #define HEADER_MULTI_FUNCTION 0x00800000u
+
+#define BASE_ADDRESS_IO     0x01u /* these are ports */
+#define BASE_ADDRESS_TYPE   0x06u
+#define BASE_ADDRESS_64_BIT 0x04u /* the next one is the upper half */
+#define BASE_ADDRESS_FLAGS  0x0Fu /* all of these */
 
 static struct spinlock lock; /* protects the pair of ports */
 
@@ -86,6 +93,34 @@ void pci_find(uint16_t class, void (*found)(const struct pci_function *function)
         if (pci_read(&functions[i], PCI_CLASS) >> 16 == class)
             found(&functions[i]);
     }
+}
+
+uint64_t pci_memory_address(const struct pci_function *function, unsigned index, uint64_t *size)
+{
+    uint8_t offset = (uint8_t)(PCI_BASE_ADDRESS + index * 4);
+    uint32_t low = pci_read(function, offset);
+    if (low & BASE_ADDRESS_IO)
+        return 0;
+    bool is_64_bit = (low & BASE_ADDRESS_TYPE) == BASE_ADDRESS_64_BIT;
+    uint32_t high = is_64_bit ? pci_read(function, offset + 4) : 0;
+
+    /* The bits that depend on the address can be changed, and the others stay 0. The device must
+     * not respond to these addresses meanwhile. */
+    uint32_t command = pci_read(function, PCI_COMMAND) & 0xFFFF;
+    pci_write(function, PCI_COMMAND, command & ~(uint32_t)PCI_COMMAND_MEMORY);
+    pci_write(function, offset, UINT32_MAX);
+    uint64_t mask = pci_read(function, offset) & ~BASE_ADDRESS_FLAGS;
+    pci_write(function, offset, low);
+    if (is_64_bit) {
+        pci_write(function, offset + 4, UINT32_MAX);
+        mask |= (uint64_t)pci_read(function, offset + 4) << 32;
+        pci_write(function, offset + 4, high);
+    } else {
+        mask |= (uint64_t)UINT32_MAX << 32;
+    }
+    pci_write(function, PCI_COMMAND, command);
+    *size = ~mask + 1;
+    return (uint64_t)high << 32 | (low & ~BASE_ADDRESS_FLAGS);
 }
 
 void pci_enable(const struct pci_function *function, uint32_t access)

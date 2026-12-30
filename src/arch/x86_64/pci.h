@@ -34,6 +34,10 @@ void pci_write(const struct pci_function *function, uint8_t offset, uint32_t val
 /* Call `found` for every function of a class and subclass, such as 0x0101. */
 void pci_find(uint16_t class, void (*found)(const struct pci_function *function));
 
+/* Where a device has its registers in memory, according to one of its base addresses, counted from
+ * 0. Returns 0 if the firmware has not set that up. */
+uint64_t pci_memory_address(const struct pci_function *function, unsigned index, uint64_t *size);
+
 /* Let a device work: `access` consists of the PCI_COMMAND_ flags for what it has to do. It can
  * also send interrupts after that. */
 void pci_enable(const struct pci_function *function, uint32_t access);

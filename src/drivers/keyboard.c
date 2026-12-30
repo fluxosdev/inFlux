@@ -5,6 +5,7 @@
 
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/irq.h"
+#include "drivers/keys.h"
 #include "lib/kprintf.h"
 
 /* The 8042 PS/2 controller. */
@@ -36,99 +37,13 @@
 
 /* Set 1 scancodes. Bit 7 is set when a key is released. */
 #define SCANCODE_RELEASED    0x80
-#define SCANCODE_CTRL        0x1D
-#define SCANCODE_LEFT_SHIFT  0x2A
-#define SCANCODE_RIGHT_SHIFT 0x36
-#define SCANCODE_CAPS_LOCK   0x3A
 #define SCANCODE_EXTENDED    0xE0 /* prefix of the keys the original PC lacked */
 #define SCANCODE_PAUSE       0xE1 /* prefix of Pause: two more bytes follow */
 
-/* US layout. */
-static const char plain_keys[128] = {
-    [0x01] = '\e', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
-    [0x0F] = '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',
-    [0x1E] = 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`',
-    [0x2B] = '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/',
-    [0x37] = '*', [0x39] = ' ',
-    [0x47] = '7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', '0', '.',
-    [0x56] = '\\',
-};
-
-static const char shifted_keys[128] = {
-    [0x01] = '\e', '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '\b',
-    [0x0F] = '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n',
-    [0x1E] = 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~',
-    [0x2B] = '|', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?',
-    [0x37] = '*', [0x39] = ' ',
-    [0x47] = '7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', '0', '.',
-    [0x56] = '|',
-};
-
-static const char *const extended_keys[128] = {
-    [0x1C] = "\n",     /* keypad Enter */
-    [0x35] = "/",      /* keypad / */
-    [0x47] = "\e[H",   /* Home */
-    [0x48] = "\e[A",   /* Up */
-    [0x49] = "\e[5~",  /* Page Up */
-    [0x4B] = "\e[D",   /* Left */
-    [0x4D] = "\e[C",   /* Right */
-    [0x4F] = "\e[F",   /* End */
-    [0x50] = "\e[B",   /* Down */
-    [0x51] = "\e[6~",  /* Page Down */
-    [0x52] = "\e[2~",  /* Insert */
-    [0x53] = "\e[3~",  /* Delete */
-};
-
 /* Decoder state, used only by the interrupt handler. */
-static bool left_shift, right_shift, left_ctrl, right_ctrl;
-static bool caps_lock, caps_lock_held;
+static struct keys keys;
 static bool extended;
 static int skip_bytes;
-
-static void (*typed)(char c);
-
-static void handle_extended_key(uint8_t key, bool pressed)
-{
-    if (key == SCANCODE_CTRL)
-        right_ctrl = pressed;
-    else if (pressed && extended_keys[key])
-        for (const char *c = extended_keys[key]; *c; c++)
-            typed(*c);
-}
-
-static void handle_key(uint8_t key, bool pressed)
-{
-    switch (key) {
-    case SCANCODE_LEFT_SHIFT:
-        left_shift = pressed;
-        return;
-    case SCANCODE_RIGHT_SHIFT:
-        right_shift = pressed;
-        return;
-    case SCANCODE_CTRL:
-        left_ctrl = pressed;
-        return;
-    case SCANCODE_CAPS_LOCK:
-        if (pressed && !caps_lock_held) /* a held key repeats */
-            caps_lock = !caps_lock;
-        caps_lock_held = pressed;
-        return;
-    }
-    if (!pressed)
-        return;
-
-    char plain = plain_keys[key];
-    if (!plain)
-        return;
-    bool shift = left_shift || right_shift;
-    if (plain >= 'a' && plain <= 'z' && caps_lock)
-        shift = !shift;
-    char c = shift ? shifted_keys[key] : plain;
-    /* Ctrl clears the upper bits of @, A-Z, [, \, ], ^ and _, in either case. */
-    if ((left_ctrl || right_ctrl) && c >= '@' && c <= '~')
-        c &= 0x1F;
-    typed(c);
-}
 
 static void handle_scancode(uint8_t scancode)
 {
@@ -145,12 +60,8 @@ static void handle_scancode(uint8_t scancode)
         return;
     }
 
-    uint8_t key = scancode & ~SCANCODE_RELEASED;
-    bool pressed = !(scancode & SCANCODE_RELEASED);
-    if (extended)
-        handle_extended_key(key, pressed);
-    else
-        handle_key(key, pressed);
+    keys_handle(&keys, scancode & ~SCANCODE_RELEASED, extended,
+                !(scancode & SCANCODE_RELEASED));
     extended = false;
 }
 
@@ -231,7 +142,7 @@ static bool set_up_controller(void)
 
 bool keyboard_init(void (*on_typed)(char c))
 {
-    typed = on_typed;
+    keys.typed = on_typed;
     if (!set_up_controller()) {
         kprintf("keyboard: no PS/2 keyboard found\n");
         return false;

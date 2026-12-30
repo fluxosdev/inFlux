@@ -7,8 +7,9 @@
 /*
  * Disks. They are named after where they are connected: hda and hdb are the first and second
  * drive on the first IDE channel, hdc and hdd those on the second one, and so on. SATA has just
- * one drive per port, and these are sda, sdb and so on. A number at the end, as in hda1, means
- * a partition.
+ * one drive per port, and these are sda, sdb and so on. Drives on USB get the next free name
+ * among usba, usbb and so on when they are plugged in. A number at the end, as in hda1, means a
+ * partition.
  */
 
 #define DISK_NAME_SIZE        16
@@ -25,7 +26,7 @@ struct disk_info {
     char name[DISK_NAME_SIZE];
     char model[DISK_MODEL_SIZE]; /* empty for a partition */
     enum disk_type type;
-    uint64_t size; /* in bytes; 0 if there is no disc in the drive */
+    uint64_t size; /* in bytes; 0 if there is no disc in the drive, or it has been unplugged */
 
     /* Where it is mounted. If it is not, the path is empty and the rest has no meaning. */
     char path[PATH_MAX];

@@ -8,7 +8,7 @@
 #   make distclean  also remove the downloaded Limine files
 #
 # Overridable: CROSS_COMPILE=x86_64-elf-  QEMU_EXTRA="-accel kvm"  OVMF=<path>  DISK=<path>
-#              MACHINE=q35 (SATA instead of IDE)
+#              MACHINE=q35 (SATA instead of IDE)  USB=<path> (a USB stick)
 
 .SUFFIXES:
 .DELETE_ON_ERROR:
@@ -27,6 +27,7 @@ QEMU    := qemu-system-x86_64
 OVMF    ?= /usr/share/ovmf/OVMF.fd
 DISK    ?= disk.img
 MACHINE ?= pc
+USB     ?=
 
 # --- Pinned dependencies -----------------------------------------------------
 # Fetched by commit hash, so the content is verified by git itself. The protocol
@@ -101,9 +102,14 @@ LDFLAGS   := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 --build-id=
 
 # The machine "pc" has an IDE controller, where the hard disk is hda in inFlux, and the CD hdc. With
 # "q35" it is one for SATA, and they are sda and sdc. FAT32 keeps times as local time, so the clock
-# has to show that.
+# has to show that. There always is a USB controller, so that devices can be added while it runs.
 QEMUFLAGS := -M $(MACHINE) -m 256M -serial stdio -no-reboot -cdrom $(ISO) -boot d \
-	-drive file=$(DISK),format=raw,if=ide,index=0,media=disk -rtc base=localtime
+	-drive file=$(DISK),format=raw,if=ide,index=0,media=disk -rtc base=localtime \
+	-device qemu-xhci
+ifneq ($(USB),)
+QEMUFLAGS += -drive file=$(USB),format=raw,if=none,id=stick \
+	-device usb-storage,drive=stick,id=stick,removable=on
+endif
 QEMU_EXTRA ?=
 
 # --- Kernel ------------------------------------------------------------------
@@ -201,19 +207,19 @@ $(ISO): $(KERNEL) $(INITRAMFS) limine.conf $(LIMINE_STAMP) $(LIMINE_TOOL)
 
 # --- Running -----------------------------------------------------------------
 
-# An empty FAT32 disk to keep files on. The file only takes up as much space as is used of it.
+# Empty FAT32 disks to keep files on. The files only take up as much space as is used of them.
 # mkfs.vfat can be in a directory that is not in the PATH of ordinary users.
-$(DISK):
+$(sort $(DISK) $(USB)):
 	PATH="$$PATH:/usr/sbin:/sbin" mkfs.vfat -F 32 -n INFLUX -C $@ 524288
 
 .PHONY: run run-uefi debug
-run: $(ISO) | $(DISK)
+run: $(ISO) | $(DISK) $(USB)
 	$(QEMU) $(QEMUFLAGS) $(QEMU_EXTRA)
 
-run-uefi: $(ISO) | $(DISK)
+run-uefi: $(ISO) | $(DISK) $(USB)
 	$(QEMU) $(QEMUFLAGS) -bios $(OVMF) $(QEMU_EXTRA)
 
-debug: $(ISO) | $(DISK)
+debug: $(ISO) | $(DISK) $(USB)
 	@echo "Attach with: gdb $(KERNEL) -ex 'target remote :1234'"
 	$(QEMU) $(QEMUFLAGS) -s -S $(QEMU_EXTRA)
 

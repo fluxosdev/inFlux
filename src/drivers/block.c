@@ -7,15 +7,28 @@
 #include "mm/heap.h"
 #include "proc/mutex.h"
 
-static struct mutex lock; /* protects the list, and who has opened what */
+static struct mutex lock; /* protects the list, who has opened what, and the references */
 static struct block_device *first_device, *last_device;
-static struct block_device *unused; /* former partitions, to be used again */
+
+/*
+ * There is one reference for being on the list, and one for everybody who uses the device.
+ * Besides, a partition has one to its disk for as long as it exists.
+ */
+
+static struct block_device *whole_disk(struct block_device *device)
+{
+    return device->disk ? device->disk : device;
+}
 
 /* --- The list -------------------------------------------------------------- */
 
 static void add_to_list(struct block_device *device)
 {
     mutex_lock(&lock);
+    device->next = NULL;
+    device->references = 1;
+    if (device->disk)
+        device->disk->references++;
     if (last_device)
         last_device->next = device;
     else
@@ -24,58 +37,78 @@ static void add_to_list(struct block_device *device)
     mutex_unlock(&lock);
 }
 
+/* The caller has to put the reference that the list had. Needs the lock. */
+static void take_off_list(struct block_device *device)
+{
+    struct block_device *before = NULL;
+    for (struct block_device *other = first_device; other != device; other = other->next)
+        before = other;
+    if (before)
+        before->next = device->next;
+    else
+        first_device = device->next;
+    if (last_device == device)
+        last_device = before;
+}
+
+void block_put(struct block_device *device)
+{
+    while (device) {
+        mutex_lock(&lock);
+        bool unused = --device->references == 0;
+        mutex_unlock(&lock);
+        if (!unused)
+            return;
+        struct block_device *disk = device->disk;
+        if (disk)
+            kfree(device);
+        else if (device->operations->release)
+            device->operations->release(device);
+        device = disk;
+    }
+}
+
 void block_register(struct block_device *disk)
 {
-    disk->next = NULL;
+    disk->removed = false;
+    disk->open = disk->type == DISK_HARD; /* until it is known what is on it */
     add_to_list(disk);
-    if (disk->type == DISK_HARD)
-        partitions_find(disk);
+    if (disk->type != DISK_HARD)
+        return;
+    partitions_find(disk);
+    mutex_lock(&lock);
+    disk->open = false;
+    mutex_unlock(&lock);
 }
 
 void block_remove_partitions(struct block_device *disk)
 {
-    mutex_lock(&lock);
-    struct block_device *last = NULL;
-    for (struct block_device **link = &first_device; *link;) {
-        struct block_device *device = *link;
-        if (device->disk != disk) {
-            last = device;
-            link = &device->next;
-            continue;
-        }
-        *link = device->next;
-        device->next = unused;
-        unused = device;
-    }
-    last_device = last;
-    mutex_unlock(&lock);
+    struct block_device *partition;
+    do {
+        mutex_lock(&lock);
+        partition = first_device;
+        while (partition && (partition->disk != disk || partition->open))
+            partition = partition->next;
+        if (partition)
+            take_off_list(partition);
+        mutex_unlock(&lock);
+        block_put(partition);
+    } while (partition);
 }
 
 void block_remove(struct block_device *disk)
 {
+    mutex_lock(&lock);
+    disk->removed = true;
+    mutex_unlock(&lock);
     block_remove_partitions(disk);
     mutex_lock(&lock);
-    struct block_device *before = NULL;
-    for (struct block_device *device = first_device; device != disk; device = device->next)
-        before = device;
-    if (before)
-        before->next = disk->next;
-    else
-        first_device = disk->next;
-    if (last_device == disk)
-        last_device = before;
+    bool unused = !disk->open; /* otherwise block_close() does the rest */
+    if (unused)
+        take_off_list(disk);
     mutex_unlock(&lock);
-}
-
-/* Get the memory for a partition. */
-static struct block_device *allocate_partition(void)
-{
-    mutex_lock(&lock);
-    struct block_device *partition = unused;
-    if (partition)
-        unused = partition->next;
-    mutex_unlock(&lock);
-    return partition ? partition : kmalloc(sizeof(*partition));
+    if (unused)
+        block_put(disk);
 }
 
 void block_add_partition(struct block_device *disk, unsigned number, uint64_t first_sector,
@@ -84,7 +117,7 @@ void block_add_partition(struct block_device *disk, unsigned number, uint64_t fi
     size_t length = strlen(disk->name);
     if (number == 0 || number > 999 || length + 4 > DISK_NAME_SIZE)
         return;
-    struct block_device *partition = allocate_partition();
+    struct block_device *partition = kmalloc(sizeof(*partition));
     if (!partition) {
         kprintf("block: out of memory for partition %u of %s\n", number, disk->name);
         return;
@@ -112,16 +145,13 @@ struct block_device *block_get(unsigned index)
     struct block_device *device = first_device;
     while (device && index-- > 0)
         device = device->next;
+    if (device)
+        device->references++;
     mutex_unlock(&lock);
     return device;
 }
 
 /* --- Opening --------------------------------------------------------------- */
-
-static struct block_device *whole_disk(struct block_device *device)
-{
-    return device->disk ? device->disk : device;
-}
 
 /* Whether they have sectors in common. Needs that they are not two partitions of the same disk
  * that overlap, which partitions_find() makes sure of. */
@@ -145,8 +175,10 @@ int block_open(const char *name, struct block_device **result)
         if (device->open && overlap(device, found))
             error = -EBUSY;
     }
-    if (!error)
+    if (!error) {
         found->open = true;
+        found->references++;
+    }
     mutex_unlock(&lock);
     if (error)
         return error;
@@ -170,11 +202,24 @@ void block_close(struct block_device *device)
         device->operations->lock_medium(device, false);
     mutex_lock(&lock);
     device->open = false;
+    bool removed = whole_disk(device)->removed;
+    if (removed)
+        take_off_list(device);
     mutex_unlock(&lock);
+    if (removed)
+        block_put(device);
+    block_put(device);
+}
+
+bool block_is_removed(struct block_device *device)
+{
+    return __atomic_load_n(&whole_disk(device)->removed, __ATOMIC_RELAXED);
 }
 
 uint64_t block_size(struct block_device *device)
 {
+    if (block_is_removed(device))
+        return 0;
     /* While it is open, the drive is locked and the size known. */
     if (device->operations && device->operations->check_medium && !device->open &&
         device->operations->check_medium(device) != 0)
@@ -205,6 +250,8 @@ int block_read(struct block_device *device, uint64_t offset, void *buffer, size_
     int error = find_sectors(device, offset, size, &sector, &count);
     if (error || count == 0)
         return error;
+    if (block_is_removed(device))
+        return -EIO;
     struct block_device *disk = whole_disk(device);
     return disk->operations->read(disk, sector, buffer, count);
 }
@@ -218,6 +265,8 @@ int block_write(struct block_device *device, uint64_t offset, const void *buffer
     int error = find_sectors(device, offset, size, &sector, &count);
     if (error || count == 0)
         return error;
+    if (block_is_removed(device))
+        return -EIO;
     struct block_device *disk = whole_disk(device);
     return disk->operations->write(disk, sector, buffer, count);
 }
@@ -226,6 +275,8 @@ int block_flush(struct block_device *device)
 {
     if (device->read_only)
         return 0;
+    if (block_is_removed(device))
+        return -EIO;
     struct block_device *disk = whole_disk(device);
     return disk->operations->flush(disk);
 }
