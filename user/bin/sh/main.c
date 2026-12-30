@@ -11,11 +11,11 @@ bool interrupted;
 
 static bool warned; /* that there are background jobs, by the last command line */
 
-void leave_shell(int status)
+void leave_shell(int status, int errors)
 {
     if (interactive) {
         if (jobs_count() > 0 && !warned) {
-            fdprintf(STDERR, "sh: there are background jobs; exit again to kill them\n");
+            fdprintf(errors, "sh: there are background jobs; exit again to kill them\n");
             warned = true;
             return;
         }
@@ -87,7 +87,7 @@ static void run_interactively(void)
             last_status = EXIT_INTERRUPTED;
             break;
         case EDIT_END:
-            leave_shell(last_status);
+            leave_shell(last_status, STDERR);
             break;
         }
         if (was_warned)
@@ -98,8 +98,8 @@ static void run_interactively(void)
 /* --- Scripts --------------------------------------------------------------- */
 
 /* Read a line without the newline. The programs share our input, so take no more than that.
- * Returns false at the end. */
-static bool read_line(int fd, char line[LINE_SIZE])
+ * Returns false at the end. If the script cannot be read, report that and leave. */
+static bool read_line(int fd, const char *name, char line[LINE_SIZE])
 {
     size_t length = 0;
     char c;
@@ -111,14 +111,18 @@ static bool read_line(int fd, char line[LINE_SIZE])
         }
         line[length++] = c;
     }
+    if (count < 0) {
+        complain("sh", name, (int)count);
+        exit(EXIT_CANNOT_RUN);
+    }
     line[length] = '\0';
     return count == 1 || length > 0;
 }
 
-static void run_script(int fd)
+static void run_script(int fd, const char *name)
 {
     static char line[LINE_SIZE];
-    while (!interrupted && read_line(fd, line)) {
+    while (!interrupted && read_line(fd, name, line)) {
         jobs_report();
         run_line(line);
     }
@@ -132,14 +136,14 @@ int main(int argc, char **argv)
             complain("sh", argv[1], fd);
             return EXIT_NOT_FOUND;
         }
-        run_script(fd);
+        run_script(fd, argv[1]);
         return last_status;
     }
 
     struct console_info console;
     interactive = console_info(STDOUT, &console) == 0 && console_info(STDIN, &console) == 0;
     if (!interactive) {
-        run_script(STDIN);
+        run_script(STDIN, "input");
         return last_status;
     }
     if (!console.foreground) {

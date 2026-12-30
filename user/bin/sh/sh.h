@@ -26,8 +26,9 @@ extern int last_status;
  * command line or script is not run then. */
 extern bool interrupted;
 
-/* Leave the shell, unless there are background jobs and the user has not been told. */
-void leave_shell(int status);
+/* Leave the shell, unless there are background jobs and the user has not been told. That is then
+ * written to `errors`. */
+void leave_shell(int status, int errors);
 
 /* --- parser.c -------------------------------------------------------------- */
 
@@ -74,10 +75,11 @@ int run_pipeline(const struct pipeline *pipeline);
 
 /* --- builtins.c ------------------------------------------------------------ */
 
-/* A command that is part of the shell. */
+/* A command that is part of the shell. It can be redirected like a program, so it has to use
+ * `files` and not the standard files of the shell. */
 struct builtin {
     const char *name;
-    int (*run)(int argc, char *const argv[], int output);
+    int (*run)(int argc, char *const argv[], const int files[3]);
     bool prints; /* that is all it does, so it can be the start of a pipeline */
 };
 
@@ -104,6 +106,10 @@ void job_add_process(struct job *job, int pid);
 /* Wait until all programs of a job in the foreground have exited. Returns its exit code. */
 int job_finish(struct job *job);
 
+/* Say which job a builtin is about to run for, or NULL after that. When the builtin looks for
+ * programs that have exited, it can come across those of its own pipeline. */
+void jobs_set_current(struct job *job);
+
 /* Remember a job that runs in the background, and tell the user its number. There must be room,
  * which can be checked before starting it. */
 bool jobs_have_room(void);
@@ -116,9 +122,9 @@ void jobs_report(void);
 int jobs_count(void);
 void jobs_kill_all(void);
 
-int run_jobs(int argc, char *const argv[], int output);
-int run_fg(int argc, char *const argv[], int output);
-int run_kill(int argc, char *const argv[], int output);
+int run_jobs(int argc, char *const argv[], const int files[3]);
+int run_fg(int argc, char *const argv[], const int files[3]);
+int run_kill(int argc, char *const argv[], const int files[3]);
 
 /* --- editor.c -------------------------------------------------------------- */
 

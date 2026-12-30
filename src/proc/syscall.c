@@ -204,13 +204,15 @@ static int64_t sys_mkdir(uint64_t user_path)
     return error;
 }
 
-static int64_t sys_remove(uint64_t user_path)
+static int64_t sys_remove(uint64_t user_path, uint64_t flags)
 {
+    if (flags & ~(uint64_t)REMOVE_TREE)
+        return -EINVAL;
     char *path;
     int error = get_path(user_path, &path);
     if (error)
         return error;
-    error = vfs_remove(path);
+    error = flags & REMOVE_TREE ? vfs_remove_tree(path) : vfs_remove(path);
     kfree(path);
     return error;
 }
@@ -441,7 +443,7 @@ static int64_t dispatch(uint64_t number, const uint64_t *arguments)
     case SYS_MKDIR:
         return sys_mkdir(arguments[0]);
     case SYS_REMOVE:
-        return sys_remove(arguments[0]);
+        return sys_remove(arguments[0], arguments[1]);
     case SYS_CHDIR:
         return sys_chdir(arguments[0]);
     case SYS_GETCWD:

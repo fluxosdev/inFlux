@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -40,5 +41,8 @@ uint64_t paging_unmap(uint64_t root, uint64_t virt);
 /* Look up what `virt` maps to and, unless `flags` is NULL, how. Returns false if it is not
  * mapped. */
 bool paging_translate(uint64_t root, uint64_t virt, uint64_t *phys, unsigned *flags);
+
+/* How many frames the page tables themselves take up, including the PML4. */
+size_t paging_count_tables(uint64_t root);
 
 void paging_activate(uint64_t root);

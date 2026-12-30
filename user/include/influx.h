@@ -57,6 +57,7 @@ int64_t write(int fd, const void *buffer, size_t count);
 int read_directory(int fd, struct directory_entry *entry); /* 1, or 0 at the end */
 int mkdir(const char *path);
 int remove(const char *path); /* a file or an empty directory */
+int remove_tree(const char *path); /* also a directory with all it contains, in one step */
 int rename(const char *old_path, const char *new_path); /* replaces what is there */
 int stat(const char *path, struct file_status *status);
 int chdir(const char *path);

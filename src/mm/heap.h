@@ -13,3 +13,6 @@ void kfree(void *pointer);
 /* Verify the heap's internal consistency, panicking if it is damaged. Returns the
  * number of bytes currently allocated. */
 size_t heap_check(void);
+
+/* How much memory the heap takes up, whether it is allocated or not. This never shrinks. */
+size_t heap_size(void);

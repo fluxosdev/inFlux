@@ -6,6 +6,9 @@
 static struct job jobs[MAX_JOBS];
 static int job_count;
 
+/* The pipeline whose builtin is running, or NULL. Its programs can exit in the meantime. */
+static struct job *current_job;
+
 /* --- Programs that exit ---------------------------------------------------- */
 
 void job_add_process(struct job *job, int pid)
@@ -36,6 +39,8 @@ static bool note_exit(struct job *job, int pid, int status)
 
 static void note_exit_in_background(int pid, int status)
 {
+    if (current_job && note_exit(current_job, pid, status))
+        return;
     for (int i = 0; i < job_count; i++) {
         if (note_exit(&jobs[i], pid, status))
             break;
@@ -67,6 +72,11 @@ int job_finish(struct job *job)
 }
 
 /* --- The background jobs --------------------------------------------------- */
+
+void jobs_set_current(struct job *job)
+{
+    current_job = job;
+}
 
 bool jobs_have_room(void)
 {
@@ -149,37 +159,37 @@ static int parse_number(const char *text)
     return c > text && !*c ? number : -1;
 }
 
-/* Find a job by its number. Returns NULL after reporting that there is none. */
-static struct job *find_job(const char *command, const char *text)
+/* Find a job by its number. Returns NULL after reporting to `errors` that there is none. */
+static struct job *find_job(const char *command, const char *text, int errors)
 {
     int number = parse_number(*text == '%' ? text + 1 : text);
     for (int i = 0; i < job_count; i++) {
         if (jobs[i].number == number)
             return &jobs[i];
     }
-    fdprintf(STDERR, "%s: %s: no such job\n", command, text);
+    fdprintf(errors, "%s: %s: no such job\n", command, text);
     return NULL;
 }
 
-int run_jobs(int argc, char *const argv[], int output)
+int run_jobs(int argc, char *const argv[], const int files[3])
 {
     (void)argc;
     (void)argv;
-    print_jobs(output, true);
+    print_jobs(files[STDOUT], true);
     return 0;
 }
 
 /* fg [%job]: wait for a job in the foreground, by default the last one. */
-int run_fg(int argc, char *const argv[], int output)
+int run_fg(int argc, char *const argv[], const int files[3])
 {
     if (argc < 2 && job_count == 0) {
-        fdprintf(STDERR, "fg: there are no jobs\n");
+        fdprintf(files[STDERR], "fg: there are no jobs\n");
         return 1;
     }
-    struct job *job = argc < 2 ? &jobs[job_count - 1] : find_job("fg", argv[1]);
+    struct job *job = argc < 2 ? &jobs[job_count - 1] : find_job("fg", argv[1], files[STDERR]);
     if (!job)
         return 1;
-    fdprintf(output, "%s\n", job->text);
+    fdprintf(files[STDOUT], "%s\n", job->text);
     console_foreground(STDIN, job->group, CONSOLE_LINE_MODE);
     int code = job_finish(job);
     remove_job((int)(job - jobs));
@@ -187,22 +197,21 @@ int run_fg(int argc, char *const argv[], int output)
 }
 
 /* kill %job|group...: the number of the group is the one shown when the job starts. */
-int run_kill(int argc, char *const argv[], int output)
+int run_kill(int argc, char *const argv[], const int files[3])
 {
-    (void)output;
     if (argc < 2) {
-        fdprintf(STDERR, "usage: kill %%job...\n");
+        fdprintf(files[STDERR], "usage: kill %%job...\n");
         return 2;
     }
     int code = 0;
     for (int i = 1; i < argc; i++) {
         bool is_job = argv[i][0] == '%';
-        const struct job *job = is_job ? find_job("kill", argv[i]) : NULL;
+        const struct job *job = is_job ? find_job("kill", argv[i], files[STDERR]) : NULL;
         int error = -ESRCH;
         if (job || !is_job) {
             error = kill(job ? job->group : parse_number(argv[i]));
             if (error)
-                complain("kill", argv[i], error);
+                fdprintf(files[STDERR], "kill: %s: %s\n", argv[i], error_text(error));
         }
         if (error)
             code = 1;

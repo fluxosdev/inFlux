@@ -66,7 +66,10 @@ USER_LIB_SRCS := $(wildcard user/lib/*.c user/lib/*.asm) src/lib/string.c src/li
 USER_LIB_OBJS := $(USER_LIB_SRCS:%=$(USER_BUILD)/%.o)
 USER_BINARIES := $(USER_PROGRAMS:%=$(USER_BUILD)/bin/%)
 
-# Directories are included, as their timestamps change when a file is deleted.
+# What is built from all files in a directory also depends on the directory itself, as its
+# timestamp changes when a file is deleted.
+SRC_DIRS        := $(shell find src -type d)
+USER_DIRS       := $(shell find user -type d)
 INITRAMFS_FILES := $(shell find initramfs)
 
 # --- Flags -------------------------------------------------------------------
@@ -100,7 +103,7 @@ QEMU_EXTRA ?=
 .PHONY: all
 all: $(ISO)
 
-$(KERNEL): $(C_OBJS) $(ASM_OBJS) $(LDSCRIPT)
+$(KERNEL): $(C_OBJS) $(ASM_OBJS) $(LDSCRIPT) $(SRC_DIRS)
 	$(LD) $(LDFLAGS) -T $(LDSCRIPT) $(C_OBJS) $(ASM_OBJS) -o $@
 
 $(BUILD)/%.c.o: %.c Makefile $(PROTOCOL_STAMP)
@@ -127,7 +130,7 @@ $(USER_BUILD)/%.asm.o: %.asm Makefile
 $(USER_BINARIES): $(USER_BUILD)/bin/%: \
 		$$(addprefix $(USER_BUILD)/,$$(addsuffix .o,$$(wildcard \
 			user/bin/$$*.c user/bin/$$*.asm user/bin/$$*/*.c))) \
-		$(USER_LIB_OBJS) user/linker.ld
+		$(USER_LIB_OBJS) user/linker.ld $(USER_DIRS)
 	@mkdir -p $(@D)
 	$(LD) $(LDFLAGS) -T user/linker.ld $(filter %.o,$^) -o $@
 

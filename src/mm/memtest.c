@@ -161,6 +161,11 @@ static void test_heap(void)
     kprintf("memtest: heap ok, %d operations\n", HEAP_OPERATIONS);
 }
 
+size_t memtest_count_frames(void)
+{
+    return pmm_free_frames() + heap_size() / PAGE_SIZE + paging_count_tables(kernel_space.root);
+}
+
 void memtest_run(const char *cmdline)
 {
     if (strcmp(cmdline, "test=memory") != 0)

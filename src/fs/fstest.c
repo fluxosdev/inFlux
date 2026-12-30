@@ -11,6 +11,7 @@
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/memory.h"
+#include "mm/memtest.h"
 #include "mm/pmm.h"
 #include "proc/thread.h"
 
@@ -208,6 +209,46 @@ static void test_directories(void)
     kprintf("fstest: directories ok\n");
 }
 
+/* Directories that are removed along with their contents. */
+static void test_trees(void)
+{
+    enum { DEPTH = 2000 }; /* no stack is large enough to do this with recursion */
+    CHECK(vfs_mkdir("/t/tree") == 0);
+    for (int i = 0; i < DEPTH; i++) {
+        /* Put what there is so far into a new directory, between two files. */
+        CHECK(vfs_mkdir("/t/outer") == 0);
+        write_string("/t/outer/first", O_WRONLY | O_CREAT, "first");
+        CHECK(vfs_rename("/t/tree", "/t/outer/tree") == 0);
+        write_string("/t/outer/last", O_WRONLY | O_CREAT, "last");
+        CHECK(vfs_rename("/t/outer", "/t/tree") == 0);
+    }
+    write_string("/t/other", O_WRONLY | O_CREAT, "other");
+
+    struct file *file = open("/t/tree/tree/last", O_RDONLY);
+    struct file *directory = open("/t/tree/tree/tree", O_RDONLY);
+    CHECK(vfs_remove("/t/tree") == -ENOTEMPTY);
+    CHECK(vfs_remove_tree("/t/tree/.") == -EINVAL);
+    CHECK(vfs_remove_tree("/") == -EBUSY);
+    CHECK(vfs_remove_tree("/t/tree/") == 0);
+    CHECK(vfs_remove_tree("/t/tree") == -ENOENT);
+
+    /* Those that are still open can be used as if they had been removed one by one. */
+    char buffer[8];
+    struct directory_entry entry;
+    struct inode *inode;
+    CHECK(vfs_read(file, buffer, sizeof(buffer)) == 4 && memcmp(buffer, "last", 4) == 0);
+    CHECK(vfs_read_directory(directory, &entry) == 0);
+    CHECK(directory->inode->operations->create(directory->inode, "x", INODE_FILE, &inode) ==
+          -ENOENT);
+    vfs_close(file);
+    vfs_close(directory);
+
+    CHECK(contains("/t/other", "other"));
+    CHECK(vfs_remove_tree("/t/other/") == -ENOTDIR);
+    CHECK(vfs_remove_tree("/t/other") == 0);
+    kprintf("fstest: trees ok\n");
+}
+
 static void test_full(void)
 {
     /* Fill all memory. The error must be clean, and removing the file must undo it. */
@@ -286,6 +327,44 @@ static void test_shared_directory(void)
     kprintf("fstest: shared directory ok\n");
 }
 
+/* All workers fill the same tree, each a directory of its own, and all remove all of it. */
+static void tree_worker(void *argument)
+{
+    char path[] = "/t/w/tree/own0/file";
+    char *slash = &path[14];
+    slash[-1] += (char)(uint64_t)argument;
+
+    while (timer_ticks() < deadline) {
+        int error = vfs_mkdir("/t/w/tree");
+        CHECK(error == 0 || error == -EEXIST);
+        thread_yield();
+        *slash = '\0';
+        error = vfs_mkdir(path);
+        CHECK(error == 0 || error == -ENOENT);
+        *slash = '/';
+        thread_yield();
+        struct file *file;
+        int open_error = vfs_open(path, O_WRONLY | O_CREAT, &file);
+        CHECK(open_error == 0 || open_error == -ENOENT);
+        thread_yield();
+        error = vfs_remove_tree("/t/w/tree");
+        CHECK(error == 0 || error == -ENOENT);
+        if (!open_error) {
+            CHECK(vfs_write(file, path, sizeof(path)) == sizeof(path));
+            vfs_close(file);
+        }
+    }
+    worker_done();
+}
+
+static void test_shared_tree(void)
+{
+    CHECK(vfs_mkdir("/t/w") == 0);
+    run_workers(tree_worker);
+    CHECK(vfs_remove_tree("/t/w") == 0); /* one can have started a new tree at the end */
+    kprintf("fstest: shared tree ok\n");
+}
+
 /* Append small records to one file. They are tiny so that most of the time goes into
  * finding the end of the file, and an odd size so that some straddle two pages. */
 #define RECORD_SIZE 3
@@ -339,25 +418,28 @@ void fstest_run(const char *cmdline)
 
     unsigned threads = thread_count();
     size_t frames = 0, bytes = 0;
-    /* The first round also makes the heap grow; after that, nothing may be lost. */
+    /* The first round can leave something behind for the others to use; after that, nothing may
+     * be lost. */
     for (int round = 0; round < 2; round++) {
         CHECK(vfs_mkdir("/t") == 0);
         test_basics();
         test_errors();
         test_contents();
         test_directories();
+        test_trees();
         test_full();
         test_shared_directory();
+        test_shared_tree();
         test_shared_append();
         CHECK(vfs_remove("/t") == 0);
         while (thread_count() > threads)
             thread_sleep(1);
         if (round == 0) {
-            frames = pmm_free_frames();
+            frames = memtest_count_frames();
             bytes = heap_check();
         }
     }
     CHECK(heap_check() == bytes);
-    CHECK(pmm_free_frames() == frames);
+    CHECK(memtest_count_frames() == frames);
     kprintf("fstest: all passed\n");
 }

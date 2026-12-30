@@ -171,6 +171,25 @@ bool paging_translate(uint64_t root, uint64_t virt, uint64_t *phys, unsigned *fl
     }
 }
 
+/* Count a table and everything below it. */
+static size_t count_tables(uint64_t phys, int level)
+{
+    size_t count = 1;
+    if (level == LEVEL_PT)
+        return count;
+    const uint64_t *table = phys_to_virt(phys);
+    for (int i = 0; i < TABLE_ENTRIES; i++) {
+        if (table[i] & PTE_PRESENT && !(table[i] & PTE_LARGE))
+            count += count_tables(table[i] & PTE_ADDRESS, level - 1);
+    }
+    return count;
+}
+
+size_t paging_count_tables(uint64_t root)
+{
+    return count_tables(root, LEVEL_PML4);
+}
+
 void paging_activate(uint64_t root)
 {
     write_cr3(root);

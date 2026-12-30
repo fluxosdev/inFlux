@@ -300,7 +300,7 @@ int vfs_rename(const char *old_path, const char *new_path)
     return error;
 }
 
-int vfs_remove(const char *path)
+static int remove(const char *path, bool with_contents)
 {
     struct target target;
     int error = find_target(path, &target);
@@ -317,9 +317,19 @@ int vfs_remove(const char *path)
         else if (is_special(target.name))
             error = -EINVAL; /* a directory can only be removed by its name */
         else
-            error = target.parent->operations->remove(target.parent, target.name);
+            error = target.parent->operations->remove(target.parent, target.name, with_contents);
         inode_put(inode);
     }
     inode_put(target.parent);
     return error;
+}
+
+int vfs_remove(const char *path)
+{
+    return remove(path, false);
+}
+
+int vfs_remove_tree(const char *path)
+{
+    return remove(path, true);
 }

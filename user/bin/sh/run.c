@@ -167,7 +167,9 @@ int run_pipeline(const struct pipeline *pipeline)
     int files[3];
     if (start_commands(pipeline, builtin, files, &job)) {
         /* Now somebody reads what it prints, however much that is. */
-        int code = builtin->run(first->argc, first->argv, files[STDOUT]);
+        jobs_set_current(&job);
+        int code = builtin->run(first->argc, first->argv, files);
+        jobs_set_current(NULL);
         close_files(files);
         if (pipeline->count == 1)
             job.status = code;

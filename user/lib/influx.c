@@ -97,6 +97,11 @@ int remove(const char *path)
     return (int)system_call(SYS_REMOVE, (uint64_t)path, 0, 0, 0);
 }
 
+int remove_tree(const char *path)
+{
+    return (int)system_call(SYS_REMOVE, (uint64_t)path, REMOVE_TREE, 0, 0);
+}
+
 int chdir(const char *path)
 {
     return (int)system_call(SYS_CHDIR, (uint64_t)path, 0, 0, 0);

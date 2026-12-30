@@ -24,6 +24,7 @@ static struct spinlock lock; /* protects this section and the turns below */
 static char typed[TYPED_SIZE];
 static size_t read_index, write_index;
 static struct wait_queue input_arrived;
+static bool drop_line; /* the rest of the entered line below is not to be read any more */
 
 static enum console_mode input_mode;
 
@@ -45,10 +46,12 @@ void console_input(char c)
     int victims = 0;
     if (c == CTRL('C') && input_mode == CONSOLE_LINE_MODE && group_count > 0)
         victims = groups[group_count - 1];
-    if (victims)
+    if (victims) {
         read_index = write_index; /* this was meant for them as well */
-    else if (write_index - read_index < TYPED_SIZE)
+        drop_line = true;
+    } else if (write_index - read_index < TYPED_SIZE) {
         typed[write_index++ % TYPED_SIZE] = c;
+    }
     spin_unlock(&lock, flags);
 
     if (victims) {
@@ -177,8 +180,12 @@ static bool take_turn(void)
     bool killed = false;
     while ((reading || !in_foreground(group)) && !killed)
         killed = !wait_queue_sleep_interruptible(&turns, &lock);
-    if (!killed)
+    if (!killed) {
         reading = true;
+        if (drop_line)
+            line_length = line_used = 0;
+        drop_line = false;
+    }
     spin_unlock(&lock, flags);
     return !killed;
 }

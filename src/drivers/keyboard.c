@@ -32,6 +32,7 @@
 #define KEYBOARD_ACK             0xFA
 
 #define SPIN_LIMIT 100000
+#define MAX_STALE_BYTES 32
 
 /* Set 1 scancodes. Bit 7 is set when a key is released. */
 #define SCANCODE_RELEASED    0x80
@@ -191,10 +192,17 @@ static bool read_data(uint8_t *value)
     return true;
 }
 
+/* A key that was pressed or released just before can come in ahead of the reply. */
 static bool send_to_keyboard(uint8_t command)
 {
+    if (!write_port(PORT_DATA, command))
+        return false;
     uint8_t reply;
-    return write_port(PORT_DATA, command) && read_data(&reply) && reply == KEYBOARD_ACK;
+    for (int i = 0; i <= MAX_STALE_BYTES && read_data(&reply); i++) {
+        if (reply == KEYBOARD_ACK)
+            return true;
+    }
+    return false;
 }
 
 static bool set_up_controller(void)

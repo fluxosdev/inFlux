@@ -235,3 +235,11 @@ size_t heap_check(void)
     spin_unlock(&lock, flags);
     return used_bytes;
 }
+
+size_t heap_size(void)
+{
+    uint64_t flags = spin_lock(&lock);
+    size_t size = heap_end - KERNEL_HEAP_BASE;
+    spin_unlock(&lock, flags);
+    return size;
+}

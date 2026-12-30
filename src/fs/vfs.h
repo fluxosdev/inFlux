@@ -32,8 +32,9 @@ struct inode_operations {
     int (*lookup)(struct inode *directory, const char *name, struct inode **result);
     int (*create)(struct inode *directory, const char *name, enum inode_type type,
                   struct inode **result);
-    /* Remove a file or an empty directory. */
-    int (*remove)(struct inode *directory, const char *name);
+    /* Remove a file or a directory. The latter has to be empty, or `with_contents` set, which
+     * removes everything in it too, as one atomic step. */
+    int (*remove)(struct inode *directory, const char *name, bool with_contents);
     /* Move an entry, which can also be a directory with contents. If there already is one
      * with the new name, it is replaced if it could be removed and is of the same type. */
     int (*rename)(struct inode *old_directory, const char *old_name,
@@ -97,3 +98,7 @@ int vfs_rename(const char *old_path, const char *new_path);
 /* Remove a file or an empty directory. A file that is still open keeps its contents until
  * it is closed. */
 int vfs_remove(const char *path);
+
+/* The same, but a directory is removed along with everything in it. Nobody ever gets to see it
+ * half empty. */
+int vfs_remove_tree(const char *path);

@@ -19,7 +19,7 @@ enum syscall_number {
     SYS_WRITE,    /* (int fd, const void *buffer, size_t count) -> count */
     SYS_READ_DIRECTORY, /* (int fd, struct directory_entry *entry) -> 1, or 0 at the end */
     SYS_MKDIR,    /* (const char *path) */
-    SYS_REMOVE,   /* (const char *path) */
+    SYS_REMOVE,   /* (const char *path, int flags) */
     SYS_CHDIR,    /* (const char *path) */
     SYS_GETCWD,   /* (char *buffer, size_t size) -> length */
     SYS_RENAME,   /* (const char *old_path, const char *new_path) */
@@ -37,6 +37,10 @@ enum syscall_number {
 
 /* One read or write transfers at most this much; the rest takes another call. */
 #define MAX_TRANSFER 0x10000
+
+/* For SYS_REMOVE: a directory does not have to be empty. It goes away with all it contains as one
+ * atomic step, so there is never just a part of it left. */
+#define REMOVE_TREE 1
 
 /* Limits on the arguments of a new process. */
 #define MAX_ARGUMENTS      64

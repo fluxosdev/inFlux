@@ -551,6 +551,35 @@ static void await_end(int group)
     }
 }
 
+/* Start programs until killed. Time slices take 10 ms, so ours ends amid that, and then it is the
+ * turn of the one that kills us. */
+static int start_many(void)
+{
+    sleep(1); /* what follows begins with a new time slice */
+    for (uint64_t end = uptime() + 8; uptime() < end;)
+        ;
+    for (int i = 0; i < 30; i++)
+        start("print-late", NULL);
+    sleep(1000000);
+    return 0;
+}
+
+/* A program that is just being started belongs to the group as well. */
+static void test_kill_while_starting(void)
+{
+    for (int i = 0; i < 10; i++) {
+        int fds[2];
+        char byte;
+        CHECK(pipe(fds) == 0);
+        int pid = start_with("start-many", NULL, STDIN, fds[1], GROUP_NEW);
+        CHECK(close(fds[1]) == 0);
+        sleep(5);
+        CHECK(kill(pid) == 0 && finish(pid) == STATUS_KILLED);
+        CHECK(read(fds[0], &byte, 1) == 0); /* nobody is left who could write */
+        CHECK(close(fds[0]) == 0);
+    }
+}
+
 static void test_kill(void)
 {
     static const char *const activities[] = { "loop", "sleep", "yield", "read", "wait", "mix" };
@@ -579,6 +608,7 @@ static void test_kill(void)
     }
     int error = remove("/busy");
     CHECK(error == 0 || error == -ENOENT);
+    test_kill_while_starting();
 
     CHECK(kill(first) == -ESRCH && kill(0) == -ESRCH && kill(-1) == -ESRCH);
     CHECK(kill(1) == -ESRCH); /* what the kernel started is exempt, and that can be us */
@@ -865,13 +895,22 @@ static void test_foreground(void)
     CHECK(console_foreground(STDIN, 0, CONSOLE_LINE_MODE) == 0 && in_foreground());
 }
 
+/* For the test in the kernel, which does the typing. */
+static int read_typed(const char *expected)
+{
+    char text[64];
+    size_t length = strlen(expected);
+    return read(STDIN, text, length) == (int64_t)length && memcmp(text, expected, length) == 0
+               ? 0 : 1;
+}
+
 static void test_console(void)
 {
     struct console_info info;
     CHECK(console_info(STDOUT, &info) == 0);
     CHECK(info.columns >= 20 && info.rows >= 10);
     test_foreground();
-    printf("usertest: ");
+    printf("\rusertest: "); /* some of the above echoes what somebody might be typing */
     CHECK(console_info(STDOUT, &info) == 0 && info.cursor_column == 10);
     CHECK(console_info(STDOUT, KERNEL_ADDRESS) == -EFAULT);
     CHECK(console_info(99, &info) == -EBADF);
@@ -902,7 +941,7 @@ static const char script[] =
     "cp a a; cp a ./../s/a; cp d a; cp a c none; cat a\n"
     "cp a c d; ls d; mv d e; mv e/a e/c .; ls -l e a c\n"
     "mv e e/f; mv none a; mv a e; ls e; mv e/a .\n"
-    "rmdir a; rm e; mkdir e/f; touch e/f/g; rmdir e; rm -r e; rm -f e; rm e; ls\n"
+    "rmdir a; rm e; mkdir e/f; touch e/f/g; rmdir e; rm -r e; rm -f e a/e; rm e; ls\n"
     "cat none > out 2> errors; cat none 2>> errors; cat errors; echo $? 1>out; cat out\n"
     "> empty; ls -l empty; < none\n"
     "echo \"open; echo no\n"
@@ -924,7 +963,10 @@ static const char script[] =
     "cat run | sh; echo $?; help | head -n 1; history | cat; ls | help; cd / | cat; pwd\n"
     "sleep 0.05 & echo b & sleep 0.1; cat & echo c; missing & help & echo $?; jobs; fg\n"
     "kill; kill %1; kill 0 x 1000000; echo $?; sleep 0.05 | cat &sleep 0.1 # &\n"
+    "cd none 2> errors; fg 2>> errors; kill %1 0 2>> errors; exit x 2>> errors; echo errors:\n"
+    "cat errors\n"
     "grep; head -n x; echo $?; grep first a c; grep '' a | wc; grep a none; echo $?\n"
+    "sh /bin; echo $?; echo 'exit 256; exit 1x; exit 255' > run; sh run; echo $?\n"
     "cd /; rm -r /s; ls /s\n"
     "cat\n"
     "echo not run, but printed\n";
@@ -976,10 +1018,104 @@ static const char expected_output[] =
     "fg: there are no jobs\n"
     "usage: kill %job...\nkill: %1: no such job\nkill: 0: no such process\n"
     "kill: x: no such process\nkill: 1000000: no such process\n1\n"
+    "errors:\ncd: none: no such file or directory\nfg: there are no jobs\n"
+    "kill: %1: no such job\nkill: 0: no such process\n"
+    "exit: x: expected a number from 0 to 255\n"
     "usage: grep [-v] text [file...]\nusage: head [-n lines] [file...]\n2\n"
     "a:first\n      2       2      13\ngrep: none: no such file or directory\n2\n"
+    "sh: /bin: is a directory\n126\n"
+    "exit: 256: expected a number from 0 to 255\nexit: 1x: expected a number from 0 to 255\n255\n"
     "ls: /s: no such file or directory\n"
     "echo not run, but printed\n";
+
+/* "jobs" looks for programs that have exited. If one of those is in its own pipeline, the shell
+ * still has to notice, and not wait for the one in the background, which never exits. */
+static void test_jobs_in_pipeline(void)
+{
+    /* The shell cannot report the missing command, and so not go on to "jobs", as long as its error
+     * output is a full pipe. By then "hello" has exited. */
+    int errors[2];
+    CHECK(pipe(errors) == 0);
+    const size_t pipe_size = 16384;
+    CHECK(write(errors[1], scratch, pipe_size) == (int64_t)pipe_size);
+    create("/script", "/bin/usertest busy sleep &\njobs | hello | missing\n");
+    char *const argv[] = { "sh", "/script", NULL };
+    const int fds[3] = { STDIN, STDOUT, errors[1] };
+    int status, pid = spawn_in_group("/bin/sh", argv, fds, GROUP_NEW);
+    CHECK(pid > 0 && close(errors[1]) == 0);
+    sleep(100);
+    CHECK(try_wait(pid, &status) == 0);
+    read_all(errors[0], scratch, pipe_size);
+
+    for (uint64_t start = uptime(); try_wait(pid, &status) == 0; sleep(5))
+        CHECK(uptime() - start < 10000);
+    CHECK(status == 127);
+    await_end(pid);
+    CHECK(close(errors[0]) == 0 && remove("/script") == 0);
+}
+
+static int start_rm(const char *path)
+{
+    char *const argv[] = { "rm", "-r", (char *)path, NULL };
+    return spawn_in_group("/bin/rm", argv, NULL, GROUP_NEW);
+}
+
+/* "rm -r" must not depend on the length of any path, and never leave just a part behind. */
+static void test_remove_tree(void)
+{
+    struct file_status status;
+    char name[NAME_MAX + 1] = "", path[PATH_MAX] = "/outer/";
+    memset(name, 'n', NAME_MAX);
+
+    /* A tree three times as deep as a path can go, so it is built from the inside out. */
+    CHECK(mkdir("/tree") == 0);
+    memcpy(path + strlen(path), name, sizeof(name));
+    for (int i = 0; i < 3 * PATH_MAX / NAME_MAX; i++) {
+        CHECK(mkdir("/outer") == 0 && rename("/tree", path) == 0);
+        CHECK(rename("/outer", "/tree") == 0);
+    }
+    CHECK(remove("/tree") == -ENOTEMPTY);
+    CHECK(system_call(SYS_REMOVE, (uint64_t)"/tree", 2, 0, 0) == -EINVAL);
+    CHECK(finish(start_rm("/tree")) == 0 && stat("/tree", &status) == -ENOENT);
+
+    /* A directory whose own path leaves no room for the names in it. */
+    CHECK(mkdir("/tree") == 0 && chdir("/tree") == 0);
+    int error;
+    do
+        error = mkdir(name);
+    while (!error && !(error = chdir(name)));
+    CHECK(error == -ENAMETOOLONG && getcwd(path, sizeof(path)) + NAME_MAX >= PATH_MAX);
+    CHECK(chdir("/") == 0);
+    CHECK(finish(start_rm(path)) == 0 && stat(path, &status) == -ENOENT);
+    CHECK(finish(start_rm("/tree")) == 0 && stat("/tree", &status) == -ENOENT);
+
+    /* Kill it at different times: either nothing has happened yet, or everything is gone. There
+     * are so many files that removing them one by one would take several time slices. */
+    enum { FILES = 6000, DIRECTORIES = 60 };
+    for (uint64_t delay = 0; delay < 3; delay++) {
+        CHECK(mkdir("/tree") == 0);
+        for (int i = 0; i < DIRECTORIES; i++) {
+            snprintf(path, sizeof(path), "/tree/%d", i);
+            CHECK(mkdir(path) == 0);
+        }
+        for (int i = 0; i < FILES; i++) {
+            snprintf(path, sizeof(path), "/tree/%d/%d", i % DIRECTORIES, i);
+            create(path, "");
+        }
+        int pid = start_rm("/tree");
+        sleep(delay);
+        kill(pid);
+        finish(pid);
+
+        if (stat("/tree", &status) == -ENOENT)
+            continue;
+        for (int i = 0; i < FILES; i++) {
+            snprintf(path, sizeof(path), "/tree/%d/%d", i % DIRECTORIES, i);
+            CHECK(stat(path, &status) == 0);
+        }
+        CHECK(remove_tree("/tree") == 0);
+    }
+}
 
 static void test_shell(void)
 {
@@ -1007,6 +1143,8 @@ static void test_shell(void)
         exit(1);
     }
     CHECK(status == 0 && remove("/script") == 0 && remove("/output") == 0);
+    test_jobs_in_pipeline();
+    test_remove_tree();
     printf("usertest: shell ok\n");
 }
 
@@ -1038,6 +1176,13 @@ int main(int argc, char **argv)
         }
         if (strcmp(mode, "busy") == 0)
             return be_busy(argument);
+        if (strcmp(mode, "start-many") == 0)
+            return start_many();
+        if (strcmp(mode, "print-late") == 0) {
+            sleep(1000);
+            printf("still here");
+            return 0;
+        }
         if (strcmp(mode, "fill") == 0)
             return fill();
         if (strcmp(mode, "write-pattern") == 0)
@@ -1054,6 +1199,8 @@ int main(int argc, char **argv)
             return try_to_take_console();
         if (strcmp(mode, "pass-on") == 0)
             return pass_on();
+        if (strcmp(mode, "read-typed") == 0)
+            return read_typed(argument);
         if (strcmp(mode, "exit-after") == 0) {
             sleep((uint64_t)parse_number(argument));
             return parse_number(argument);

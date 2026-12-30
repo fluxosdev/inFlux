@@ -136,8 +136,11 @@ static int add_to_lists(struct process *process, int group)
             spin_unlock(&lock, flags);
             return -ESRCH;
         }
+    } else if (group == GROUP_INHERIT) {
+        process->group = process->parent->group;
+        process->killed = process->parent->killed; /* while it was starting us */
     } else {
-        process->group = group == GROUP_INHERIT ? process->parent->group : process->id;
+        process->group = process->id;
     }
     process->next_running = running;
     running = process;

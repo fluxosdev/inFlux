@@ -1,43 +1,41 @@
 #include "sh.h"
 
-static int run_cd(int argc, char *const argv[], int output)
+static int run_cd(int argc, char *const argv[], const int files[3])
 {
-    (void)output;
     const char *path = argc > 1 ? argv[1] : "/";
     int error = chdir(path);
     if (error)
-        complain("cd", path, error);
+        fdprintf(files[STDERR], "cd: %s: %s\n", path, error_text(error));
     return error ? 1 : 0;
 }
 
-static int run_exit(int argc, char *const argv[], int output)
+static int run_exit(int argc, char *const argv[], const int files[3])
 {
-    (void)output;
     int code = argc > 1 ? 0 : last_status;
-    for (const char *c = argc > 1 ? argv[1] : ""; *c; c++) {
-        if (*c < '0' || *c > '9' || code > 255) {
-            fdprintf(STDERR, "exit: %s: expected a number from 0 to 255\n", argv[1]);
-            return 2;
-        }
+    const char *c = argc > 1 ? argv[1] : "";
+    for (; *c >= '0' && *c <= '9' && code <= 255; c++)
         code = code * 10 + *c - '0';
+    if (*c || code > 255) {
+        fdprintf(files[STDERR], "exit: %s: expected a number from 0 to 255\n", argv[1]);
+        return 2;
     }
-    leave_shell(code);
+    leave_shell(code, files[STDERR]);
     return 1;
 }
 
-static int run_history(int argc, char *const argv[], int output)
+static int run_history(int argc, char *const argv[], const int files[3])
 {
     (void)argc;
     (void)argv;
-    history_print(output);
+    history_print(files[STDOUT]);
     return 0;
 }
 
-static int run_help(int argc, char *const argv[], int output)
+static int run_help(int argc, char *const argv[], const int files[3])
 {
     (void)argc;
     (void)argv;
-    fdprintf(output,
+    fdprintf(files[STDOUT],
              "Files      ls [-a] [-l], cat, cp, mv, rm [-f] [-r], touch, mkdir, rmdir, pwd\n"
              "Text       grep [-v] text, head [-n lines], wc, echo [-n]\n"
              "Other      sleep, clear, hello, sh [script]\n"

@@ -241,6 +241,21 @@ static void remove_child(struct node *directory, struct node *node)
     node->parent = NULL;
 }
 
+/* Remove everything below a directory. This goes down to whatever is empty and back up again,
+ * because with recursion a deep tree would need too much stack. */
+static void remove_contents(struct node *directory)
+{
+    struct node *node = directory;
+    while (directory->first_child) {
+        while (node->first_child)
+            node = node->first_child;
+        struct node *parent = node->parent;
+        remove_child(parent, node);
+        inode_put(&node->inode);
+        node = parent;
+    }
+}
+
 /* The operations. */
 
 static int tmpfs_lookup(struct inode *inode, const char *name, struct inode **result)
@@ -281,19 +296,21 @@ static int tmpfs_create_node(struct inode *inode, const char *name, enum inode_t
     return error;
 }
 
-static int tmpfs_remove(struct inode *inode, const char *name)
+static int tmpfs_remove(struct inode *inode, const char *name, bool with_contents)
 {
     struct node *directory = to_node(inode);
     int error = 0;
 
     mutex_lock(&lock);
     struct node *node = find_child(directory, name);
-    if (!node)
+    if (!node) {
         error = -ENOENT;
-    else if (node->first_child)
+    } else if (node->first_child && !with_contents) {
         error = -ENOTEMPTY;
-    else
+    } else {
         remove_child(directory, node);
+        remove_contents(node);
+    }
     mutex_unlock(&lock);
 
     if (!error)
