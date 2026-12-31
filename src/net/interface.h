@@ -29,6 +29,9 @@ struct interface {
     void (*send)(struct interface *interface, struct packet *packet);
     /* Give everything that has arrived to interface_receive(). */
     void (*receive)(struct interface *interface);
+    /* Say in the kernel messages what the card knows about its state, for finding out why nothing
+     * arrives. This can be NULL. */
+    void (*report)(struct interface *interface);
 
     /* The rest is for the network code, but a driver counts errors. */
     char name[INTERFACE_NAME_SIZE];
@@ -37,6 +40,9 @@ struct interface {
     uint64_t next_check; /* a timer tick */
     struct network_settings settings;
     uint64_t received_packets, received_bytes, sent_packets, sent_bytes, errors;
+    /* What others have asked each other. This tells which network it is if we have no address. */
+    uint64_t heard_requests;
+    uint32_t heard_sender, heard_target; /* the latest one */
     struct interface *next;
 };
 

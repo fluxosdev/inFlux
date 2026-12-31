@@ -174,6 +174,12 @@ void arp_receive(struct interface *interface, struct packet *packet)
 {
     const struct arp_packet *arp = (const void *)packet->data;
     uint32_t own = interface->settings.address;
+    if (packet->size >= sizeof(*arp) && is_valid(arp) &&
+        get16(arp->operation) == OPERATION_REQUEST) {
+        interface->heard_requests++;
+        interface->heard_sender = get32(arp->sender);
+        interface->heard_target = get32(arp->target);
+    }
     if (packet->size >= sizeof(*arp) && is_valid(arp) && own != ADDRESS_ANY) {
         uint32_t sender = get32(arp->sender);
         bool for_us = get32(arp->target) == own;

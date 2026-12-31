@@ -41,6 +41,10 @@ int getpid(void);
 /* Get up to MAX_RANDOM bytes that nobody can guess, also for secret keys. */
 int random_bytes(void *buffer, size_t size);
 
+/* Get what the kernel has printed since the start, from a position on, which is 0 at first and
+ * moves on. Returns how many characters it is, 0 at the end, or an error. */
+int kernel_messages(uint64_t *position, char *buffer, size_t size);
+
 /* Start a program. `argv` ends with NULL. The new process gets the files `fds` of this one
  * as its input, output and error output, or the same ones as this process if it is NULL.
  * Returns the id of the process. */

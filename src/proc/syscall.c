@@ -26,6 +26,7 @@
 #include "fs/pipe.h"
 #include "fs/vfs.h"
 #include "kernel/random.h"
+#include "lib/kprintf.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/memory.h"
@@ -896,6 +897,21 @@ static int64_t sys_random(uint64_t user_buffer, uint64_t size)
     return copied ? 0 : -EFAULT;
 }
 
+/* --- Messages of the kernel ------------------------------------------------ */
+
+static int64_t sys_messages(uint64_t user_position, uint64_t user_buffer, uint64_t size)
+{
+    char text[MAX_MESSAGE_TEXT];
+    uint64_t position;
+    if (!copy_from_user(&position, user_position, sizeof(position)))
+        return -EFAULT;
+    size_t count = kprintf_read(&position, text, size < sizeof(text) ? size : sizeof(text));
+    if (!copy_to_user(user_buffer, text, count) ||
+        !copy_to_user(user_position, &position, sizeof(position)))
+        return -EFAULT;
+    return (int64_t)count;
+}
+
 /* --- Power ----------------------------------------------------------------- */
 
 static int64_t sys_power(uint64_t action)
@@ -1134,6 +1150,8 @@ static int64_t dispatch(uint64_t number, const uint64_t *arguments)
         return sys_random(arguments[0], arguments[1]);
     case SYS_BOOT_CODE:
         return sys_boot_code(arguments[0], arguments[1], arguments[2]);
+    case SYS_MESSAGES:
+        return sys_messages(arguments[0], arguments[1], arguments[2]);
     default:
         return -ENOSYS;
     }

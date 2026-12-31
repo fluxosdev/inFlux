@@ -42,6 +42,8 @@
 #define POWER_ON_TIME       10      /* milliseconds */
 
 #define CAPABILITY_EXPRESS  0x10
+#define DEVICE_CONTROL      0x08
+#define DEVICE_NO_SNOOP     0x0800u /* may ignore the caches */
 #define LINK_CONTROL        0x10
 #define LINK_SAVES_POWER    0x0103u /* the states L0s and L1, and stopping the clock */
 
@@ -208,6 +210,17 @@ void pci_wake(const struct pci_function *function)
     saved[PCI_COMMAND / 4] &= 0xFFFF; /* leave the status as it is */
     for (uint8_t i = CONFIGURATION_WORDS; i-- > 0;)
         pci_write(function, i * 4, saved[i]);
+}
+
+void pci_respect_caches(const struct pci_function *function)
+{
+    uint8_t express = find_capability(function, CAPABILITY_EXPRESS);
+    if (!express)
+        return;
+    /* As above, writing 0 to the upper half leaves the status as it is. */
+    uint32_t control = pci_read(function, express + DEVICE_CONTROL) & 0xFFFF;
+    if (control & DEVICE_NO_SNOOP)
+        pci_write(function, express + DEVICE_CONTROL, control & ~DEVICE_NO_SNOOP);
 }
 
 void pci_keep_link_awake(const struct pci_function *function)

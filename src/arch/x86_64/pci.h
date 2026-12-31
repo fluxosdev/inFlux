@@ -48,6 +48,11 @@ void pci_enable(const struct pci_function *function, uint32_t access);
 /* Switch a device fully on, in case that whoever used it before has put it to sleep. */
 void pci_wake(const struct pci_function *function);
 
+/* Have a PCI Express device always take care of what the processors have in their caches when it
+ * accesses memory. It is allowed to leave that out otherwise, and then we do not see what it
+ * writes. */
+void pci_respect_caches(const struct pci_function *function);
+
 /* Keep the connection to a PCI Express device from saving power, which some do not cope with. */
 void pci_keep_link_awake(const struct pci_function *function);
 

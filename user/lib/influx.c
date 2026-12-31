@@ -42,6 +42,11 @@ int random_bytes(void *buffer, size_t size)
     return (int)system_call(SYS_RANDOM, (uint64_t)buffer, size, 0, 0);
 }
 
+int kernel_messages(uint64_t *position, char *buffer, size_t size)
+{
+    return (int)system_call(SYS_MESSAGES, (uint64_t)position, (uint64_t)buffer, size, 0);
+}
+
 int spawn(const char *path, char *const argv[], const int fds[3])
 {
     return spawn_in_group(path, argv, fds, GROUP_INHERIT);

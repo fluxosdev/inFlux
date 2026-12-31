@@ -1039,6 +1039,25 @@ static uint64_t free_memory(void)
     return info.free_memory;
 }
 
+static void test_messages(void)
+{
+    char text[MAX_MESSAGE_TEXT + 1];
+    uint64_t position = 0, end = UINT64_MAX;
+    int count, total = 0;
+    while ((count = kernel_messages(&position, text, 100)) > 0)
+        total += count;
+    CHECK(count == 0 && total > 100 && position >= (uint64_t)total);
+    position -= 5; /* the end can be read again, and there may be something new by now */
+    CHECK(kernel_messages(&position, text, 2) == 2 && kernel_messages(&position, text, 100) >= 3);
+    CHECK(kernel_messages(&end, text, 100) == 0 && end >= position);
+    position = 0;
+    CHECK(kernel_messages(&position, text, sizeof(text)) <= MAX_MESSAGE_TEXT);
+    CHECK(kernel_messages(UNMAPPED, text, 1) == -EFAULT);
+    position = 0;
+    CHECK(kernel_messages(&position, UNMAPPED, 1) == -EFAULT && position == 0);
+    CHECK(kernel_messages(&position, KERNEL_ADDRESS, 1) == -EFAULT && position == 0);
+}
+
 static void test_shrinking(void)
 {
     const size_t size = 8 << 20;
@@ -1076,6 +1095,7 @@ static void test_memory(void)
     } blocks[COUNT];
     test_growing();
     test_shrinking();
+    test_messages();
 
     int64_t end = 0;
     uint32_t random = 1;

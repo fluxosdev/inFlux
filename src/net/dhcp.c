@@ -14,7 +14,8 @@
 struct message {
     uint8_t operation, hardware_type, hardware_size, hops;
     struct net32 transaction;
-    struct net16 seconds, flags;
+    struct net16 seconds; /* for how long we have been asking */
+    struct net16 flags;
     struct net32 client;   /* our address, if we have one */
     struct net32 offered;  /* what the server gives us */
     struct net32 server, relay;
@@ -27,7 +28,7 @@ struct message {
 #define OPERATION_REQUEST 1
 #define OPERATION_REPLY   2
 #define HARDWARE_ETHERNET 1
-#define FLAG_BROADCAST    0x8000 /* we cannot get anything else as long as we have no address */
+#define FLAG_BROADCAST    0x8000 /* the answer should go to everybody */
 #define COOKIE            0x63825363u
 
 /* Each option has a kind, a size, and so many bytes, except for these two. */
@@ -44,6 +45,7 @@ struct message {
 #define OPTION_PARAMETERS   55 /* what we want to know */
 #define OPTION_RENEW_TIME   58
 #define OPTION_REBIND_TIME  59
+#define OPTION_CLIENT       61 /* who we are */
 
 #define TYPE_DISCOVER 1
 #define TYPE_OFFER    2
@@ -58,7 +60,9 @@ struct message {
 #define MAX_RETRY      64
 #define MIN_RENEWAL    60
 #define DEFAULT_LEASE  3600
-#define MAX_REQUESTS   4 /* then it starts from the beginning */
+
+#define MAX_REQUESTS  4 /* then it starts from the beginning */
+#define MANY_ATTEMPTS 3 /* without an answer; then we say so */
 
 enum state {
     STATE_STOPPED,
@@ -76,6 +80,10 @@ struct client {
     uint32_t transaction;
     uint32_t address, server;
     unsigned attempts;
+    uint64_t asking_since; /* a timer tick */
+    uint16_t seconds;      /* how long that was ago in the last message */
+    bool broadcast;   /* whether to ask for an answer to everybody */
+    unsigned ignored; /* how many messages did not fit to what we have asked */
     uint64_t deadline; /* the timer tick for the next step */
     uint64_t renew_at, rebind_at, expires_at;
 };
@@ -141,12 +149,23 @@ static void send(struct client *client, uint8_t type)
     message->hardware_type = HARDWARE_ETHERNET;
     message->hardware_size = HARDWARE_ADDRESS_SIZE;
     message->transaction = make32(client->transaction);
-    message->flags = make16(has_address ? 0 : FLAG_BROADCAST);
+    /* Some networks only pass a message on if the server nearby seems to be silent. When asking for
+     * what a server has offered, this has to be the same as before. */
+    uint64_t seconds = (timer_ticks() - client->asking_since) / TIMER_HZ;
+    if (client->state != STATE_REQUESTING)
+        client->seconds = seconds < UINT16_MAX ? (uint16_t)seconds : UINT16_MAX;
+    message->seconds = make16(client->seconds);
+    message->flags = make16(client->broadcast && !has_address ? FLAG_BROADCAST : 0);
     message->client = make32(has_address ? client->address : ADDRESS_ANY);
     memcpy(message->hardware_address, client->interface->hardware_address, HARDWARE_ADDRESS_SIZE);
     message->cookie = make32(COOKIE);
 
     uint8_t *end = add_option(message->options, OPTION_TYPE, &type, sizeof(type));
+    /* Most systems call themselves by the hardware address, so a server that knows this computer
+     * from another one takes us for the same. */
+    uint8_t identifier[1 + HARDWARE_ADDRESS_SIZE] = { HARDWARE_ETHERNET };
+    memcpy(identifier + 1, client->interface->hardware_address, HARDWARE_ADDRESS_SIZE);
+    end = add_option(end, OPTION_CLIENT, identifier, sizeof(identifier));
     end = add_option(end, OPTION_PARAMETERS, parameters, sizeof(parameters));
     if (client->state == STATE_REQUESTING) {
         end = add_address_option(end, OPTION_ADDRESS, client->address);
@@ -170,9 +189,41 @@ static void send(struct client *client, uint8_t type)
 
 /* --- States ---------------------------------------------------------------- */
 
+/* Say how far we have got, as there are many possible reasons for having no address. */
+static void report_silence(const struct client *client)
+{
+    struct interface *interface = client->interface;
+    uint32_t server = client->server;
+    if (interface->speed == 0)
+        kprintf("net: %s has no connection, so it cannot ask for an address\n", interface->name);
+    else if (client->state == STATE_SEARCHING)
+        kprintf("net: %s gets no answer from a DHCP server\n", interface->name);
+    else
+        kprintf("net: %s was offered an address by %u.%u.%u.%u, but gets no answer any more\n",
+                interface->name, server >> 24, server >> 16 & 0xFF, server >> 8 & 0xFF,
+                server & 0xFF);
+    kprintf("net: %s has sent %lu packets and received %lu, with %u useless ones for DHCP\n",
+            interface->name, interface->sent_packets, interface->received_packets,
+            client->ignored);
+    uint32_t from = interface->heard_sender, to = interface->heard_target;
+    if (interface->heard_requests > 0)
+        kprintf("net: %s has heard %lu ARP requests, the last one from %u.%u.%u.%u for "
+                "%u.%u.%u.%u\n", interface->name, interface->heard_requests, from >> 24,
+                from >> 16 & 0xFF, from >> 8 & 0xFF, from & 0xFF, to >> 24, to >> 16 & 0xFF,
+                to >> 8 & 0xFF, to & 0xFF);
+    if (interface->report)
+        interface->report(interface);
+}
+
 /* Send what fits to the state, and do so again if there is no answer. */
 static void ask(struct client *client)
 {
+    bool has_address = client->state == STATE_RENEWING || client->state == STATE_REBINDING;
+    if (client->attempts == MANY_ATTEMPTS && !has_address)
+        report_silence(client);
+    /* Some servers only know one way to answer, and stay silent if asked for the other one. */
+    if (client->attempts > 0)
+        client->broadcast = !client->broadcast;
     uint64_t delay = client->attempts < 5 ? FIRST_RETRY << client->attempts : MAX_RETRY;
     client->attempts++;
     send(client, client->state == STATE_SEARCHING ? TYPE_DISCOVER : TYPE_REQUEST);
@@ -187,8 +238,10 @@ static void ask(struct client *client)
 
 static void enter(struct client *client, enum state state)
 {
-    if (state != STATE_REQUESTING) /* that one goes on with the same transaction */
+    if (state != STATE_REQUESTING) { /* that one goes on with the same transaction */
         client->transaction = random_number();
+        client->asking_since = timer_ticks();
+    }
     client->state = state;
     client->attempts = 0;
     ask(client);
@@ -198,6 +251,8 @@ static void enter(struct client *client, enum state state)
 static void search(struct client *client)
 {
     interface_configure(client->interface, &(struct network_settings){ .mode = NETWORK_DHCP });
+    client->broadcast = false;
+    client->ignored = 0;
     enter(client, STATE_SEARCHING);
 }
 
@@ -379,8 +434,11 @@ void dhcp_receive(struct interface *interface, struct packet *packet)
     bool valid = client && client->state != STATE_STOPPED && client->state != STATE_BOUND &&
                  parse(client, packet, &answer);
     packet_free(packet);
-    if (!valid)
+    if (!valid) {
+        if (client)
+            client->ignored++;
         return;
+    }
     if (client->state == STATE_SEARCHING) {
         if (answer.type == TYPE_OFFER && is_usable(answer.address) && answer.server != 0) {
             client->address = answer.address;

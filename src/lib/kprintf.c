@@ -12,6 +12,12 @@
 static struct spinlock lock; /* keeps the output of one call together */
 static bool in_panic;
 
+/* The latest messages, for those who could not see them on the screen. */
+#define MESSAGES_SIZE 32768
+
+static char messages[MESSAGES_SIZE]; /* each character is at its position modulo the size */
+static uint64_t messages_end;        /* the position after the last one */
+
 static void write_out(const char *text, size_t length)
 {
     for (size_t i = 0; i < length; i++)
@@ -32,6 +38,7 @@ static void put(char c, void *context)
         buffer->length = 0;
     }
     buffer->text[buffer->length++] = c;
+    messages[messages_end++ % MESSAGES_SIZE] = c;
 }
 
 static void print(const char *format, va_list args)
@@ -65,6 +72,20 @@ void kprintf(const char *format, ...)
     va_start(args, format);
     kvprintf(format, args);
     va_end(args);
+}
+
+size_t kprintf_read(uint64_t *position, char *buffer, size_t size)
+{
+    uint64_t flags = spin_lock(&lock);
+    if (*position > messages_end)
+        *position = messages_end;
+    if (messages_end - *position > MESSAGES_SIZE)
+        *position = messages_end - MESSAGES_SIZE;
+    size_t count = 0;
+    while (count < size && *position < messages_end)
+        buffer[count++] = messages[(*position)++ % MESSAGES_SIZE];
+    spin_unlock(&lock, flags);
+    return count;
 }
 
 void kwrite(const char *text, size_t length)

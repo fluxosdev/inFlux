@@ -314,8 +314,10 @@ make run NIC=user,model=ne2k_pci,hostfwd=tcp:127.0.0.1:5000-:5000
 
 On a real computer, inFlux can also use the Realtek RTL8111, which is on many mainboards and also
 called RTL8168. For this one, `ifconfig` shows how fast the connection is, or `no cable`. When a
-cable is plugged in, inFlux asks for an address right away. QEMU does not have this card. The text
-mode in the boot menu shows what the kernel says about it, in the lines with `rtl8111:`.
+cable is plugged in, inFlux asks for an address right away. QEMU does not have this card. `dmesg`
+shows what the kernel says about it, in the lines with `rtl8111:`. If there is still no address after
+about 15 seconds, it also says there how many packets have got through, and what the card itself has
+counted.
 
 There often is no answer to `ping` from the internet, as Linux has to allow QEMU to pass that on.
 Instead of `ne2k_pci` you can also use `ne2k_isa`, an older kind of the same card.
@@ -354,7 +356,7 @@ is no check whether one has been withdrawn before its time.
 
 **Programs and files**
 - Programs are ELF files that run in ring 3, each in its own address space, and talk to the
-  kernel through 58 system calls
+  kernel through 59 system calls
 - New processes are started with `spawn` instead of `fork` and `exec`
 - A virtual file system with files and directories in memory, filled from an archive at boot, or on
   the disk that inFlux has been installed on
@@ -413,7 +415,7 @@ is no check whether one has been withdrawn before its time.
 - Wildcards (`*`, `?`, `[a-z]`, `[!a-z]`), also for directories, as in `cp */*.txt /mnt`. If no file
   matches, the command does not run, as in zsh
 - Line editing, history, quoting, scripts, and Ctrl-C to stop a program
-- Commands: `cat`, `clear`, `cp`, `echo`, `grep`, `head`, `hello`, `ifconfig`, `install`,
+- Commands: `cat`, `clear`, `cp`, `dmesg`, `echo`, `grep`, `head`, `hello`, `ifconfig`, `install`,
   `ls`, `lsblk`, `mkdir`, `mkfs`, `mount`, `mv`, `nc`, `netstat`, `ping`, `pwd`, `rm`, `rmdir`,
   `sleep`, `top`, `touch`, `umount`, `wc`, `wget`. `cp -r`, `mv` and `rm -r` work on whole directories
 

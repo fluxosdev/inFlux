@@ -96,10 +96,16 @@ enum syscall_number {
                  * addresses are not used again. */
 
     SYS_BOOT_CODE, /* (const char *disk, const void *code, size_t size); see disk.h */
+
+    SYS_MESSAGES, /* (uint64_t *position, char *buffer, size_t size) -> count, for what the kernel
+                   * has printed. The position is 0 for the oldest, and moves on. */
 };
 
 /* Enough for some keys. */
 #define MAX_RANDOM 256
+
+/* For SYS_MESSAGES. If there is more, it takes another call. */
+#define MAX_MESSAGE_TEXT 1024
 
 /* For SYS_POWER. All that has been written to disks is there before it happens. Switching off
  * fails with -ENOSYS if the computer cannot do that by itself. */
