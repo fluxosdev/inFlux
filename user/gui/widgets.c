@@ -249,6 +249,28 @@ void button_draw(struct area area, const char *text, bool is_default, bool press
     draw_text(&font_regular, x, y, text, length, enabled ? COLOUR_TEXT : COLOUR_SHADE);
 }
 
+void option_draw(int x, int y, const char *text, bool chosen, bool enabled)
+{
+    static const char *const circle[] = {
+        "    ####    ",
+        "  ##XXXX##  ",
+        " #XX....XX. ",
+        " #X......X. ",
+        "#X........X.",
+        "#X........X.",
+        "#X........X.",
+        "#X........X.",
+        " #X......X. ",
+        " #XX....XX. ",
+        "  ..XXXX..  ",
+        "    ....    ",
+    };
+    draw_pattern(x, y + 2, circle, 12, COLOUR_SHADE);
+    if (chosen)
+        fill(x + 4, y + 6, 4, 4, COLOUR_TEXT);
+    draw_text(&font_regular, x + 20, y, text, strlen(text), enabled ? COLOUR_TEXT : COLOUR_SHADE);
+}
+
 /* --- Tool bars ------------------------------------------------------------- */
 
 #define TOOL_SIZE 30

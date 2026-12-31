@@ -18,6 +18,11 @@ void action_terminal(struct window *window)
     start(window, "terminal");
 }
 
+void action_browser(struct window *window)
+{
+    start(window, "browser");
+}
+
 void action_editor(struct window *window)
 {
     start(window, "editor");
@@ -26,6 +31,11 @@ void action_editor(struct window *window)
 void action_disks(struct window *window)
 {
     start(window, "disks");
+}
+
+void action_network(struct window *window)
+{
+    start(window, "network");
 }
 
 void action_processes(struct window *window)

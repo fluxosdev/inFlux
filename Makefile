@@ -9,6 +9,7 @@
 #
 # Overridable: CROSS_COMPILE=x86_64-elf-  QEMU_EXTRA="-accel kvm"  OVMF=<path>  DISK=<path>
 #              MACHINE=q35 (SATA instead of IDE)  USB=<path> (a USB stick)
+#              NIC=<what follows -nic in QEMU>, such as none
 
 .SUFFIXES:
 .DELETE_ON_ERROR:
@@ -29,6 +30,7 @@ OVMF    ?= /usr/share/ovmf/OVMF.fd
 DISK    ?= disk.img
 MACHINE ?= pc
 USB     ?=
+NIC     ?= user,model=ne2k_pci
 
 # --- Pinned dependencies -----------------------------------------------------
 # Fetched by commit hash, so the content is verified by git itself. The protocol
@@ -75,6 +77,15 @@ USER_LIB_OBJS := $(USER_LIB_SRCS:%=$(USER_BUILD)/%.o)
 # which is nothing for most of them.
 GUI_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/gui/*.c))
 GUI_LIB  := $(USER_BUILD)/gui.a
+
+# The same for encrypted connections.
+TLS_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/tls/*.c) src/lib/chacha20.c)
+TLS_LIB  := $(USER_BUILD)/tls.a
+
+# And for getting files from web servers, which uses the one above.
+HTTP_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/http/*.c))
+HTTP_LIB  := $(USER_BUILD)/http.a
+
 USER_BINARIES := $(USER_PROGRAMS:%=$(USER_BUILD)/bin/%)
 
 # What is built from all files in a directory also depends on the directory itself, as its
@@ -94,7 +105,8 @@ COMMON_CFLAGS := \
 	-m64 -march=x86-64 -mno-80387 -mno-mmx -mno-sse -mno-sse2
 
 CFLAGS      := $(COMMON_CFLAGS) -mcmodel=kernel -mno-red-zone
-USER_CFLAGS := $(COMMON_CFLAGS)
+# Web pages can ask for sizes whose sums are too large. With -fwrapv that has a defined result.
+USER_CFLAGS := $(COMMON_CFLAGS) -fwrapv
 
 # -nostdinc drops the compiler's own freestanding headers (stdint.h, stdarg.h,
 # ...) too, so that directory alone is added back.
@@ -109,10 +121,11 @@ LDFLAGS   := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 --build-id=
 # The machine "pc" has an IDE controller, where the hard disk is hda in inFlux, and the CD hdc. With
 # "q35" it is one for SATA, and they are sda and sdc. FAT32 keeps times as local time, so the clock
 # has to show that. There always is a USB controller, so that devices can be added while it runs.
-# The tablet is a mouse that knows where it is, so the pointer can leave the window of QEMU.
+# The tablet is a mouse that knows where it is, so the pointer can leave the window of QEMU. The
+# network card is an NE2000, behind a router that QEMU simulates, so no rights are needed for it.
 QEMUFLAGS := -M $(MACHINE) -m 256M -serial stdio -cdrom $(ISO) -boot d \
 	-drive file=$(DISK),format=raw,if=ide,index=0,media=disk -rtc base=localtime \
-	-device qemu-xhci -device usb-tablet
+	-device qemu-xhci -device usb-tablet -nic $(NIC)
 ifneq ($(USB),)
 QEMUFLAGS += -drive file=$(USB),format=raw,if=none,id=stick \
 	-device usb-storage,drive=stick,id=stick,removable=on
@@ -151,16 +164,24 @@ $(USER_BUILD)/%.asm.o: %.asm Makefile
 $(USER_BINARIES): $(USER_BUILD)/bin/%: \
 		$$(addprefix $(USER_BUILD)/,$$(addsuffix .o,$$(wildcard \
 			user/bin/$$*.c user/bin/$$*.asm user/bin/$$*/*.c))) \
-		$(USER_LIB_OBJS) $(GUI_LIB) user/linker.ld $(USER_DIRS)
+		$(USER_LIB_OBJS) $(GUI_LIB) $(HTTP_LIB) $(TLS_LIB) user/linker.ld $(USER_DIRS)
 	@mkdir -p $(@D)
-	$(LD) $(LDFLAGS) -T user/linker.ld $(filter %.o,$^) $(GUI_LIB) -o $@
+	$(LD) $(LDFLAGS) -T user/linker.ld $(filter %.o,$^) $(GUI_LIB) $(HTTP_LIB) $(TLS_LIB) -o $@
 
 $(GUI_LIB): $(GUI_OBJS) user/gui
 	rm -f $@
 	$(AR) rcs $@ $(GUI_OBJS)
 
+$(TLS_LIB): $(TLS_OBJS) user/tls
+	rm -f $@
+	$(AR) rcs $@ $(TLS_OBJS)
+
+$(HTTP_LIB): $(HTTP_OBJS) user/http
+	rm -f $@
+	$(AR) rcs $@ $(HTTP_OBJS)
+
 -include $(USER_BIN_OBJS:.o=.d) $(filter %.c.d,$(USER_LIB_OBJS:.o=.d)) \
-	$(GUI_OBJS:.o=.d)
+	$(GUI_OBJS:.o=.d) $(TLS_OBJS:.o=.d) $(HTTP_OBJS:.o=.d)
 
 # --- Limine ------------------------------------------------------------------
 

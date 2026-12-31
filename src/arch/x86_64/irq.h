@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 /* Hardware interrupts, delivered by the two legacy 8259 PICs. */
 
 #define IRQ_TIMER    0
@@ -16,3 +18,7 @@ void irq_init(void);
  * must not sleep. Several devices can have the same line, so it has to check whether its own
  * one needs something. Installing the same handler twice makes no difference. */
 void irq_register(unsigned irq, irq_handler_t handler);
+
+/* The lines, as a bit mask, on which a device wants something that has not been handled. This also
+ * works for those without a handler, so it can tell which line an old device uses. */
+uint16_t irq_requests(void);

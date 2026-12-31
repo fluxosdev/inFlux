@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Start Page</title>
+<style>
+    body { margin: 0; background: #c0c0c0; color: #000; font: 14px sans-serif }
+    header { background: #055; color: #fff; padding: 18px 24px }
+    header h1 { margin: 0; font-size: 25px }
+    header p { margin: 4px 0 0; color: #bdd }
+    main { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px }
+    section { flex: 1 1 260px; background: #fff; border: 2px inset #ddd; padding: 12px 16px }
+    h2 { margin: 0 0 8px; font-size: 17px; border-bottom: 1px solid #808080 }
+    ul { margin: 0; padding-left: 20px }
+    li { margin: 4px 0 }
+    table { border-collapse: collapse; width: 100% }
+    td { padding: 3px 0; vertical-align: top }
+    td:first-child { width: 96px }
+    kbd { background: #e8e8e8; border: 1px outset #ddd; padding: 0 3px }
+    a { color: #055 }
+</style>
+</head>
+<body>
+<header>
+    <h1>Web Browser</h1>
+    <p>Enter an address above, or start here.</p>
+</header>
+<main>
+    <section>
+        <h2>Places to go</h2>
+        <ul>
+            <li><a href="https://example.com/">example.com</a>, a very small page
+            <li><a href="http://info.cern.ch/">info.cern.ch</a>, the first web site
+            <li><a href="https://en.wikipedia.org/wiki/Main_Page">Wikipedia</a>
+            <li><a href="https://news.ycombinator.com/">Hacker News</a>
+            <li><a href="https://www.kernel.org/">kernel.org</a>
+        </ul>
+    </section>
+    <section>
+        <h2>Keys</h2>
+        <table>
+            <tr><td><kbd>Ctrl</kbd> <kbd>L</kbd><td>enter an address
+            <tr><td><kbd>Ctrl</kbd> <kbd>R</kbd><td>load the page again
+            <tr><td><kbd>Backspace</kbd><td>go back
+            <tr><td><kbd>Tab</kbd><td>go to the next field
+            <tr><td><kbd>Esc</kbd><td>stop loading
+        </table>
+    </section>
+    <section>
+        <h2>What it shows</h2>
+        <p>HTML and CSS: text, tables, lists, forms, grids, floating and flexible boxes, and
+        pictures (PNG and JPEG). There is no JavaScript, so some pages are empty here.
+    </section>
+</main>
+</body>
+</html>

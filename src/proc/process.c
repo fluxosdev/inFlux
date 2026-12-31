@@ -498,3 +498,13 @@ int64_t process_grow(uint64_t size)
     process->memory_end = start + size;
     return (int64_t)start;
 }
+
+int64_t process_shrink(uint64_t start, uint64_t size)
+{
+    struct process *process = process_current();
+    if (start % PAGE_SIZE != 0 || size % PAGE_SIZE != 0 || start > process->memory_end ||
+        size > process->memory_end - start || !user_range_valid(start, size, false))
+        return -EINVAL;
+    vmm_free_with_tables(&process->space, start, size);
+    return 0;
+}

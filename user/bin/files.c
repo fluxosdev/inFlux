@@ -403,6 +403,19 @@ static void start_terminal(struct files *files, char *program)
     launch(&files->window, (char *const[]){ "terminal", "-d", files->path, program, NULL });
 }
 
+/* Whether it is a page or a picture. */
+static bool is_for_browser(const char *name)
+{
+    static const char *const endings[] = { ".html", ".htm", ".png", ".jpg", ".jpeg" };
+    size_t length = strlen(name);
+    for (size_t i = 0; i < sizeof(endings) / sizeof(endings[0]); i++) {
+        size_t size = strlen(endings[i]);
+        if (length > size && strcmp(name + length - size, endings[i]) == 0)
+            return true;
+    }
+    return false;
+}
+
 static void open_selected(struct window *window)
 {
     struct files *files = (struct files *)window;
@@ -416,7 +429,8 @@ static void open_selected(struct window *window)
     else if (item->kind == KIND_PROGRAM)
         start_terminal(files, path);
     else
-        launch(window, (char *const[]){ "editor", path, NULL });
+        launch(window, (char *const[]){ is_for_browser(item->name) ? "browser" : "editor",
+                                        path, NULL });
 }
 
 static void open_terminal(struct window *window)

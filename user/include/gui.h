@@ -48,6 +48,9 @@ void draw_on(uint32_t *pixels, int width, int height);
 /* What follows only has an effect within `area`, and coordinates are relative to x and y. */
 void draw_within(struct area area, int x, int y);
 
+/* Move the origin of the coordinates, in them as they are before. */
+void draw_moved(int x, int y);
+
 /* Make that area smaller, in these coordinates, or get it, or go back to one that it was before. */
 void draw_only(struct area area);
 struct area drawn_area(void);
@@ -68,6 +71,18 @@ void draw_pattern(int x, int y, const char *const pattern[], int rows, uint32_t 
 /* A square image with red, green, blue and opacity of every pixel, one byte each. Without `enabled`
  * it looks pale. */
 void draw_image(const uint8_t *image, int size, int x, int y, bool enabled);
+
+/* A picture in one colour. Each row starts with a new byte, whose highest bit is the leftmost
+ * pixel. Each pixel is drawn `scale` times as wide and high. */
+void draw_bitmap(int x, int y, const uint8_t *bits, int width, int height, int scale,
+                 uint32_t colour);
+
+/* Fill an area with a colour like 0xAARRGGBB, where AA is the opacity. */
+void fill_blended(int x, int y, int width, int height, uint32_t colour);
+
+/* A picture of any size that is stretched to fill an area. Its colours are 0xAARRGGBB, where the
+ * last three are already multiplied by the opacity. With `is_opaque`, that is always the full one. */
+void draw_picture(const uint32_t *pixels, int width, int height, struct area area, bool is_opaque);
 
 /* Colours that are there already, for `height` rows of `width` pixels, at the origin. */
 void draw_pixels(const uint32_t *pixels, int width, int height);
@@ -126,6 +141,7 @@ enum icon_name {
     ICON_FOLDER,
     ICON_DISK,
     ICON_MONITOR,
+    ICON_NETWORK,
     ICON_REMOVABLE,
     ICON_DISC,
     ICON_PROGRAM,
@@ -134,6 +150,9 @@ enum icon_name {
     ICON_WARNING,
     ICON_ERROR,
     ICON_LOGO,
+    ICON_BROWSER,
+    ICON_FORWARD,
+    ICON_STOP,
     ICON_COUNT,
 };
 
@@ -276,11 +295,16 @@ void window_set_identity(struct window *window, const char *identity);
  * one. */
 bool show_window(const char *identity);
 
-/* What a program does besides handling its windows. Everything can be left out. */
+#define MAX_APPLICATION_FILES 4
+
+/* What a program does besides handling its windows. Everything can be left out. It can be changed
+ * while it is used. */
 struct application {
     void (*update)(void); /* once a second, to look for changes that nobody tells us about */
-    int fd;               /* a file from which more can be read when... */
-    void (*ready)(void);  /* ...this is called */
+    /* Called when more can be read from at least one of these files. */
+    void (*ready)(void);
+    int files[MAX_APPLICATION_FILES];
+    int file_count;
 };
 
 /* Connect to the desktop, which has to come first. If there is none, the program ends with an error
@@ -353,6 +377,9 @@ void field_pointer(struct text_field *field, struct area area, const struct poin
 /* A button with a text. */
 void button_draw(struct area area, const char *text, bool is_default, bool pressed,
                  bool enabled);
+
+/* One of several things to choose from, with a circle before the text. */
+void option_draw(int x, int y, const char *text, bool chosen, bool enabled);
 
 #define TOOLBAR_HEIGHT 36
 

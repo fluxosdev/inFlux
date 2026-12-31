@@ -31,5 +31,18 @@
 #define ENOSYS       38 /* no such system call */
 #define ENOTEMPTY    39 /* directory, or disk, not empty */
 #define ELOOP        40 /* too many symbolic links */
+#define ENOTSOCK     88 /* not a socket */
+#define EDESTADDRREQ 89 /* it is not known where to send this to */
+#define EMSGSIZE     90 /* message too long */
+#define EOPNOTSUPP   95 /* not possible with this type of socket */
+#define EADDRINUSE   98 /* another socket has this port */
+#define EADDRNOTAVAIL 99 /* the computer does not have this address, or no free port */
+#define ENETUNREACH 101 /* there is no way to this network */
+#define ECONNRESET  104 /* the other side has aborted the connection */
+#define EISCONN     106 /* already connected */
+#define ENOTCONN    107 /* not connected */
+#define ETIMEDOUT   110 /* no answer */
+#define ECONNREFUSED 111 /* nobody listens there */
+#define EHOSTUNREACH 113 /* the other computer cannot be reached */
 #define ENOMEDIUM   123 /* no disc in the drive */
 #define EMEDIUMTYPE 124 /* no file system that is supported */

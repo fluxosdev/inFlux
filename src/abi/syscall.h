@@ -74,7 +74,30 @@ enum syscall_number {
     /* See display.h. */
     SYS_DESKTOP_CONNECT, /* () -> fd */
     SYS_DESKTOP_ACCEPT,  /* (int display) -> fd, or -EAGAIN if nobody else wants to connect */
+
+    /* See network.h. Sockets are files, so they can also be read, written, waited for and closed.
+     * For SYS_ACCEPT, SYS_SEND and SYS_RECEIVE, the address may be NULL. */
+    SYS_SOCKET,  /* (enum socket_type type) -> fd */
+    SYS_BIND,    /* (int fd, const struct network_address *local) */
+    SYS_CONNECT, /* (int fd, const struct network_address *remote) */
+    SYS_LISTEN,  /* (int fd, int backlog) */
+    SYS_ACCEPT,  /* (int fd, struct network_address *remote) -> fd */
+    SYS_SEND,    /* (int fd, const void *buffer, size_t count, const struct network_address *to)
+                    -> count */
+    SYS_RECEIVE, /* (int fd, void *buffer, size_t count, struct network_address *from) -> count */
+    SYS_SHUTDOWN,          /* (int fd), which ends sending, but not receiving */
+    SYS_SOCKET_INFO,       /* (unsigned index, struct socket_info *info) -> 1, or 0 if none */
+    SYS_NETWORK_INFO,      /* (unsigned index, struct network_info *info) -> 1, or 0 if none */
+    SYS_NETWORK_CONFIGURE, /* (const char *name, const struct network_settings *settings) */
+
+    SYS_RANDOM, /* (void *buffer, size_t size), for random bytes, at most MAX_RANDOM */
+
+    SYS_SHRINK, /* (void *start, size_t size), which gives back whole pages from SYS_GROW. Their
+                 * addresses are not used again. */
 };
+
+/* Enough for some keys. */
+#define MAX_RANDOM 256
 
 /* For SYS_POWER. All that has been written to disks is there before it happens. Switching off
  * fails with -ENOSYS if the computer cannot do that by itself. */

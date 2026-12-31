@@ -39,6 +39,9 @@ bool paging_map(uint64_t root, uint64_t virt, uint64_t phys, uint64_t size, unsi
  * are kept, even when they become empty. */
 uint64_t paging_unmap(uint64_t root, uint64_t virt);
 
+/* Free the last page table on the way to `virt`, unless it is needed for other addresses. */
+void paging_free_table(uint64_t root, uint64_t virt);
+
 /* Look up what `virt` maps to and, unless `flags` is NULL, how. Returns false if it is not
  * mapped. */
 bool paging_translate(uint64_t root, uint64_t virt, uint64_t *phys, unsigned *flags);

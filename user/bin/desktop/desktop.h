@@ -113,8 +113,10 @@ void clock_update(void);
 /* For menus and the dock. None of these needs the window. */
 void action_files(struct window *window);
 void action_terminal(struct window *window);
+void action_browser(struct window *window);
 void action_editor(struct window *window);
 void action_disks(struct window *window);
+void action_network(struct window *window);
 void action_processes(struct window *window);
 void action_shut_down(struct window *window);
 void action_restart(struct window *window);

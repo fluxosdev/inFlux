@@ -38,6 +38,9 @@ void pci_find(uint16_t class, void (*found)(const struct pci_function *function)
  * 0. Returns 0 if the firmware has not set that up. */
 uint64_t pci_memory_address(const struct pci_function *function, unsigned index, uint64_t *size);
 
+/* The same for registers that are ports. */
+uint16_t pci_port_address(const struct pci_function *function, unsigned index);
+
 /* Let a device work: `access` consists of the PCI_COMMAND_ flags for what it has to do. It can
  * also send interrupts after that. */
 void pci_enable(const struct pci_function *function, uint32_t access);

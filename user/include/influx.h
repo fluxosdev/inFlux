@@ -38,6 +38,9 @@ uint64_t uptime(void); /* milliseconds since boot */
 int current_time(struct date_time *now);
 int getpid(void);
 
+/* Get up to MAX_RANDOM bytes that nobody can guess, also for secret keys. */
+int random_bytes(void *buffer, size_t size);
+
 /* Start a program. `argv` ends with NULL. The new process gets the files `fds` of this one
  * as its input, output and error output, or the same ones as this process if it is NULL.
  * Returns the id of the process. */
@@ -69,7 +72,7 @@ int system_info(struct system_info *info);
 int power(enum power_action action);
 
 /* Memory of any size, aligned to 16, with undefined contents. Returns NULL if there is not enough.
- * What has been freed is used again, but stays with the program until it ends. */
+ * What has been freed is used again. Blocks of 256 KiB or more go back to the kernel. */
 void *malloc(size_t size);
 void free(void *pointer);
 

@@ -359,8 +359,9 @@ int main(int argc, char **argv)
     open_window(directory, argc > next ? argv[next] : "/bin/sh", argc > next);
     gui_run(&(struct application){
         .update = look_at_end,
-        .fd = terminal_window ? terminal_window->fd : -1,
-        .ready = terminal_window ? show_news : NULL,
+        .ready = show_news,
+        .files = { terminal_window ? terminal_window->fd : -1 },
+        .file_count = terminal_window ? 1 : 0,
     });
     return 0;
 }

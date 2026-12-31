@@ -34,6 +34,9 @@ bool vmm_alloc(struct address_space *space, uint64_t virt, uint64_t size, unsign
 /* Undo vmm_alloc(). */
 void vmm_free(struct address_space *space, uint64_t virt, uint64_t size);
 
+/* The same, and also free the page tables that are empty then. This is only for processes. */
+void vmm_free_with_tables(struct address_space *space, uint64_t virt, uint64_t size);
+
 /* Make the registers of a device accessible to the kernel, for ever. Returns NULL if memory is
  * exhausted. */
 volatile void *vmm_map_device(uint64_t phys, uint64_t size);

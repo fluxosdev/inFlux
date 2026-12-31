@@ -168,6 +168,17 @@ void vmm_free(struct address_space *space, uint64_t virt, uint64_t size)
     }
 }
 
+void vmm_free_with_tables(struct address_space *space, uint64_t virt, uint64_t size)
+{
+    vmm_free(space, virt, size);
+    for (uint64_t at = align_down(virt, LARGE_PAGE_SIZE); at < virt + size;
+         at += LARGE_PAGE_SIZE) {
+        uint64_t interrupts = spin_lock(&space->lock);
+        paging_free_table(space->root, at);
+        spin_unlock(&space->lock, interrupts);
+    }
+}
+
 volatile void *vmm_map_device(uint64_t phys, uint64_t size)
 {
     static uint64_t next = KERNEL_DEVICES_BASE;

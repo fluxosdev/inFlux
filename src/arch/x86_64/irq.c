@@ -6,6 +6,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/idt.h"
 #include "kernel/panic.h"
+#include "kernel/random.h"
 #include "lib/kprintf.h"
 #include "proc/thread.h"
 
@@ -20,6 +21,7 @@
 #define ICW1_INIT_WITH_ICW4 0x11
 #define ICW4_8086_MODE      0x01
 #define OCW2_END_OF_INTERRUPT 0x20
+#define OCW3_READ_REQUESTS    0x0A
 #define OCW3_READ_IN_SERVICE  0x0B
 
 #define LINES_PER_PIC 8
@@ -62,6 +64,7 @@ static void on_interrupt(struct interrupt_frame *frame)
     unsigned irq = (unsigned)(frame->vector - IRQ_VECTOR_BASE);
     if (is_spurious(irq))
         return;
+    random_add_time();
 
     /* Acknowledge first: the handler may lead to a thread switch, and it can be a long
      * time before this thread is back. Interrupts stay disabled meanwhile. */
@@ -115,4 +118,14 @@ void irq_register(unsigned irq, irq_handler_t handler)
         masked_lines &= ~(1u << CASCADE_LINE);
     write_masks();
     interrupts_restore(flags);
+}
+
+uint16_t irq_requests(void)
+{
+    uint64_t flags = interrupts_save();
+    outb(PIC1_COMMAND, OCW3_READ_REQUESTS);
+    outb(PIC2_COMMAND, OCW3_READ_REQUESTS);
+    uint16_t requests = (uint16_t)(inb(PIC1_COMMAND) | inb(PIC2_COMMAND) << 8);
+    interrupts_restore(flags);
+    return requests;
 }

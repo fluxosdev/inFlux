@@ -97,6 +97,9 @@ int process_get_info(int after, struct process_info *info);
  * what it had before, or a negated error number. */
 int64_t process_grow(uint64_t size);
 
+/* Take memory away from the running process, which has to be whole pages that it has. */
+int64_t process_shrink(uint64_t start, uint64_t size);
+
 /* Called on the way back to user mode, with interrupts enabled or not. Does not return if the
  * running process has been killed. */
 void process_check_killed(void);

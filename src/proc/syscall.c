@@ -6,6 +6,7 @@
 #include "abi/disk.h"
 #include "abi/display.h"
 #include "abi/errno.h"
+#include "abi/network.h"
 #include "abi/process.h"
 #include "abi/syscall.h"
 #include "abi/terminal.h"
@@ -22,11 +23,16 @@
 #include "fs/mount.h"
 #include "fs/pipe.h"
 #include "fs/vfs.h"
+#include "kernel/random.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/memory.h"
 #include "mm/pmm.h"
 #include "mm/usercopy.h"
+#include "net/dhcp.h"
+#include "net/interface.h"
+#include "net/ip.h"
+#include "net/socket.h"
 #include "proc/process.h"
 #include "proc/thread.h"
 
@@ -641,6 +647,215 @@ static int64_t sys_desktop_accept(uint64_t display)
     return fd;
 }
 
+/* --- The network ----------------------------------------------------------- */
+
+#define MAX_PORT 65535
+
+/* Returns 0 if the file is a socket. */
+static int get_socket(uint64_t fd, struct socket **socket)
+{
+    const struct file *file = get_file(fd);
+    if (!file)
+        return -EBADF;
+    *socket = socket_from_file(file);
+    return *socket ? 0 : -ENOTSOCK;
+}
+
+static int get_socket_and_address(uint64_t fd, uint64_t user_address, struct socket **socket,
+                                  struct network_address *address)
+{
+    int error = get_socket(fd, socket);
+    if (error)
+        return error;
+    if (!copy_from_user(address, user_address, sizeof(*address)))
+        return -EFAULT;
+    return address->port <= MAX_PORT ? 0 : -EINVAL;
+}
+
+static int64_t sys_socket(uint64_t type)
+{
+    if (type != SOCKET_TCP && type != SOCKET_UDP && type != SOCKET_PING)
+        return -EINVAL;
+    int fd = find_free_fd(0);
+    if (fd < 0)
+        return fd;
+    struct file *file;
+    int error = socket_open((enum socket_type)type, &file);
+    if (error)
+        return error;
+    process_current()->files[fd] = file;
+    return fd;
+}
+
+static int64_t sys_bind(uint64_t fd, uint64_t user_local)
+{
+    struct socket *socket;
+    struct network_address local;
+    int error = get_socket_and_address(fd, user_local, &socket, &local);
+    return error ? error : socket_bind(socket, &local);
+}
+
+static int64_t sys_connect(uint64_t fd, uint64_t user_remote)
+{
+    struct socket *socket;
+    struct network_address remote;
+    int error = get_socket_and_address(fd, user_remote, &socket, &remote);
+    return error ? error : socket_connect(socket, &remote);
+}
+
+static int64_t sys_listen(uint64_t fd, uint64_t backlog)
+{
+    struct socket *socket;
+    int error = get_socket(fd, &socket);
+    return error ? error : socket_listen(socket, (int)backlog);
+}
+
+static int64_t sys_accept(uint64_t fd, uint64_t user_remote)
+{
+    struct socket *socket;
+    struct network_address remote;
+    int error = get_socket(fd, &socket);
+    if (error)
+        return error;
+    /* Check first, because the connection would be lost. */
+    if (user_remote && !user_range_valid(user_remote, sizeof(remote), true))
+        return -EFAULT;
+    int new_fd = find_free_fd(0);
+    if (new_fd < 0)
+        return new_fd;
+    struct file *file;
+    error = socket_accept(socket, &file, &remote);
+    if (error)
+        return error;
+    if (user_remote && !copy_to_user(user_remote, &remote, sizeof(remote))) {
+        vfs_close(file);
+        return -EFAULT;
+    }
+    process_current()->files[new_fd] = file;
+    return new_fd;
+}
+
+static int64_t sys_send(uint64_t fd, uint64_t user_buffer, uint64_t count, uint64_t user_target)
+{
+    struct socket *socket;
+    struct network_address target;
+    int error = user_target ? get_socket_and_address(fd, user_target, &socket, &target)
+                            : get_socket(fd, &socket);
+    if (error)
+        return error;
+    if (count > MAX_TRANSFER) /* which is more than fits into one message */
+        count = MAX_TRANSFER;
+    void *buffer = kmalloc(count);
+    if (!buffer)
+        return -ENOMEM;
+    int64_t result = -EFAULT;
+    if (copy_from_user(buffer, user_buffer, count))
+        result = socket_send(socket, buffer, count, user_target ? &target : NULL);
+    kfree(buffer);
+    return result;
+}
+
+static int64_t sys_receive(uint64_t fd, uint64_t user_buffer, uint64_t count,
+                           uint64_t user_source)
+{
+    struct socket *socket;
+    struct network_address source;
+    int error = get_socket(fd, &socket);
+    if (error)
+        return error;
+    if (count > MAX_TRANSFER)
+        count = MAX_TRANSFER;
+    /* Check first, because the data would be lost. */
+    if (!user_range_valid(user_buffer, count, true) ||
+        (user_source && !user_range_valid(user_source, sizeof(source), true)))
+        return -EFAULT;
+    void *buffer = kmalloc(count);
+    if (!buffer)
+        return -ENOMEM;
+    int64_t result = socket_receive(socket, buffer, count, &source);
+    if (result > 0 && !copy_to_user(user_buffer, buffer, (size_t)result))
+        result = -EFAULT;
+    if (result >= 0 && user_source && !copy_to_user(user_source, &source, sizeof(source)))
+        result = -EFAULT;
+    kfree(buffer);
+    return result;
+}
+
+static int64_t sys_shutdown(uint64_t fd)
+{
+    struct socket *socket;
+    int error = get_socket(fd, &socket);
+    return error ? error : socket_shutdown(socket);
+}
+
+static int64_t sys_socket_info(uint64_t index, uint64_t user_info)
+{
+    struct socket_info info;
+    memset(&info, 0, sizeof(info)); /* the program gets to see all of it */
+    int result = socket_get_info((unsigned)index, &info);
+    return result == 1 && !copy_to_user(user_info, &info, sizeof(info)) ? -EFAULT : result;
+}
+
+static int64_t sys_network_info(uint64_t index, uint64_t user_info)
+{
+    struct network_info info;
+    net_lock();
+    const struct interface *interface = interface_first();
+    while (interface && index-- > 0)
+        interface = interface->next;
+    if (interface)
+        interface_get_info(interface, &info);
+    net_unlock();
+    if (!interface)
+        return 0;
+    return copy_to_user(user_info, &info, sizeof(info)) ? 1 : -EFAULT;
+}
+
+/* Whether an interface can have this address, with a mask whose bits are all at the start. */
+static bool are_valid(const struct interface *interface, const struct network_settings *settings)
+{
+    if (settings->address != interface->settings.address && ip_is_own(settings->address))
+        return false;
+    uint32_t others = ~settings->mask, own = settings->address & others;
+    return settings->address >> 24 != 0 && settings->address >> 24 != ADDRESS_LOOPBACK >> 24 &&
+           settings->address >> 29 != 7 && settings->mask != 0 && (others & (others + 1)) == 0 &&
+           (others <= 1 || (own != 0 && own != others)) &&
+           (settings->gateway == ADDRESS_ANY ||
+            (settings->gateway & settings->mask) == (settings->address & settings->mask));
+}
+
+static int64_t sys_network_configure(uint64_t user_name, uint64_t user_settings)
+{
+    char name[INTERFACE_NAME_SIZE];
+    struct network_settings settings;
+    int64_t length = copy_string_from_user(name, user_name, sizeof(name));
+    if (length < 0)
+        return length == -ENAMETOOLONG ? -ENODEV : length;
+    if (!copy_from_user(&settings, user_settings, sizeof(settings)))
+        return -EFAULT;
+
+    int error = 0;
+    net_lock();
+    struct interface *interface = interface_find(name);
+    if (!interface) {
+        error = -ENODEV;
+    } else if (interface->is_loopback) {
+        error = -EPERM;
+    } else if (settings.mode == NETWORK_DHCP) {
+        dhcp_start(interface);
+    } else if (settings.mode == NETWORK_OFF) {
+        dhcp_stop(interface);
+        interface_configure(interface, &(struct network_settings){ .mode = NETWORK_OFF });
+    } else if (settings.mode == NETWORK_MANUAL && are_valid(interface, &settings)) {
+        dhcp_stop(interface);
+        interface_configure(interface, &settings);
+    } else {
+        error = -EINVAL;
+    }
+    net_unlock();
+    return error;
+}
+
 /* --- The clock ------------------------------------------------------------- */
 
 static int64_t sys_time(uint64_t user_now)
@@ -648,6 +863,19 @@ static int64_t sys_time(uint64_t user_now)
     struct date_time now;
     rtc_read(&now);
     return copy_to_user(user_now, &now, sizeof(now)) ? 0 : -EFAULT;
+}
+
+/* --- Random numbers -------------------------------------------------------- */
+
+static int64_t sys_random(uint64_t user_buffer, uint64_t size)
+{
+    uint8_t bytes[MAX_RANDOM];
+    if (size > sizeof(bytes))
+        return -EINVAL;
+    random_bytes(bytes, size);
+    bool copied = copy_to_user(user_buffer, bytes, size);
+    memset(bytes, 0, sizeof(bytes));
+    return copied ? 0 : -EFAULT;
 }
 
 /* --- Power ----------------------------------------------------------------- */
@@ -823,6 +1051,8 @@ static int64_t dispatch(uint64_t number, const uint64_t *arguments)
         return sys_format(arguments[0], arguments[1], arguments[2]);
     case SYS_GROW:
         return process_grow(arguments[0]);
+    case SYS_SHRINK:
+        return process_shrink(arguments[0], arguments[1]);
     case SYS_POWER:
         return sys_power(arguments[0]);
     case SYS_DISPLAY_OPEN:
@@ -856,6 +1086,30 @@ static int64_t dispatch(uint64_t number, const uint64_t *arguments)
         return sys_desktop_connect();
     case SYS_DESKTOP_ACCEPT:
         return sys_desktop_accept(arguments[0]);
+    case SYS_SOCKET:
+        return sys_socket(arguments[0]);
+    case SYS_BIND:
+        return sys_bind(arguments[0], arguments[1]);
+    case SYS_CONNECT:
+        return sys_connect(arguments[0], arguments[1]);
+    case SYS_LISTEN:
+        return sys_listen(arguments[0], arguments[1]);
+    case SYS_ACCEPT:
+        return sys_accept(arguments[0], arguments[1]);
+    case SYS_SEND:
+        return sys_send(arguments[0], arguments[1], arguments[2], arguments[3]);
+    case SYS_RECEIVE:
+        return sys_receive(arguments[0], arguments[1], arguments[2], arguments[3]);
+    case SYS_SHUTDOWN:
+        return sys_shutdown(arguments[0]);
+    case SYS_SOCKET_INFO:
+        return sys_socket_info(arguments[0], arguments[1]);
+    case SYS_NETWORK_INFO:
+        return sys_network_info(arguments[0], arguments[1]);
+    case SYS_NETWORK_CONFIGURE:
+        return sys_network_configure(arguments[0], arguments[1]);
+    case SYS_RANDOM:
+        return sys_random(arguments[0], arguments[1]);
     default:
         return -ENOSYS;
     }

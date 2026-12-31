@@ -1,4 +1,7 @@
-#include <influx.h>
+#include <http.h>
+#include <network.h>
+
+#include "../tls/certificate.h"
 
 /*
  * The user space self-test, started by the kernel for `test=user`. It runs itself again,
@@ -192,6 +195,15 @@ static int recurse(volatile int *depth)
     return next ? recurse(&next) + next : 0;
 }
 
+/* Use memory that has been given back. */
+static int use_shrunk_memory(void)
+{
+    int64_t start = system_call(SYS_GROW, 4096, 0, 0, 0);
+    *(volatile char *)start = 1;
+    CHECK(system_call(SYS_SHRINK, (uint64_t)start, 4096, 0, 0) == 0);
+    return *(volatile char *)start;
+}
+
 static int misbehave(const char *how)
 {
     static uint8_t data_code[] = { 0xC3 }; /* ret */
@@ -219,6 +231,7 @@ static int misbehave(const char *how)
     case 'r': use_trap_flag(); break;
     case 's': return *(volatile int *)0x7ffffffff000; /* just past the stack */
     case 't': __asm__ volatile("int $32"); break;     /* pretend to be the timer */
+    case 'u': return use_shrunk_memory();
     }
     return 0;
 }
@@ -227,7 +240,7 @@ static void test_faults(void)
 {
     enum { DE = 0, DB = 1, UD = 6, NM = 7, GP = 13, PF = 14 };
     static const uint8_t expected[] = {
-        PF, PF, PF, PF, PF, PF, PF, PF, PF, DE, UD, GP, GP, GP, NM, UD, PF, DB, PF, GP,
+        PF, PF, PF, PF, PF, PF, PF, PF, PF, DE, UD, GP, GP, GP, NM, UD, PF, DB, PF, GP, PF,
     };
     for (size_t i = 0; i < sizeof(expected); i++) {
         char how[] = { (char)('a' + i), '\0' };
@@ -1017,6 +1030,41 @@ static void test_growing(void)
     CHECK(memory_end() == end + 4 * 4096);
 }
 
+static uint64_t free_memory(void)
+{
+    struct system_info info;
+    CHECK(system_info(&info) == 0);
+    return info.free_memory;
+}
+
+static void test_shrinking(void)
+{
+    const size_t size = 8 << 20;
+    uint64_t start = (uint64_t)system_call(SYS_GROW, size, 0, 0, 0);
+    CHECK(system_call(SYS_SHRINK, start + 1, 4096, 0, 0) == -EINVAL);
+    CHECK(system_call(SYS_SHRINK, start, 4095, 0, 0) == -EINVAL);
+    CHECK(system_call(SYS_SHRINK, start, size + 4096, 0, 0) == -EINVAL);
+    CHECK(system_call(SYS_SHRINK, start, (uint64_t)-4096, 0, 0) == -EINVAL);
+    CHECK(system_call(SYS_SHRINK, 0xFFFF800000000000, 4096, 0, 0) == -EINVAL);
+    CHECK(system_call(SYS_SHRINK, 0, 4096, 0, 0) == -EINVAL);
+    CHECK(system_call(SYS_SHRINK, start + 4096, 4096, 0, 0) == 0);
+    CHECK(system_call(SYS_SHRINK, start, 3 * 4096, 0, 0) == -EINVAL); /* one is not there */
+    CHECK(write(STDOUT, (const char *)start + 4096, 1) == -EFAULT);
+    memset((char *)start, 1, 4096);
+    memset((char *)start + 2 * 4096, 1, size - 2 * 4096);
+    CHECK(system_call(SYS_SHRINK, start, 4096, 0, 0) == 0);
+    CHECK(system_call(SYS_SHRINK, start + 2 * 4096, size - 2 * 4096, 0, 0) == 0);
+
+    uint64_t before = free_memory();
+    for (int i = 0; i < 100; i++) { /* more than there is, if it did not come back */
+        char *bytes = malloc(size);
+        CHECK(bytes);
+        bytes[0] = bytes[size - 1] = 1;
+        free(bytes);
+    }
+    CHECK(free_memory() + (1 << 20) > before);
+}
+
 static void test_memory(void)
 {
     enum { COUNT = 64, MAX_SIZE = 5000 };
@@ -1025,6 +1073,7 @@ static void test_memory(void)
         size_t size;
     } blocks[COUNT];
     test_growing();
+    test_shrinking();
 
     int64_t end = 0;
     uint32_t random = 1;
@@ -1892,7 +1941,226 @@ static void test_shell(void)
     printf("usertest: shell ok\n");
 }
 
-static int parse_number(const char *text)
+/* --- The network ----------------------------------------------------------- */
+
+#define NETWORK_PORT 2000
+
+static struct network_address here(uint32_t port)
+{
+    return (struct network_address){ ADDRESS_LOOPBACK, port };
+}
+
+static int open_listener(void)
+{
+    int listener = open_socket(SOCKET_TCP);
+    struct network_address local = here(NETWORK_PORT);
+    CHECK(listener >= 0 && bind_socket(listener, &local) == 0 && listen_socket(listener, 2) == 0);
+    return listener;
+}
+
+/* Wait for a connection that never comes. */
+static int accept_nobody(void)
+{
+    accept_socket(open_listener(), NULL);
+    return 1;
+}
+
+static void test_network_errors(void)
+{
+    struct network_address remote = here(NETWORK_PORT), wrong = here(65536);
+    struct network_settings settings = { .mode = NETWORK_OFF };
+    struct network_info info;
+    int fds[2], fd = open_socket(SOCKET_UDP);
+    char byte = 'x';
+    CHECK(fd >= 0 && pipe(fds) == 0);
+    CHECK(open_socket((enum socket_type)99) == -EINVAL);
+    CHECK(connect_socket(fds[0], &remote) == -ENOTSOCK && listen_socket(99, 1) == -EBADF);
+    CHECK(connect_socket(fd, UNMAPPED) == -EFAULT && bind_socket(fd, KERNEL_ADDRESS) == -EFAULT);
+    CHECK(connect_socket(fd, &wrong) == -EINVAL && send_to(fd, &byte, 1, &wrong) == -EINVAL);
+    CHECK(send_to(fd, KERNEL_ADDRESS, 1, &remote) == -EFAULT);
+    CHECK(send_to(fd, &byte, 1, NULL) == -EDESTADDRREQ);
+    CHECK(receive_from(fd, KERNEL_ADDRESS, 1, NULL) == -EFAULT);
+    CHECK(receive_from(fd, &byte, 1, UNMAPPED) == -EFAULT);
+    CHECK(accept_socket(fd, KERNEL_ADDRESS) == -EFAULT && shutdown_socket(fd) == -EOPNOTSUPP);
+    CHECK(socket_info(0, KERNEL_ADDRESS) == -EFAULT && socket_info(9999, UNMAPPED) == 0);
+    CHECK(network_info(0, &info) == 1 && strcmp(info.name, "lo") == 0);
+    CHECK(info.settings.address == ADDRESS_LOOPBACK && network_info(0, UNMAPPED) == -EFAULT);
+    CHECK(configure_network("lo", &settings) == -EPERM);
+    CHECK(configure_network("none", &settings) == -ENODEV);
+    CHECK(close(fd) == 0 && close(fds[0]) == 0 && close(fds[1]) == 0);
+}
+
+static void test_network_names(void)
+{
+    uint32_t number = 0;
+    CHECK(parse_address("10.0.2.15", &number) && number == 0x0A00020F);
+    CHECK(parse_address("255.255.255.255", &number) && number == ADDRESS_BROADCAST);
+    CHECK(!parse_address("10.0.2", &number) && !parse_address("10.0.2.256", &number) &&
+          !parse_address("10.0.2.1.", &number) && !parse_address("", &number));
+    CHECK(find_address("localhost", &number) == 0 && number == ADDRESS_LOOPBACK);
+    CHECK(find_address("two..dots", &number) == -ENOENT);
+}
+
+/* The examples of the standard for addresses (RFC 3986, section 5.4), and some other cases. */
+static void test_addresses(void)
+{
+    static const char *const cases[][2] = {
+        { "g", "http://a/b/c/g" }, { "./g/", "http://a/b/c/g/" }, { "/g", "http://a/g" },
+        { "//g", "http://g/" }, { "?y", "http://a/b/c/d;p?y" }, { "g?y#s", "http://a/b/c/g?y#s" },
+        { "#s", "http://a/b/c/d;p?q#s" }, { "", "http://a/b/c/d;p?q" }, { ".", "http://a/b/c/" },
+        { "../..", "http://a/" }, { "../../../g", "http://a/g" }, { "g/../h", "http://a/b/c/h" },
+        { "g;x=1/../y", "http://a/b/c/y" }, { "g?y/../x", "http://a/b/c/g?y/../x" },
+        { "https://b.c", "https://b.c/" }, { " a b ", "http://a/b/c/a%20b" },
+        { "file:/x/../y", "file:///y" }, { "file:", "file:///" }, { "mailto:a@b", "mailto:a@b" },
+    };
+    char result[URL_SIZE], text[] = "a%20b%2F%zz";
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CHECK(url_resolve("http://a/b/c/d;p?q", cases[i][0], result));
+        CHECK(strcmp(result, cases[i][1]) == 0);
+    }
+    CHECK(!url_resolve(NULL, "g", result) && !url_resolve("http://a/b", "http:g", result) &&
+          !url_resolve(NULL, "https:/g", result));
+    CHECK(url_has_scheme("HTTPS://a", "https") && !url_has_scheme("https:/a", "http"));
+    url_decode(text);
+    CHECK(strcmp(text, "a b/%zz") == 0);
+}
+
+static void test_network(void)
+{
+    test_addresses();
+    test_network_errors();
+    test_network_names();
+
+    /* Only the side with a connection to accept is ready. */
+    int listener = open_listener(), client = open_socket(SOCKET_TCP);
+    struct network_address remote = here(NETWORK_PORT);
+    uint64_t ready;
+    CHECK(wait_files(&listener, 1, &ready, 0) == 0);
+    CHECK(connect_socket(client, &remote) == 0 && wait_files(&listener, 1, &ready, 1000) == 1);
+    int server = accept_socket(listener, &remote);
+    CHECK(server >= 0 && remote.address == ADDRESS_LOOPBACK && remote.port != NETWORK_PORT);
+    CHECK(close(listener) == 0);
+
+    char text[8];
+    CHECK(wait_files(&server, 1, &ready, 0) == 0);
+    CHECK(write(client, "hello", 5) == 5 && wait_files(&server, 1, &ready, 1000) == 1);
+    CHECK(read(server, text, 2) == 2 && read(server, text + 2, 6) == 3);
+    CHECK(memcmp(text, "hello", 5) == 0);
+    /* What is not read aborts the connection, so that nothing of it stays for a while. */
+    CHECK(write(client, "bye", 3) == 3 && wait_files(&server, 1, &ready, 1000) == 1);
+    CHECK(close(server) == 0 && read(client, text, 1) == -ECONNRESET && close(client) == 0);
+
+    int pid = start("accept-nobody", NULL);
+    sleep(50);
+    CHECK(kill_process(pid) == 0 && finish(pid) == STATUS_KILLED);
+    CHECK(close(open_listener()) == 0); /* the port is free again */
+    printf("usertest: network ok\n");
+}
+
+/* --- Encryption ------------------------------------------------------------ */
+
+static void test_random_bytes(void)
+{
+    uint8_t a[MAX_RANDOM], b[MAX_RANDOM];
+    int bits = 0;
+    CHECK(random_bytes(a, sizeof(a)) == 0 && random_bytes(b, sizeof(b)) == 0);
+    CHECK(memcmp(a, b, sizeof(a)) != 0 && memcmp(a, a + 32, 32) != 0);
+    for (size_t i = 0; i < 8 * sizeof(a); i++)
+        bits += a[i / 8] >> i % 8 & 1;
+    CHECK(bits > 800 && bits < 1248); /* 1024 would be the average */
+    CHECK(random_bytes(a, 0) == 0 && random_bytes(a, MAX_RANDOM + 1) == -EINVAL);
+    CHECK(random_bytes(UNMAPPED, 1) == -EFAULT && random_bytes(KERNEL_ADDRESS, 1) == -EFAULT);
+}
+
+static void test_ciphers(void)
+{
+    static const char text[] = "A text that is a bit longer than one block o"
+                               "f the ciphers, which have 16 or 64 bytes.";
+    static const uint8_t tags[][CIPHER_TAG_SIZE] = {
+        [CIPHER_CHACHA20_POLY1305] = {
+            0xA4, 0xE5, 0xF2, 0xFB, 0x6C, 0x85, 0xE1, 0x41, 0x33, 0x8B, 0x6D, 0x55, 0x92, 0xD4,
+            0xBA, 0x18,
+        },
+        [CIPHER_AES128_GCM] = {
+            0x1A, 0xAB, 0x1A, 0x35, 0xA3, 0xE5, 0x1A, 0x1F, 0x80, 0xD9, 0x66, 0x0C, 0x15, 0x9A,
+            0xE8, 0x88,
+        },
+    };
+    uint8_t key[CIPHER_MAX_KEY], nonce[CIPHER_NONCE_SIZE], data[sizeof(text) - 1];
+    uint8_t tag[CIPHER_TAG_SIZE];
+    for (int i = 0; i < CIPHER_MAX_KEY; i++)
+        key[i] = (uint8_t)i;
+    for (int i = 0; i < CIPHER_NONCE_SIZE; i++)
+        nonce[i] = (uint8_t)(100 + i);
+    for (enum cipher_kind i = CIPHER_CHACHA20_POLY1305; i <= CIPHER_AES128_GCM; i++) {
+        static struct cipher cipher;
+        memcpy(data, text, sizeof(data));
+        cipher_init(&cipher, i, key);
+        cipher_seal(&cipher, nonce, "extra", 5, data, sizeof(data), tag);
+        CHECK(memcmp(tag, tags[i], sizeof(tag)) == 0 && memcmp(data, text, sizeof(data)) != 0);
+        CHECK(!cipher_open(&cipher, nonce, "Extra", 5, data, sizeof(data), tag));
+        CHECK(cipher_open(&cipher, nonce, "extra", 5, data, sizeof(data), tag));
+        CHECK(memcmp(data, text, sizeof(data)) == 0);
+    }
+}
+
+/* The example of RFC 7748. */
+static void test_common_secret(void)
+{
+    static const uint8_t private_key[X25519_SIZE] = {
+        0x77, 0x07, 0x6D, 0x0A, 0x73, 0x18, 0xA5, 0x7D, 0x3C, 0x16, 0xC1, 0x72, 0x51, 0xB2, 0x66,
+        0x45, 0xDF, 0x4C, 0x2F, 0x87, 0xEB, 0xC0, 0x99, 0x2A, 0xB1, 0x77, 0xFB, 0xA5, 0x1D, 0xB9,
+        0x2C, 0x2A,
+    };
+    static const uint8_t other_key[X25519_SIZE] = {
+        0xDE, 0x9E, 0xDB, 0x7D, 0x7B, 0x7D, 0xC1, 0xB4, 0xD3, 0x5B, 0x61, 0xC2, 0xEC, 0xE4, 0x35,
+        0x37, 0x3F, 0x83, 0x43, 0xC8, 0x5B, 0x78, 0x67, 0x4D, 0xAD, 0xFC, 0x7E, 0x14, 0x6F, 0x88,
+        0x2B, 0x4F,
+    };
+    static const uint8_t expected[X25519_SIZE] = {
+        0x4A, 0x5D, 0x9D, 0x5B, 0xA4, 0xCE, 0x2D, 0xE1, 0x72, 0x8E, 0x3B, 0xF4, 0x80, 0x35, 0x0F,
+        0x25, 0xE0, 0x7E, 0x21, 0xC9, 0x47, 0xD1, 0x9E, 0x33, 0x76, 0xF0, 0x9B, 0x3C, 0x1E, 0x16,
+        0x17, 0x42,
+    };
+    static const uint8_t zero[X25519_SIZE];
+    uint8_t secret[X25519_SIZE];
+    CHECK(x25519(private_key, other_key, secret));
+    CHECK(memcmp(secret, expected, sizeof(secret)) == 0);
+    CHECK(!x25519(private_key, zero, secret));
+}
+
+/* The certificates that come with the system are signed with their own keys. */
+static void test_certificates(void)
+{
+    struct trusted trusted;
+    int checked[KEY_P384 + 1] = { 0 };
+    CHECK(trusted_read(&trusted) && trusted.count > 100);
+    for (int i = 0; i < trusted.count; i++) {
+        const struct certificate *certificate = &trusted.list[i];
+        struct span part = certificate->signed_part;
+        CHECK(certificate->has_key);
+        if (certificate->scheme == SIGNATURE_NONE) /* some are very old */
+            continue;
+        CHECK(signature_is_valid(&certificate->key, certificate->scheme, part.data, part.size,
+                                 certificate->signature));
+        CHECK(!signature_is_valid(&certificate->key, certificate->scheme, part.data,
+                                  part.size - 1, certificate->signature));
+        checked[certificate->key.kind]++;
+    }
+    CHECK(checked[KEY_RSA] > 40 && checked[KEY_P256] > 0 && checked[KEY_P384] > 20);
+    trusted_free(&trusted);
+}
+
+static void test_encryption(void)
+{
+    test_random_bytes();
+    test_ciphers();
+    test_common_secret();
+    test_certificates();
+    printf("usertest: encryption ok\n");
+}
+
+static int read_number(const char *text)
 {
     int value = 0;
     while (*text)
@@ -1952,9 +2220,11 @@ int main(int argc, char **argv)
         if (strcmp(mode, "read-typed") == 0)
             return read_typed(argument);
         if (strcmp(mode, "exit-after") == 0) {
-            sleep((uint64_t)parse_number(argument));
-            return parse_number(argument);
+            sleep((uint64_t)read_number(argument));
+            return read_number(argument);
         }
+        if (strcmp(mode, "accept-nobody") == 0)
+            return accept_nobody();
         if (strcmp(mode, "orphans") == 0) {
             start("exit-after", "0");
             start("exit-after", "50");
@@ -1988,6 +2258,8 @@ int main(int argc, char **argv)
     test_terminals();
     test_display();
     test_time();
+    test_network();
+    test_encryption();
     test_shell();
     return 0;
 }

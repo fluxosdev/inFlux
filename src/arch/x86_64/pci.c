@@ -123,6 +123,12 @@ uint64_t pci_memory_address(const struct pci_function *function, unsigned index,
     return (uint64_t)high << 32 | (low & ~BASE_ADDRESS_FLAGS);
 }
 
+uint16_t pci_port_address(const struct pci_function *function, unsigned index)
+{
+    uint32_t value = pci_read(function, (uint8_t)(PCI_BASE_ADDRESS + index * 4));
+    return value & BASE_ADDRESS_IO ? value & 0xFFFC : 0;
+}
+
 void pci_enable(const struct pci_function *function, uint32_t access)
 {
     uint32_t command = pci_read(function, PCI_COMMAND) & 0xFFFF;

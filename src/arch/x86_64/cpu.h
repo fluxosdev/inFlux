@@ -73,8 +73,15 @@ static inline void outw_repeated(uint16_t port, const void *buffer, uint64_t cou
     __asm__ volatile("rep outsw" : "+S"(buffer), "+c"(count) : "d"(port) : "memory");
 }
 
-/* The same for registers that are accessed like memory. The CPU itself does not reorder these
- * accesses in a way that matters, so this only concerns the compiler. */
+/* The same with 32 bits, for reading. */
+static inline void inl_repeated(uint16_t port, void *buffer, uint64_t count)
+{
+    __asm__ volatile("rep insl" : "+D"(buffer), "+c"(count) : "d"(port) : "memory");
+}
+
+/* For registers that are accessed like memory. What the program does
+ * before and after this stays before and after it. The CPU itself does not reorder these accesses in
+ * a way that matters, so this only concerns the compiler. */
 static inline void memory_barrier(void)
 {
     __asm__ volatile("" : : : "memory");

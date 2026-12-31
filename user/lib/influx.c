@@ -37,6 +37,11 @@ int getpid(void)
     return (int)system_call(SYS_GETPID, 0, 0, 0, 0);
 }
 
+int random_bytes(void *buffer, size_t size)
+{
+    return (int)system_call(SYS_RANDOM, (uint64_t)buffer, size, 0, 0);
+}
+
 int spawn(const char *path, char *const argv[], const int fds[3])
 {
     return spawn_in_group(path, argv, fds, GROUP_INHERIT);
@@ -414,6 +419,19 @@ const char *error_text(int error)
     case ENOSYS:       return "no such system call";
     case ENOTEMPTY:    return "directory not empty";
     case ELOOP:        return "too many symbolic links";
+    case ENOTSOCK:     return "not a socket";
+    case EDESTADDRREQ: return "it is not known where to send this to";
+    case EMSGSIZE:     return "message too long";
+    case EOPNOTSUPP:   return "not possible with this type of socket";
+    case EADDRINUSE:   return "port already in use";
+    case EADDRNOTAVAIL: return "address not available";
+    case ENETUNREACH:  return "network not reachable";
+    case ECONNRESET:   return "connection aborted by the other side";
+    case EISCONN:      return "already connected";
+    case ENOTCONN:     return "not connected";
+    case ETIMEDOUT:    return "no answer";
+    case ECONNREFUSED: return "connection refused";
+    case EHOSTUNREACH: return "host not reachable";
     case ENOMEDIUM:    return "no disc in the drive";
     case EMEDIUMTYPE:  return "no supported file system";
     default:           return "unknown error";

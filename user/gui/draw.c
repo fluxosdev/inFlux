@@ -79,6 +79,12 @@ void draw_within(struct area area, int x, int y)
     origin_y = y;
 }
 
+void draw_moved(int x, int y)
+{
+    origin_x += x;
+    origin_y += y;
+}
+
 void draw_only(struct area area)
 {
     area.x += origin_x;
@@ -177,6 +183,104 @@ void draw_image(const uint8_t *image, int size, int x, int y, bool enabled)
             if (opacity > 0)
                 pixels[i] = mix(pixels[i], colour, opacity, 16) |
                             mix(pixels[i], colour, opacity, 8) | mix(pixels[i], colour, opacity, 0);
+        }
+    }
+}
+
+void fill_blended(int x, int y, int width, int height, uint32_t colour)
+{
+    uint32_t opacity = colour >> 24;
+    if (opacity == 0xFF) {
+        fill(x, y, width, height, colour & 0xFFFFFF);
+        return;
+    }
+    struct area area = area_intersect(
+        limits, (struct area){ x + origin_x, y + origin_y, width, height });
+    for (int row = area.y; row < area.y + area.height; row++) {
+        uint32_t *pixels = pixels_at(area.x, row);
+        for (int i = 0; i < area.width; i++)
+            pixels[i] = mix(pixels[i], colour, opacity, 16) | mix(pixels[i], colour, opacity, 8) |
+                        mix(pixels[i], colour, opacity, 0);
+    }
+}
+
+/* Between two colours, where `part` of 256 is of the second one. Two of the four parts of a colour
+ * can be done at once. */
+static uint32_t between(uint32_t a, uint32_t b, uint32_t part)
+{
+    uint32_t low = ((a & 0xFF00FF) * (256 - part) + (b & 0xFF00FF) * part) >> 8 & 0xFF00FF;
+    uint32_t high = (a >> 8 & 0xFF00FF) * (256 - part) + (b >> 8 & 0xFF00FF) * part;
+    return low | (high & 0xFF00FF00);
+}
+
+static uint32_t put_on(uint32_t below, uint32_t colour)
+{
+    uint32_t left = 256 - (colour >> 24) - (colour >> 31);
+    return (colour & 0xFFFFFF) + ((((below & 0xFF00FF) * left) >> 8 & 0xFF00FF) |
+                                  (((below & 0xFF00) * left) >> 8 & 0xFF00));
+}
+
+/* Where the middle of a pixel is in the picture, in 1/65536 of its pixels. */
+static int64_t source_of(int at, int size, int shown)
+{
+    int64_t position = ((2 * (int64_t)at + 1) * size << 16) / (2 * (int64_t)shown) - 0x8000;
+    int64_t last = (int64_t)(size - 1) << 16;
+    return position < 0 ? 0 : position > last ? last : position;
+}
+
+void draw_picture(const uint32_t *pixels, int width, int height, struct area area, bool is_opaque)
+{
+    area.x += origin_x;
+    area.y += origin_y;
+    struct area drawn = area_intersect(limits, area);
+    bool is_same = area.width == width && area.height == height;
+    for (int row = drawn.y; row < drawn.y + drawn.height; row++) {
+        uint32_t *target = pixels_at(drawn.x, row);
+        if (is_same) {
+            const uint32_t *source = pixels + (size_t)(row - area.y) * (size_t)width +
+                                     (drawn.x - area.x);
+            for (int i = 0; i < drawn.width; i++)
+                target[i] = is_opaque ? source[i] & 0xFFFFFF : put_on(target[i], source[i]);
+            continue;
+        }
+        int64_t y = source_of(row - area.y, height, area.height);
+        const uint32_t *above = pixels + (size_t)(y >> 16) * (size_t)width;
+        const uint32_t *below = (y >> 16) + 1 < height ? above + width : above;
+        uint32_t down = (uint32_t)(y >> 8 & 0xFF);
+        /* The steps are a bit too small, so this never goes beyond the end. */
+        int64_t first = ((2 * (int64_t)(drawn.x - area.x) + 1) * width << 16) /
+                            (2 * (int64_t)area.width) - 0x8000;
+        int64_t step = ((int64_t)width << 16) / area.width;
+        for (int i = 0; i < drawn.width; i++) {
+            int64_t x = first + i * step;
+            x = x < 0 ? 0 : x;
+            size_t left = (size_t)(x >> 16), right = left + 1 < (size_t)width ? left + 1 : left;
+            uint32_t across = (uint32_t)(x >> 8 & 0xFF);
+            uint32_t colour = between(between(above[left], above[right], across),
+                                      between(below[left], below[right], across), down);
+            target[i] = is_opaque ? colour & 0xFFFFFF : put_on(target[i], colour);
+        }
+    }
+}
+
+void draw_bitmap(int x, int y, const uint8_t *bits, int width, int height, int scale,
+                 uint32_t colour)
+{
+    int row_size = (width + 7) / 8;
+    x += origin_x;
+    y += origin_y;
+    int left = limits.x, right = limits.x + limits.width;
+    int top = limits.y, bottom = limits.y + limits.height;
+    if (x >= right || y >= bottom || x + width * scale <= left || y + height * scale <= top)
+        return;
+    for (int row = 0; row < height * scale; row++) {
+        if (y + row < top || y + row >= bottom)
+            continue;
+        const uint8_t *source = bits + row / scale * row_size;
+        for (int column = 0; column < width * scale; column++) {
+            int bit = column / scale;
+            if (source[bit >> 3] & 0x80 >> (bit & 7) && x + column >= left && x + column < right)
+                *pixels_at(x + column, y + row) = colour;
         }
     }
 }

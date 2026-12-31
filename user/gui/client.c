@@ -408,20 +408,21 @@ void gui_run(const struct application *application)
             return;
         draw_changes();
 
-        const int files[2] = { desktop, application->fd };
+        int files[1 + MAX_APPLICATION_FILES] = { desktop };
+        memcpy(files + 1, application->files, sizeof(application->files));
         uint64_t ready;
         int64_t timeout = has_tasks ? TASKS_INTERVAL
                         : now < next_update ? (int64_t)(next_update - now) : 0;
         if (queue)
             timeout = 0;
-        if (wait_files(files, application->ready ? 2 : 1, &ready, timeout) < 0)
+        if (wait_files(files, 1 + application->file_count, &ready, timeout) < 0)
             lose_desktop();
         for (int i = 0; i < MAX_MESSAGES && has_message(); i++) {
             struct message message;
             next_message(&message);
             handle_message(&message);
         }
-        if (ready & 2 && windows)
+        if (ready >> 1 && windows)
             application->ready();
     }
 }

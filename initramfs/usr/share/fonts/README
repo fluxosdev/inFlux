@@ -1,0 +1,37 @@
+The fonts for web pages: "Times", "Helvetica" and "Courier" as serif, sans and mono, in ten sizes
+from 10 to 34 pixels. They come with the X Window System, in font-adobe-75dpi 1.0.4 and
+font-adobe-100dpi 1.0.4:
+
+    https://www.x.org/archive/individual/font/
+
+Only characters for languages with Latin letters are left, and punctuation. All numbers in the
+files are in little-endian order:
+
+    8 bytes "PAGEFONT", 4 bytes number of sizes
+    for each size, in ascending order:
+        2 bytes size in pixels, 1 byte height above the baseline, 1 byte below it
+        4 bytes number of characters, 4 bytes position of their table in the file
+    for each character, in ascending order in the table of its size:
+        4 bytes position of its picture in the file, 2 bytes Unicode number
+        1 byte with a sign: where the picture starts, to the right of the current position
+        1 byte with a sign: how far its top is above the baseline
+        1 byte width and 1 byte height of the picture
+        1 byte how far it is to the next character, 1 byte unused
+    pictures: a bit for each pixel, row by row, and each row starts with a new byte, whose highest
+    bit is the leftmost pixel
+
+Copyright 1984-1989, 1994 Adobe Systems Incorporated.
+Copyright 1988, 1994 Digital Equipment Corporation.
+
+Adobe is a trademark of Adobe Systems Incorporated which may be registered in certain jurisdictions.
+Permission to use these trademarks is hereby granted only in association with the images described
+in this file.
+
+Permission to use, copy, modify, distribute and sell this software and its documentation for any
+purpose and without fee is hereby granted, provided that the above copyright notices appear in all
+copies and that both those copyright notices and this permission notice appear in supporting
+documentation, and that the names of Adobe Systems and Digital Equipment Corporation not be used in
+advertising or publicity pertaining to distribution of the software without specific, written prior
+permission. Adobe Systems and Digital Equipment Corporation make no representations about the
+suitability of this software for any purpose. It is provided "as is" without express or implied
+warranty.

@@ -12,6 +12,7 @@
 #include "drivers/block.h"
 #include "drivers/console.h"
 #include "drivers/ide.h"
+#include "drivers/ne2000.h"
 #include "drivers/ps2.h"
 #include "drivers/screen.h"
 #include "drivers/serial.h"
@@ -24,11 +25,14 @@
 #include "kernel/boot.h"
 #include "kernel/crashtest.h"
 #include "kernel/panic.h"
+#include "kernel/random.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "mm/memtest.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
+#include "net/interface.h"
+#include "net/nettest.h"
 #include "proc/process.h"
 #include "proc/schedtest.h"
 #include "proc/thread.h"
@@ -63,6 +67,8 @@ static void find_devices(void)
     if (!disk)
         kprintf("block: no disks found\n");
     block_put(disk);
+    net_init();
+    ne2000_init();
 }
 
 /* Start the first program, and wait for it forever. */
@@ -98,7 +104,7 @@ _Noreturn void kmain(void)
     boot_info_init(&boot);
     screen_init(&boot);
 
-    kprintf("\ninFlux v0.1.0 kernel\n");
+    kprintf("\ninFlux v0.1.1 kernel\n");
     kprintf("gdt: loaded, TSS active\n");
     kprintf("idt: %d vectors installed\n", IDT_VECTORS);
     kprintf("boot: %s %s, command line \"%s\"\n",
@@ -126,6 +132,7 @@ _Noreturn void kmain(void)
     power_init(&boot);
     ps2_init();
     screen_start();
+    random_init();
     interrupts_enable();
 
     mount_root();
@@ -134,6 +141,7 @@ _Noreturn void kmain(void)
     schedtest_run(boot.cmdline);
     fstest_run(boot.cmdline);
     disktest_run(boot.cmdline);
+    nettest_run(boot.cmdline);
     usertest_run(boot.cmdline);
     crashtest_run(boot.cmdline);
 

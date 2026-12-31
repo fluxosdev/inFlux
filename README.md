@@ -48,6 +48,7 @@ commands. The terminal that you started QEMU from only shows the messages of the
 | `make run QEMU_EXTRA="-accel kvm"` | the same, but faster, if your computer supports KVM |
 | `make run MACHINE=q35` | the same on a computer with SATA instead of IDE |
 | `make run USB=stick.img` | the same with a [USB stick](#usb) |
+| `make run NIC=none` | the same without a [network](#network) |
 | `make run-uefi` | boot it through UEFI (needs the package `ovmf`) |
 | `make debug` | wait for GDB to connect before booting |
 | `make clean` | remove everything that was built, but not `disk.img` or USB sticks |
@@ -111,6 +112,31 @@ also when you shut down. If saving fails, for example because the disk is full, 
 still there. Files can have up to 4 MiB. Only ASCII characters can be typed and seen, but others,
 which appear as boxes, stay as they are.
 
+**The web browser**, in the menu of the dock, shows pages with HTML and CSS: text, tables, lists,
+forms, grids, floating, flexible and positioned boxes, and PNG and JPEG pictures. The address goes
+into the field at the top. Without `http://` in front of it, the connection is
+[encrypted](#encryption), except to a number such as 10.0.2.2, to `localhost`, or with a port. An
+address that starts with `/` is a file of inFlux, and the file manager opens files that end with
+`.html`, `.png` or `.jpg` in the browser. The right mouse button copies the address of a link or
+opens it in another window.
+
+| | |
+| --- | --- |
+| Ctrl-L, Ctrl-R | enter an address, load the page again |
+| Backspace, Escape | go back, stop loading |
+| arrows, Space, Page Up, Page Down, Home, End | scroll |
+| Tab | go to the next field of a form |
+| Ctrl-C, Ctrl-X, Ctrl-V | copy or cut what is in the field, paste |
+
+Pictures are loaded when they come close to what can be seen. A page can use as much memory as there
+is, except for an eighth that is left for other programs. Before that, pictures that are far away
+are forgotten, and loaded again when they are needed. Files of pages can have up to 8 MiB, and
+those of pictures up to 16 MiB.
+
+There is no JavaScript, so pages that need it stay empty or incomplete. In place of pictures of
+other kinds, such as SVG, GIF and WebP, there are their descriptions. The browser does not keep
+cookies, so it is not possible to log in anywhere.
+
 **Disks**, in the menu of the dock, lists all [disks](#disks) and partitions, and shows how the
 selected one is divided and how full it is. The buttons, or the right mouse button, mount a disk on
 a folder, open that in the file manager, unmount it, and format it with FAT32. A double click mounts
@@ -119,6 +145,11 @@ a disk, or opens it if it is mounted. *New* creates a partition in the selected 
 table gets one (GPT), which erases it. A new partition has to be formatted before it can be mounted.
 There is always a question before anything is erased. What is plugged in or unplugged appears by
 itself.
+
+**Network**, in the menu of the dock, shows the network cards and where they have their addresses
+from. That can be the network itself (DHCP), or you type them in, or switch the card off. Nothing
+changes before a click on *Apply*, and *Revert* goes back to what is used now. The network mask can
+also be a number of bits, such as 24. As with all settings, a restart starts from the beginning.
 
 **The task manager**, in the menu of the dock, lists all processes, with the time of the processor
 and the memory that they use, and shows both for the whole computer. A click on the title of a
@@ -130,9 +161,9 @@ lost. The desktop itself and `init`, which starts it, cannot be ended here.
 In a terminal, `top` shows the same list. The keys `c`, `m`, `t`, `n` and `i` sort it by processor,
 memory, time, name and number, and `q` quits.
 
-The programs with windows are also commands: `files [directory]`, `editor [file]`, `disks`,
-`terminal` and `taskmanager`. With `&` at the end, as in `editor notes &`, the shell does not wait
-for them.
+The programs with windows are also commands: `files [directory]`, `editor [file]`, `browser [address
+or file]`, `disks`, `network`, `terminal` and `taskmanager`. With `&` at the end, as in `editor
+notes &`, the shell does not wait for them.
 
 To get just a shell on the whole screen, choose *inFlux (text mode)* in the boot menu. That also
 happens if there is no screen that the desktop can draw on. Then QEMU's terminal shows all output.
@@ -197,6 +228,67 @@ does not have to capture it.
 Use `umount` before you unplug a stick. If you forget it, what was written before is still there,
 but programs that use the stick get errors, and its directory has to be unmounted afterwards.
 
+## Network
+
+`make run` gives the computer an NE2000 network card, and QEMU simulates a router behind it. inFlux
+gets its address from there by itself, so this works right away:
+
+```
+influx / % ifconfig eth0
+eth0   Realtek RTL8029, 52:54:00:12:34:56, packets up to 1500 bytes
+       address 10.0.2.15/24, gateway 10.0.2.2, dns 10.0.2.3 (DHCP)
+       received 2 packets, 1.1 KiB; sent 3 packets, 734 B; 0 errors
+influx / % wget https://example.com/
+index.html: 577 B, 563.4 KiB/s
+```
+
+| Command | What it does |
+| --- | --- |
+| `ifconfig` | show the network cards and their addresses, as the window *Network* does |
+| `ifconfig eth0 10.0.2.20/24 gateway 10.0.2.2 dns 10.0.2.3` | choose the addresses yourself |
+| `ifconfig eth0 dhcp` | get them from the network again |
+| `ifconfig eth0 off` | do not use this card |
+| `ping [-c count] [-s size] host` | see whether a computer answers |
+| `wget [-O file] url` | get a file from a web server |
+| `nc host port` | connect to a program on another computer |
+| `nc -l port` | wait for a connection |
+| `netstat` | list all connections |
+
+With `-u`, `nc` sends single messages (UDP) instead. As it uses its input and output, it can also
+copy files, such as with `nc -l 5000 > file` on one side and `nc host 5000 < file` on the other.
+
+Your own computer has the address 10.0.2.2 in there. The router lets nothing in from outside, unless
+you tell it to. This makes port 5000 of inFlux available as port 5000 of your computer:
+
+```sh
+make run NIC=user,model=ne2k_pci,hostfwd=tcp:127.0.0.1:5000-:5000
+```
+
+There often is no answer to `ping` from the internet, as Linux has to allow QEMU to pass that on.
+Instead of `ne2k_pci` you can also use `ne2k_isa`, an older kind of the same card.
+
+### Encryption
+
+With an address that starts with `https://`, `wget` and the web browser encrypt the connection (TLS
+1.3), so that nobody on the way can read or change what is sent. The server has to prove who it is
+with a certificate. If that has expired, is for another name, or is not from one of the authorities
+in `/etc/ssl/certificates.pem`, they refuse to go on. They also do if the server wants to send them
+on to an address without encryption.
+
+To use a server of your own, add its certificate to that list. This only lasts until the restart. For
+longer, put it into `initramfs/etc/ssl/certificates.pem`:
+
+```sh
+cat server.pem >> /etc/ssl/certificates.pem
+```
+
+Certificates are only valid for some time, so the clock of the computer has to be about right. There
+is no check whether one has been withdrawn before its time.
+
+> [!WARNING]
+> The encryption was written for this project and nobody has examined it, so don't trust it with
+> real secrets. Everything but `https://` is not encrypted at all, and there is no firewall.
+
 ## What it can do
 
 **Kernel**
@@ -209,7 +301,7 @@ but programs that use the stick get errors, and its directory has to be unmounte
 
 **Programs and files**
 - Programs are ELF files that run in ring 3, each in its own address space, and talk to the
-  kernel through 44 system calls
+  kernel through 56 system calls
 - New processes are started with `spawn` instead of `fork` and `exec`
 - A virtual file system with files and directories in memory, filled from an archive at boot
 - Pipes and process groups
@@ -219,7 +311,7 @@ but programs that use the stick get errors, and its directory has to be unmounte
 - Each window belongs to a process of its own, which draws the content and sends it to the desktop.
   If one crashes or hangs, the others go on
 - Windows that can be moved, resized and overlap, a dock, a clock, terminals, a file manager, a
-  window for disks, a text editor and a task manager
+  window for disks, one for the network, a text editor, a web browser and a task manager
 - The kernel gives the desktop the screen, passes on keys and the mouse, carries the messages
   between it and the programs, and does the work of a terminal. Mice can be PS/2 or USB ones
 
@@ -235,6 +327,26 @@ but programs that use the stick get errors, and its directory has to be unmounte
 - Keyboards, mice, tablets, sticks, hard disks, CD drives, card readers and hubs, which can be
   plugged in and unplugged at any time
 
+**Network**
+- NE2000 network cards and compatible ones, for PCI and ISA
+- IPv4, with ARP, ICMP, and putting split packets together again
+- TCP, which sends again what gets lost, and adapts to how much the network and the other side can
+  take, and UDP
+- Addresses from a DHCP server or chosen by hand, and looking up names (DNS)
+- Encrypted connections to servers (TLS 1.3, with X25519, and ChaCha20-Poly1305 or AES-128-GCM), whose
+  certificates are checked (RSA, and ECDSA with P-256 and P-384)
+- A random number generator for keys, which is fed by the CPU and by the times of interrupts
+
+**Web browser**
+- Reads HTML the way the standard describes, also if tags are missing or in the wrong order
+- CSS with selectors, the cascade, variables, `calc()`, nesting and `@media`, and the attributes for
+  colours and sizes of old pages
+- Layout of blocks, lines, floating boxes, tables, flexible boxes, grids and positioned boxes
+- PNG and JPEG pictures of all usual kinds, also interlaced and progressive ones, in the page and
+  behind it
+- Forms, history, and pages in UTF-8 and the encoding of Windows for western languages
+- Other processes load the files and decode the pictures, so the window does not stand still
+
 **Shell**
 - Pipes (`a | b`), background jobs (`a &`, `jobs`, `fg`, `kill`) and redirection (`<`, `>`,
   `>>`, `2>`)
@@ -244,12 +356,16 @@ but programs that use the stick get errors, and its directory has to be unmounte
 - Wildcards (`*`, `?`, `[a-z]`, `[!a-z]`), also for directories, as in `cp */*.txt /mnt`. If no file
   matches, the command does not run, as in zsh
 - Line editing, history, quoting, scripts, and Ctrl-C to stop a program
-- Commands: `cat`, `clear`, `cp`, `echo`, `grep`, `head`, `hello`, `ls`, `lsblk`, `mkdir`,
-  `mkfs`, `mount`, `mv`, `pwd`, `rm`, `rmdir`, `sleep`, `top`, `touch`, `umount`, `wc`. `cp -r`,
-  `mv` and `rm -r` work on whole directories
+- Commands: `cat`, `clear`, `cp`, `echo`, `grep`, `head`, `hello`, `ifconfig`, `ls`, `lsblk`,
+  `mkdir`, `mkfs`, `mount`, `mv`, `nc`, `netstat`, `ping`, `pwd`, `rm`, `rmdir`, `sleep`, `top`,
+  `touch`, `umount`, `wc`, `wget`. `cp -r`, `mv` and `rm -r` work on whole directories
 
 **Not there (yet)**
-- Networking, or more than one processor
+- More than one processor
+- IPv6, Wi-Fi, and other network cards
+- Older encryption than TLS 1.3, which some servers still need, and encryption for servers in inFlux
+- JavaScript, cookies, compressed pages, and pictures other than PNG and JPEG in the browser, and
+  letters other than Latin ones
 - NVMe disks, FAT12 and FAT16, and creating extended and logical partitions
 - Selecting text in a terminal, and choosing several files at once in the file manager
 - USB sound and so on, controllers older than USB 3 (EHCI, OHCI, UHCI), and noticing that a card is
@@ -277,12 +393,17 @@ After the next `make run`, `greet reader` prints `Hello, reader!`. There is no s
 library; [influx.h](user/include/influx.h) describes what programs can use instead. Files placed
 in `initramfs/` appear in the root directory of the running system.
 
+Programs that use the network need [network.h](user/include/network.h) as well. A small example is
+[nc.c](user/bin/nc.c). For encrypted connections there is [tls.h](user/include/tls.h), and to
+get files from web servers [http.h](user/include/http.h), which [wget.c](user/bin/wget.c) uses.
+
 Programs with a window use [gui.h](user/include/gui.h) as well, which has windows, buttons, text,
 icons and dialogs. A small example is the terminal, [terminal.c](user/bin/terminal.c).
 
 ## Testing
 
-The boot menu has self-tests for memory, the scheduler, the file system, disks and user space.
+The boot menu has self-tests for memory, the scheduler, the file system, disks, the network
+and user space.
 Each one prints `all passed`, which is easiest to see in QEMU's terminal, and then goes on to the
 desktop. The one for disks only uses a
 directory of its own, `influx-selftest`, on the first disk with FAT32, and removes it at the end.
@@ -299,14 +420,18 @@ reports it.
 | `src/proc` | threads, locks, processes, ELF loader, system calls |
 | `src/fs` | virtual and in-memory file system, mounting, ISO 9660, disk cache, pipes, messages |
 | `src/fs/fat32` | FAT32 |
-| `src/drivers` | serial port, screen, keyboard, mouse, consoles, clock, IDE, SATA, partitions |
+| `src/net` | network interfaces, ARP, IP, ICMP, UDP, TCP, DHCP and sockets |
+| `src/drivers` | serial port, screen, keyboard, mouse, consoles, clock, IDE, SATA, partitions, NE2000 |
 | `src/drivers/usb` | USB controllers, hubs, keyboards, mice and drives |
-| `src/kernel` | `kmain`, boot information, panics |
-| `src/lib` | strings, Unicode and formatted output |
+| `src/kernel` | `kmain`, boot information, random numbers, panics |
+| `src/lib` | strings, Unicode, formatted output and the cipher ChaCha20 |
 | `src/abi` | what the kernel and programs share: system calls, error numbers, structures |
 | `user/lib`, `user/include` | the library for programs |
 | `user/gui` | the library for programs with windows |
+| `user/tls` | the library for encrypted connections: ciphers, signatures, certificates and TLS |
+| `user/http` | the library for addresses and files on web servers |
 | `user/bin` | the programs, with the shell in `user/bin/sh` and the desktop in `user/bin/desktop` |
+| `user/bin/browser` | the web browser; `browser.h` describes its parts |
 | `initramfs` | other files for the root directory |
 | `limine.conf` | the boot menu |
 
@@ -319,8 +444,12 @@ own licenses:
   top of that file.
 - The fonts of the desktop in `user/gui/fonts.c` are Helvetica from the X Window System, by
   Adobe and Digital Equipment Corporation, also under the terms at the top of the file.
+- The fonts for web pages in `initramfs/usr/share/fonts` are Times, Helvetica and Courier from the
+  X Window System, by the same, under the terms in the `README` there.
 - The icons in `initramfs/usr/share/icons`, except for the logo of inFlux, are from the Tango
   Desktop Project, which has released them into the
   [public domain](https://commons.wikimedia.org/wiki/Tango_icons).
+- The list of trusted certificates in `initramfs/etc/ssl/certificates.pem` is the one of Mozilla, under
+  the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/).
 - Limine is downloaded during the build and is part of the finished image. If you pass on
   `build/influx.iso`, include its license, `third_party/limine/LICENSE`.

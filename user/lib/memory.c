@@ -2,13 +2,17 @@
 
 /*
  * malloc and free. Free blocks are in a list sorted by address, so that neighbours can be merged.
- * The first one that is large enough is used.
+ * The first one that is large enough is used. Large blocks are different: each has pages of its
+ * own, which the kernel gets back.
  */
 
 struct block {
     size_t size; /* with this header, a multiple of 16 */
-    struct block *next; /* only used while it is free */
+    struct block *next; /* while it is free. Otherwise, this is LARGE or NULL. */
 };
+
+#define LARGE      ((struct block *)1)
+#define LARGE_SIZE 0x40000ul /* with the header */
 
 _Static_assert(sizeof(struct block) == 16, "blocks have to stay aligned");
 
@@ -28,6 +32,10 @@ void free(void *pointer)
     if (!pointer)
         return;
     struct block *block = (struct block *)pointer - 1;
+    if (block->next == LARGE) {
+        system_call(SYS_SHRINK, (uint64_t)block, block->size, 0, 0);
+        return;
+    }
     struct block *below = NULL, *above = free_blocks;
     while (above && above < block) {
         below = above;
@@ -49,19 +57,16 @@ void free(void *pointer)
     }
 }
 
-/* Get more memory from the kernel, as a free block. */
-static bool grow(size_t size)
+/* Get more memory from the kernel, as a block of whole pages. */
+static struct block *grow(size_t size)
 {
-    if (size < MIN_GROWTH)
-        size = MIN_GROWTH;
     size = (size + 0xFFF) & ~0xFFFul;
     int64_t address = system_call(SYS_GROW, size, 0, 0, 0);
     if (address < 0)
-        return false;
+        return NULL;
     struct block *block = (struct block *)address;
     block->size = size;
-    free(block + 1);
-    return true;
+    return block;
 }
 
 static void *take(size_t size)
@@ -78,6 +83,7 @@ static void *take(size_t size)
         } else {
             *link = block->next;
         }
+        block->next = NULL;
         return block + 1;
     }
     return NULL;
@@ -88,8 +94,21 @@ void *malloc(size_t size)
     if (size > PTRDIFF_MAX / 2) /* this also keeps the sums from overflowing */
         return NULL;
     size = ((size + 15) & ~15ul) + sizeof(struct block);
+    if (size >= LARGE_SIZE) {
+        struct block *block = grow(size);
+        if (!block)
+            return NULL;
+        block->next = LARGE;
+        return block + 1;
+    }
     void *result = take(size);
-    if (!result && grow(size))
+    if (!result) {
+        struct block *block = grow(size > MIN_GROWTH ? size : MIN_GROWTH);
+        if (!block)
+            return NULL;
+        block->next = NULL;
+        free(block + 1);
         result = take(size);
+    }
     return result;
 }

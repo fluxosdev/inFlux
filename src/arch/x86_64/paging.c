@@ -154,6 +154,22 @@ uint64_t paging_unmap(uint64_t root, uint64_t virt)
     return phys;
 }
 
+void paging_free_table(uint64_t root, uint64_t virt)
+{
+    uint64_t *entry = find_entry(root, virt, LEVEL_PD, false, false);
+    if (!entry || !(*entry & PTE_PRESENT) || *entry & PTE_LARGE)
+        return;
+    uint64_t phys = *entry & PTE_ADDRESS;
+    const uint64_t *table = phys_to_virt(phys);
+    for (int i = 0; i < TABLE_ENTRIES; i++) {
+        if (table[i] & PTE_PRESENT)
+            return;
+    }
+    *entry = 0;
+    invlpg(virt); /* this is also about the entries of upper tables that the CPU has kept */
+    pmm_free(phys);
+}
+
 bool paging_translate(uint64_t root, uint64_t virt, uint64_t *phys, unsigned *flags)
 {
     const uint64_t *table = phys_to_virt(root);

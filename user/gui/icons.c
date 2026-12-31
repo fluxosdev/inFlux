@@ -33,6 +33,7 @@ static const char *const file_names[ICON_COUNT] = {
     [ICON_FOLDER] = "folder",
     [ICON_DISK] = "drive-harddisk",
     [ICON_MONITOR] = "utilities-system-monitor",
+    [ICON_NETWORK] = "network-workgroup",
     [ICON_REMOVABLE] = "drive-removable-media",
     [ICON_DISC] = "media-optical",
     [ICON_PROGRAM] = "application-x-executable",
@@ -41,6 +42,9 @@ static const char *const file_names[ICON_COUNT] = {
     [ICON_WARNING] = "dialog-warning",
     [ICON_ERROR] = "dialog-error",
     [ICON_LOGO] = "influx-logo",
+    [ICON_BROWSER] = "internet-web-browser",
+    [ICON_FORWARD] = "go-next",
+    [ICON_STOP] = "process-stop",
 };
 
 static const int sizes[ICON_SIZES] = { 16, 24, 32, 48 };
