@@ -422,6 +422,22 @@ static int64_t sys_partition_delete(uint64_t user_partition)
     return error ? error : delete_partition(partition);
 }
 
+static int64_t sys_boot_code(uint64_t user_disk, uint64_t user_code, uint64_t size)
+{
+    char disk[DISK_NAME_SIZE];
+    int error = get_disk_name(user_disk, disk);
+    if (error)
+        return error;
+    if (size > MAX_BOOT_CODE_SIZE)
+        return -EINVAL;
+    void *code = kmalloc(size);
+    if (!code)
+        return -ENOMEM;
+    error = copy_from_user(code, user_code, size) ? write_boot_code(disk, code, size) : -EFAULT;
+    kfree(code);
+    return error;
+}
+
 /* --- Consoles -------------------------------------------------------------- */
 
 /* Returns 0 if the file is a console. */
@@ -1116,6 +1132,8 @@ static int64_t dispatch(uint64_t number, const uint64_t *arguments)
         return sys_network_configure(arguments[0], arguments[1]);
     case SYS_RANDOM:
         return sys_random(arguments[0], arguments[1]);
+    case SYS_BOOT_CODE:
+        return sys_boot_code(arguments[0], arguments[1], arguments[2]);
     default:
         return -ENOSYS;
     }

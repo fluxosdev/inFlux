@@ -52,3 +52,18 @@ struct disk_info {
 
 /* For SYS_FORMAT and SYS_PARTITION_CREATE: erase the disk even if there is something on it. */
 #define FORMAT_ERASE 1
+
+/* Also for SYS_PARTITION_CREATE: give the disk a new table, a GPT, even if it has one already. All
+ * of its partitions are lost, so if there is anything on the disk, this needs FORMAT_ERASE too. */
+#define PARTITION_NEW_TABLE 2
+
+/* And what the partition is for, if it is not just for files. This is only possible with a GPT. */
+#define PARTITION_BOOT_CODE 4 /* for SYS_BOOT_CODE */
+#define PARTITION_SYSTEM    8 /* where the firmware (UEFI) looks for what it can start */
+
+/* For SYS_BOOT_CODE. The code starts with what is for the first sector of the disk, from which the
+ * firmware (BIOS) starts it. Of that, only the first part is used, as the partition table is in the
+ * same sector. The rest goes to the start of the partition for it. */
+#define BOOT_SECTOR_SIZE   512
+#define BOOT_SECTOR_CODE   440
+#define MAX_BOOT_CODE_SIZE 0x100000

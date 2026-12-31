@@ -632,7 +632,7 @@ static void test_gpt(uint32_t sector_size)
     CHECK(create_partition("ram", MIB, 999 * MIB, 0) == -ENOSPC);
     CHECK(create_partition("ram", MIB, 0, 0) == -EINVAL);
     CHECK(create_partition("ram", MIB + 1, MIB, 0) == -EINVAL);
-    CHECK(create_partition("ram", MIB, MIB, 2) == -EINVAL && disk->count == 0);
+    CHECK(create_partition("ram", MIB, MIB, 16) == -EINVAL && disk->count == 0);
     CHECK(get_info("ram")->table == TABLE_NONE);
     CHECK(create_partition("ram", MIB, 400 * MIB, 0) == 0);
     CHECK(get_info("ram")->table == TABLE_GPT && has_partition("ram1", MIB, 400 * MIB));
@@ -691,6 +691,70 @@ static void test_gpt(uint32_t sector_size)
     destroy_sparse_disk(disk);
 }
 
+/* What the installer needs. */
+static void test_boot_code(uint32_t sector_size)
+{
+    struct sparse_disk *disk = create_sparse_disk(1000 * MIB, sector_size);
+    struct block_device *device = &disk->device;
+    const int boot_code = PARTITION_BOOT_CODE;
+    static uint8_t code[BOOT_SECTOR_SIZE + 5000], before[4096], sector[2 * 4096];
+    char name[DISK_NAME_SIZE];
+    for (size_t i = 0; i < sizeof(code); i++)
+        code[i] = (uint8_t)(i % 251 + 1);
+
+    /* A new table replaces the old one, but only if that is really wanted. */
+    CHECK(create_partition("ram", MIB, 400 * MIB, 0) == 0);
+    CHECK(create_partition("ram", 401 * MIB, 10 * MIB, 0) == 0);
+    CHECK(write_boot_code("ram", code, sizeof(code)) == -ENODEV);
+    CHECK(create_partition("ram", 2 * MIB, MIB, PARTITION_NEW_TABLE) == -ENOTEMPTY);
+    CHECK(create_partition("ram", 2 * MIB, 999 * MIB, PARTITION_NEW_TABLE | FORMAT_ERASE) ==
+          -ENOSPC);
+    CHECK(is_known("ram1") && is_known("ram2"));
+    CHECK(create_partition("ram", 2 * MIB, MIB, boot_code | PARTITION_SYSTEM) == -EINVAL);
+    CHECK(format_disk("ram1", "", 0) == 0 && mount_disk("ram1", "/ram", 0) == 0);
+    CHECK(create_partition("ram", 2 * MIB, MIB, PARTITION_NEW_TABLE | FORMAT_ERASE) == -EBUSY);
+    CHECK(unmount("/ram") == 0);
+    CHECK(create_partition("ram", 2 * MIB, 4096, boot_code | PARTITION_NEW_TABLE | FORMAT_ERASE) ==
+          0);
+    CHECK(has_partition("ram1", 2 * MIB, 4096) && !is_known("ram2"));
+    CHECK(write_boot_code("ram", code, sizeof(code)) == -ENOSPC);
+    CHECK(create_partition("ram", 2 * MIB, MIB, boot_code | PARTITION_NEW_TABLE | FORMAT_ERASE) ==
+          0);
+    CHECK(create_partition("ram", 3 * MIB, 400 * MIB, PARTITION_SYSTEM) == 0);
+
+    /* Every partition has an id. */
+    struct block_device *partition = NULL;
+    for (unsigned i = 0; !partition || strcmp(partition->name, "ram2") != 0; i++) {
+        block_put(partition);
+        partition = block_get(i);
+        CHECK(partition);
+    }
+    CHECK(block_find_id(partition->id, name) && strcmp(name, "ram2") == 0);
+    static uint8_t id[PARTITION_ID_SIZE];
+    memcpy(id, partition->id, sizeof(id));
+    block_put(partition);
+    id[0] ^= 1;
+    CHECK(!block_find_id(id, name));
+
+    /* The code goes around the table, which stays as it is, and into the partition. */
+    CHECK(write_boot_code("ram", code, BOOT_SECTOR_SIZE) == -EINVAL);
+    CHECK(write_boot_code("ram", code, MAX_BOOT_CODE_SIZE + 1) == -EINVAL);
+    CHECK(write_boot_code("ram1", code, sizeof(code)) == -EINVAL);
+    CHECK(sparse_read(device, 0, before, 1) == 0);
+    CHECK(write_boot_code("ram", code, sizeof(code)) == 0);
+    CHECK(sparse_read(device, 0, sector, 1) == 0);
+    CHECK(memcmp(sector, code, BOOT_SECTOR_CODE) == 0);
+    CHECK(memcmp(sector + BOOT_SECTOR_CODE, before + BOOT_SECTOR_CODE,
+                 sector_size - BOOT_SECTOR_CODE) == 0);
+    CHECK(sparse_read(device, 2 * MIB / sector_size, sector, 8192 / sector_size) == 0);
+    CHECK(memcmp(sector, code + BOOT_SECTOR_SIZE, sizeof(code) - BOOT_SECTOR_SIZE) == 0);
+    CHECK(sector[sizeof(code) - BOOT_SECTOR_SIZE] == 0);
+    block_remove(device);
+    block_register(device);
+    CHECK(has_partition("ram1", 2 * MIB, MIB) && has_partition("ram2", 3 * MIB, 400 * MIB));
+    destroy_sparse_disk(disk);
+}
+
 static void write_mbr(struct sparse_disk *disk, uint64_t number, const uint32_t entries[4][4])
 {
     uint8_t sector[512] = { [510] = 0x55, [511] = 0xAA };
@@ -731,6 +795,15 @@ static void test_mbr(void)
     CHECK(has_partition("ram2", 100 * MIB, 100 * MIB));
     CHECK(has_partition("ram1", MIB, 10 * MIB) && has_partition("ram4", 200 * MIB, 100 * MIB));
 
+    /* This kind of table has no partitions for boot code, but can be replaced. */
+    CHECK(delete_partition("ram4") == 0);
+    CHECK(create_partition("ram", 200 * MIB, MIB, PARTITION_BOOT_CODE) == -EINVAL);
+    static const uint8_t code[BOOT_SECTOR_SIZE + 1];
+    CHECK(write_boot_code("ram", code, sizeof(code)) == -ENODEV);
+    CHECK(create_partition("ram", MIB, MIB, PARTITION_BOOT_CODE | PARTITION_NEW_TABLE |
+                                            FORMAT_ERASE) == 0);
+    CHECK(get_info("ram")->table == TABLE_GPT && has_partition("ram1", MIB, MIB));
+
     /* Without entries it does not count as a table. */
     write_mbr(disk, 0, none);
     block_remove(&disk->device);
@@ -745,6 +818,8 @@ static void test_partitions(void)
     CHECK(vfs_mkdir("/ram") == 0);
     test_gpt(512);
     test_gpt(4096);
+    test_boot_code(512);
+    test_boot_code(4096);
     test_mbr();
     CHECK(vfs_remove("/ram") == 0);
     kprintf("disktest: partitions ok\n");

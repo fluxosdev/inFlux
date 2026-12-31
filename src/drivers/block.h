@@ -13,6 +13,8 @@
 
 struct block_device;
 
+#define PARTITION_ID_SIZE 16
+
 /* What the driver of a disk implements. */
 struct block_operations {
     /* Transfer whole sectors. They exist, and writing is only asked for if it is possible. */
@@ -45,6 +47,7 @@ struct block_device {
     /* Only for a partition. */
     struct block_device *disk; /* the one it is on */
     uint64_t first_sector;
+    uint8_t id[PARTITION_ID_SIZE]; /* no other one has the same; all zero if it has none */
 
     /* Protected by the lock in block.c. */
     bool open;
@@ -67,9 +70,12 @@ void block_remove_partitions(struct block_device *disk);
 /* Look for partitions again on a disk that the caller has opened. */
 void block_find_partitions(struct block_device *disk);
 
-/* For the code that looks for partitions: add one to the disk. */
+/* For the code that looks for partitions: add one to the disk. The id can be NULL. */
 void block_add_partition(struct block_device *disk, unsigned number, uint64_t first_sector,
-                         uint64_t sectors);
+                         uint64_t sectors, const uint8_t id[PARTITION_ID_SIZE]);
+
+/* Get the name of the partition with this id. Returns false if there is none. */
+bool block_find_id(const uint8_t id[PARTITION_ID_SIZE], char name[DISK_NAME_SIZE]);
 
 /* Get a reference to one of the disks and partitions, in the order in which they were added, or
  * NULL at the end. */

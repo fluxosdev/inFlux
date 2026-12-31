@@ -18,7 +18,7 @@ static const struct file_system *const file_systems[] = {
 };
 
 struct mount {
-    struct inode *covered; /* the directory whose place it takes */
+    struct inode *covered; /* the directory whose place it takes, or NULL for the root of all */
     struct inode *root;
     struct block_device *device;           /* these two are NULL if it is only a directory */
     const struct file_system *file_system;
@@ -98,7 +98,7 @@ bool mount_is_in_use(struct inode *inode)
     if (inode->type != INODE_DIRECTORY)
         return false;
     for (const struct mount *mount = mounts; mount; mount = mount->next) {
-        if (mount->root == inode || is_below(mount->covered, inode))
+        if (mount->root == inode || (mount->covered && is_below(mount->covered, inode)))
             return true;
     }
     return false;
@@ -131,9 +131,9 @@ static int find_covered(const char *path, struct inode **result)
     return error;
 }
 
-/* Takes over the reference to the root if it succeeds. */
+/* Takes over the reference to the root if it succeeds. The path "/" is only for the first one. */
 static int add_mount(struct inode *root, const char *path, struct block_device *device,
-                     const struct file_system *file_system)
+                     const struct file_system *file_system, bool is_first)
 {
     if (strlen(path) >= PATH_MAX)
         return -ENAMETOOLONG;
@@ -144,7 +144,7 @@ static int add_mount(struct inode *root, const char *path, struct block_device *
     strcpy(mount->path, path);
 
     mutex_lock(&changing);
-    int error = find_covered(path, &mount->covered);
+    int error = is_first ? 0 : find_covered(path, &mount->covered);
     if (!error) {
         uint64_t flags = spin_lock(&lock);
         mount->next = mounts;
@@ -157,7 +157,7 @@ static int add_mount(struct inode *root, const char *path, struct block_device *
     return error;
 }
 
-int mount_disk(const char *name, const char *path, int flags)
+static int mount_device(const char *name, const char *path, int flags, bool is_first)
 {
     static uint64_t last_id; /* ids of the first file system in memory start at 0 */
     if (flags & ~MOUNT_READ_ONLY)
@@ -176,18 +176,34 @@ int mount_disk(const char *name, const char *path, int flags)
     } while (error == -EMEDIUMTYPE && ++i < sizeof(file_systems) / sizeof(file_systems[0]));
 
     if (!error) {
-        error = add_mount(root, path, device, file_systems[i]);
+        if (is_first) /* the VFS has a reference of its own */
+            inode_get(root);
+        error = add_mount(root, path, device, file_systems[i], is_first);
+        if (error && is_first)
+            inode_put(root);
         if (error)
             inode_put(root);
+        else if (is_first)
+            vfs_mount_root(root);
     }
     if (error)
         block_close(device);
     return error;
 }
 
+int mount_disk(const char *name, const char *path, int flags)
+{
+    return mount_device(name, path, flags, false);
+}
+
+int mount_root_disk(const char *name)
+{
+    return mount_device(name, "/", 0, true);
+}
+
 int mount_directory(struct inode *directory, const char *path)
 {
-    int error = add_mount(directory, path, NULL, NULL);
+    int error = add_mount(directory, path, NULL, NULL, false);
     if (error)
         inode_put(directory);
     return error;

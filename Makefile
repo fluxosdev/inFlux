@@ -3,6 +3,8 @@
 #   make            build build/influx.iso
 #   make run        boot it in QEMU (BIOS), COM1 on this terminal, with disk.img as hard disk
 #   make run-uefi   boot it in QEMU through OVMF
+#   make run-disk       boot what has been installed on disk.img, without the CD
+#   make run-disk-uefi  the same through OVMF
 #   make debug      like `run`, but wait for GDB on localhost:1234
 #   make clean      remove build output, but not disk.img
 #   make distclean  also remove the downloaded Limine files
@@ -124,7 +126,7 @@ LDFLAGS   := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 --build-id=
 # has to show that. There always is a USB controller, so that devices can be added while it runs.
 # The tablet is a mouse that knows where it is, so the pointer can leave the window of QEMU. The
 # network card is an NE2000, behind a router that QEMU simulates, so no rights are needed for it.
-QEMUFLAGS := -M $(MACHINE) -m 256M -serial stdio -cdrom $(ISO) -boot d \
+QEMUFLAGS := -M $(MACHINE) -m 256M -serial stdio \
 	-drive file=$(DISK),format=raw,if=ide,index=0,media=disk -rtc base=localtime \
 	-device qemu-xhci -device usb-tablet -nic $(NIC)
 ifneq ($(USB),)
@@ -135,6 +137,7 @@ ifneq ($(NVME),)
 QEMUFLAGS += -drive file=$(NVME),format=raw,if=none,id=flash \
 	-device nvme,drive=flash,serial=influx
 endif
+QEMU_CD    := -cdrom $(ISO) -boot d
 QEMU_EXTRA ?=
 
 # --- Kernel ------------------------------------------------------------------
@@ -164,6 +167,10 @@ $(USER_BUILD)/%.c.o: %.c Makefile $(PROTOCOL_STAMP)
 $(USER_BUILD)/%.asm.o: %.asm Makefile
 	@mkdir -p $(@D)
 	$(NASM) $(NASMFLAGS) $< -o $@
+
+# The part of Limine that a BIOS starts from a hard disk only comes as a C array.
+$(USER_BUILD)/user/bin/install.c.o: $(LIMINE_STAMP)
+$(USER_BUILD)/user/bin/install.c.o: USER_CFLAGS += -isystem $(LIMINE_DIR)
 
 .SECONDEXPANSION:
 $(USER_BINARIES): $(USER_BUILD)/bin/%: \
@@ -213,12 +220,15 @@ $(LIMINE_TOOL): $(LIMINE_STAMP)
 
 # --- Initial files -----------------------------------------------------------
 
-# The root directory consists of everything below initramfs/, plus the programs in /bin.
+# The root directory consists of everything below initramfs/, plus the programs in /bin, and what the
+# installer needs in /boot to make a disk start inFlux: the kernel and the boot loader.
 # Owners, timestamps and order are fixed so that the same files always give the same archive.
-$(INITRAMFS): $(INITRAMFS_FILES) $(USER_BINARIES) Makefile
+$(INITRAMFS): $(INITRAMFS_FILES) $(USER_BINARIES) $(KERNEL) $(LIMINE_STAMP) Makefile
 	rm -rf $(ROOTFS)
 	mkdir -p $(ROOTFS)/bin $(ROOTFS)/mnt $(ROOTFS)/tmp
 	cp -r initramfs/. $(ROOTFS)/
+	cp $(KERNEL) $(ROOTFS)/boot/
+	cp $(LIMINE_DIR)/limine-bios.sys $(LIMINE_DIR)/BOOTX64.EFI $(ROOTFS)/boot/limine/
 	for program in $(USER_PROGRAMS); do \
 		$(STRIP) -o $(ROOTFS)/bin/$$program $(USER_BUILD)/bin/$$program || exit 1; \
 	done
@@ -250,16 +260,23 @@ $(ISO): $(KERNEL) $(INITRAMFS) limine.conf $(LIMINE_STAMP) $(LIMINE_TOOL)
 $(sort $(DISK) $(USB) $(NVME)):
 	PATH="$$PATH:/usr/sbin:/sbin" mkfs.vfat -F 32 -n INFLUX -C $@ 524288
 
-.PHONY: run run-uefi debug
+.PHONY: run run-uefi run-disk run-disk-uefi debug
 run: $(ISO) | $(DISK) $(USB) $(NVME)
-	$(QEMU) $(QEMUFLAGS) $(QEMU_EXTRA)
+	$(QEMU) $(QEMUFLAGS) $(QEMU_CD) $(QEMU_EXTRA)
 
 run-uefi: $(ISO) | $(DISK) $(USB) $(NVME)
+	$(QEMU) $(QEMUFLAGS) $(QEMU_CD) -bios $(OVMF) $(QEMU_EXTRA)
+
+# These start what is on the disk, so it does not matter whether the image is up to date.
+run-disk: | $(DISK) $(USB) $(NVME)
+	$(QEMU) $(QEMUFLAGS) $(QEMU_EXTRA)
+
+run-disk-uefi: | $(DISK) $(USB) $(NVME)
 	$(QEMU) $(QEMUFLAGS) -bios $(OVMF) $(QEMU_EXTRA)
 
 debug: $(ISO) | $(DISK) $(USB) $(NVME)
 	@echo "Attach with: gdb $(KERNEL) -ex 'target remote :1234'"
-	$(QEMU) $(QEMUFLAGS) -no-reboot -s -S $(QEMU_EXTRA)
+	$(QEMU) $(QEMUFLAGS) $(QEMU_CD) -no-reboot -s -S $(QEMU_EXTRA)
 
 # --- Cleaning ----------------------------------------------------------------
 

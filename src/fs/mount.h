@@ -36,6 +36,10 @@ int mount_disk(const char *device, const char *path, int flags);
  * directory that a process works in. */
 int unmount(const char *path);
 
+/* Mount a disk as the root directory of everything, before there is another one. It stays there, so
+ * unmounting it fails with -EBUSY. */
+int mount_root_disk(const char *device);
+
 /* Mount a directory that already is part of a file system in a second place, taking over the
  * caller's reference. */
 int mount_directory(struct inode *directory, const char *path);

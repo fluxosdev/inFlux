@@ -118,6 +118,7 @@ void action_editor(struct window *window);
 void action_disks(struct window *window);
 void action_network(struct window *window);
 void action_processes(struct window *window);
+void action_install(struct window *window);
 void action_shut_down(struct window *window);
 void action_restart(struct window *window);
 

@@ -30,6 +30,8 @@ static bool copy_contents(struct copier *copier, int from, int to)
         int error = write_all(to, copier->buffer, (size_t)count);
         if (error)
             return fail(copier, copier->target, error);
+        if (copier->progress)
+            copier->progress((size_t)count);
     }
     return count == 0 || fail(copier, copier->source, (int)count);
 }

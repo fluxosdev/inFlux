@@ -94,6 +94,8 @@ enum syscall_number {
 
     SYS_SHRINK, /* (void *start, size_t size), which gives back whole pages from SYS_GROW. Their
                  * addresses are not used again. */
+
+    SYS_BOOT_CODE, /* (const char *disk, const void *code, size_t size); see disk.h */
 };
 
 /* Enough for some keys. */

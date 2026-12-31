@@ -88,7 +88,7 @@ int format_disk(const char *name, const char *label, int flags)
 
 /* --- Partitions ------------------------------------------------------------ */
 
-/* Give a disk without a partition table a new one, if a partition in this place will fit. */
+/* Give a disk a new partition table, if a partition in this place will fit. */
 static int prepare_table(struct block_device *disk, uint64_t first, uint64_t count, int flags)
 {
     int error = partitions_check_new(disk, first, count);
@@ -107,7 +107,10 @@ static int prepare_table(struct block_device *disk, uint64_t first, uint64_t cou
 
 int create_partition(const char *name, uint64_t start, uint64_t size, int flags)
 {
-    if (flags & ~FORMAT_ERASE)
+    enum partition_kind kind = flags & PARTITION_BOOT_CODE ? KIND_BOOT_CODE
+                             : flags & PARTITION_SYSTEM ? KIND_SYSTEM : KIND_FILES;
+    if (flags & ~(FORMAT_ERASE | PARTITION_NEW_TABLE | PARTITION_BOOT_CODE | PARTITION_SYSTEM) ||
+        (flags & PARTITION_BOOT_CODE && flags & PARTITION_SYSTEM))
         return -EINVAL;
     struct block_device *disk;
     int error = block_open(name, &disk);
@@ -118,10 +121,10 @@ int create_partition(const char *name, uint64_t start, uint64_t size, int flags)
         error = -EINVAL;
     else if (disk->read_only)
         error = -EROFS;
-    else if (disk->table == TABLE_NONE)
+    else if (disk->table == TABLE_NONE || flags & PARTITION_NEW_TABLE)
         error = prepare_table(disk, first, count, flags);
     if (!error)
-        error = partitions_add(disk, first, count);
+        error = partitions_add(disk, first, count, kind);
     if (!disk->disk && !disk->read_only)
         block_find_partitions(disk);
     block_close(disk);
@@ -157,6 +160,52 @@ int delete_partition(const char *name)
     error = disk->read_only ? -EROFS : partitions_remove(disk, number);
     if (!disk->read_only)
         block_find_partitions(disk);
+    block_close(disk);
+    return error;
+}
+
+/* --- Boot code ------------------------------------------------------------- */
+
+/* Write to the start of a part of the disk, and keep what is behind it. */
+static int write_start(struct block_device *disk, uint64_t offset, const void *data, size_t size)
+{
+    size_t whole = (size + disk->sector_size - 1) / disk->sector_size * disk->sector_size;
+    uint8_t *buffer = kmalloc(whole);
+    if (!buffer)
+        return -ENOMEM;
+    int error = block_read(disk, offset, buffer, whole);
+    if (!error) {
+        memcpy(buffer, data, size);
+        error = block_write(disk, offset, buffer, whole);
+    }
+    kfree(buffer);
+    return error ? error : block_flush(disk);
+}
+
+int write_boot_code(const char *name, const void *code, size_t size)
+{
+    if (size <= BOOT_SECTOR_SIZE || size > MAX_BOOT_CODE_SIZE)
+        return -EINVAL;
+    size_t rest = size - BOOT_SECTOR_SIZE;
+    struct block_device *disk;
+    int error = block_open(name, &disk);
+    if (error)
+        return error;
+    uint64_t first = 0, count = 0;
+    if (disk->disk)
+        error = -EINVAL;
+    else if (disk->read_only)
+        error = -EROFS;
+    else
+        error = partitions_find_boot_code(disk, &first, &count);
+    if (!error && count < (rest + disk->sector_size - 1) / disk->sector_size)
+        error = -ENOSPC;
+    /* The first sector comes last, as it needs the others. */
+    if (!error)
+        error = write_start(disk, first * disk->sector_size,
+                            (const uint8_t *)code + BOOT_SECTOR_SIZE, rest);
+    if (!error)
+        error = write_start(disk, 0, code, BOOT_SECTOR_CODE);
     block_close(disk);
     return error;
 }

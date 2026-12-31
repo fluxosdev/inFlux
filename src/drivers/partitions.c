@@ -96,7 +96,8 @@ static bool read_sector(struct search *search, uint64_t sector)
 
 /* Add a partition, unless it cannot be right: file systems rely on not getting in each other's
  * way. */
-static void add(struct search *search, unsigned number, uint64_t first, uint64_t count)
+static void add(struct search *search, unsigned number, uint64_t first, uint64_t count,
+                const uint8_t *id)
 {
     uint64_t sectors = search->disk->sectors;
     bool valid = first > 0 && count > 0 && first < sectors && count <= sectors - first &&
@@ -112,7 +113,7 @@ static void add(struct search *search, unsigned number, uint64_t first, uint64_t
     search->found[search->found_count].first = first;
     search->found[search->found_count].count = count;
     search->found_count++;
-    block_add_partition(search->disk, number, first, count);
+    block_add_partition(search->disk, number, first, count, id);
 }
 
 static bool is_extended(uint8_t type)
@@ -135,7 +136,7 @@ static void find_logical(struct search *search, uint64_t extended)
             return;
         const struct mbr_entry logical = mbr->entries[0], next = mbr->entries[1];
         if (logical.type != 0)
-            add(search, number++, table + logical.first_sector, logical.sectors);
+            add(search, number++, table + logical.first_sector, logical.sectors, NULL);
         if (!is_extended(next.type) || next.first_sector == 0)
             return;
         table = extended + next.first_sector;
@@ -232,7 +233,8 @@ static bool find_gpt(struct search *search)
     for (unsigned i = 0; i < gpt.header.entry_count && i < MAX_GPT_ENTRIES; i++) {
         const struct gpt_entry *entry = entry_of(&gpt, i);
         if (is_used(entry))
-            add(search, i + 1, entry->first_sector, entry->last_sector - entry->first_sector + 1);
+            add(search, i + 1, entry->first_sector, entry->last_sector - entry->first_sector + 1,
+                entry->id);
     }
     kfree(gpt.entries);
     return true;
@@ -274,7 +276,7 @@ static void find(struct search *search)
             search->disk->table = TABLE_MBR;
         /* One that starts with the table itself stands for the whole disk. */
         if (entry->type != 0 && entry->first_sector != 0 && !is_extended(entry->type))
-            add(search, i + 1, entry->first_sector, entry->sectors);
+            add(search, i + 1, entry->first_sector, entry->sectors, NULL);
     }
     for (unsigned i = 0; i < MBR_ENTRIES; i++) {
         if (is_extended(mbr.entries[i].type) && mbr.entries[i].first_sector != 0)
@@ -376,11 +378,22 @@ static void make_id(uint8_t id[16])
     id[8] = (uint8_t)((id[8] & 0x3F) | 0x80);
 }
 
-static int add_to_gpt(struct block_device *disk, uint64_t first, uint64_t count)
-{
+/* The types of partitions. */
+static const uint8_t gpt_types[][16] = {
     /* "Basic data", which is what FAT32 is used with. */
-    static const uint8_t type[16] = { 0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44,
-                                      0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7 };
+    [KIND_FILES] = { 0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44,
+                          0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7 },
+    /* The "BIOS boot partition". */
+    [KIND_BOOT_CODE] = { 'H', 'a', 'h', '!', 'I', 'd', 'o', 'n',
+                                   't', 'N', 'e', 'e', 'd', 'E', 'F', 'I' },
+    /* The "EFI system partition". */
+    [KIND_SYSTEM] = { 0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11,
+                                0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B },
+};
+
+static int add_to_gpt(struct block_device *disk, uint64_t first, uint64_t count,
+                      enum partition_kind kind)
+{
     struct gpt gpt;
     int error = read_any_gpt(disk, &gpt);
     if (error)
@@ -399,7 +412,7 @@ static int add_to_gpt(struct block_device *disk, uint64_t first, uint64_t count)
         error = -ENOSPC;
     if (!error) {
         memset(free_entry, 0, gpt.header.entry_size);
-        memcpy(free_entry->type, type, sizeof(type));
+        memcpy(free_entry->type, gpt_types[kind], sizeof(free_entry->type));
         make_id(free_entry->id);
         free_entry->first_sector = first;
         free_entry->last_sector = last;
@@ -421,6 +434,30 @@ static int remove_from_gpt(struct block_device *disk, unsigned number)
     } else {
         memset(entry_of(&gpt, number - 1), 0, gpt.header.entry_size);
         error = write_gpt(disk, &gpt);
+    }
+    kfree(gpt.entries);
+    return error;
+}
+
+int partitions_find_boot_code(struct block_device *disk, uint64_t *first, uint64_t *count)
+{
+    if (disk->table != TABLE_GPT)
+        return -ENODEV;
+    struct gpt gpt;
+    int error = read_any_gpt(disk, &gpt);
+    if (error)
+        return error;
+    error = -ENODEV;
+    for (unsigned i = 0; i < gpt.header.entry_count && i < MAX_GPT_ENTRIES && error; i++) {
+        const struct gpt_entry *entry = entry_of(&gpt, i);
+        if (memcmp(entry->type, gpt_types[KIND_BOOT_CODE], sizeof(entry->type)) != 0 ||
+            entry->first_sector < gpt.header.first_usable ||
+            entry->last_sector > gpt.header.last_usable ||
+            entry->first_sector > entry->last_sector)
+            continue;
+        *first = entry->first_sector;
+        *count = entry->last_sector - entry->first_sector + 1;
+        error = 0;
     }
     kfree(gpt.entries);
     return error;
@@ -591,15 +628,16 @@ static int change_mbr(struct block_device *disk, uint64_t first, uint64_t count,
     return error;
 }
 
-int partitions_add(struct block_device *disk, uint64_t first, uint64_t count)
+int partitions_add(struct block_device *disk, uint64_t first, uint64_t count,
+                   enum partition_kind kind)
 {
     if (first == 0 || count == 0)
         return -EINVAL;
     if (first >= disk->sectors || count > disk->sectors - first)
         return -ENOSPC;
     switch (disk->table) {
-    case TABLE_GPT: return add_to_gpt(disk, first, count);
-    case TABLE_MBR: return change_mbr(disk, first, count, 0);
+    case TABLE_GPT: return add_to_gpt(disk, first, count, kind);
+    case TABLE_MBR: return kind == KIND_FILES ? change_mbr(disk, first, count, 0) : -EINVAL;
     default:        return -EINVAL;
     }
 }

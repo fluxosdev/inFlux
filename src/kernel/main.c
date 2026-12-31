@@ -1,5 +1,6 @@
 #include <stdint.h>
 
+#include "abi/errno.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/idt.h"
@@ -21,6 +22,7 @@
 #include "fs/disktest.h"
 #include "fs/fstest.h"
 #include "fs/initramfs.h"
+#include "fs/mount.h"
 #include "fs/tmpfs.h"
 #include "fs/vfs.h"
 #include "kernel/boot.h"
@@ -41,6 +43,8 @@
 
 _Noreturn void kmain(void); /* called from entry.asm */
 
+#define ROOT_TIMEOUT 10000 /* milliseconds to wait for the disk with the root directory */
+
 static struct boot_info boot;
 
 static void on_breakpoint(struct interrupt_frame *frame)
@@ -48,7 +52,8 @@ static void on_breakpoint(struct interrupt_frame *frame)
     kprintf("idt: breakpoint at %016lx, resuming\n", frame->rip);
 }
 
-static void mount_root(void)
+/* The files are in an archive that has been loaded together with the kernel, and stay in memory. */
+static void unpack_root(void)
 {
     struct inode *root = tmpfs_create();
     if (!root)
@@ -71,6 +76,33 @@ static void find_devices(void)
     block_put(disk);
     net_init();
     ne2000_init();
+}
+
+/* The files are on the partition that the kernel has been loaded from. */
+static void mount_root(void)
+{
+    static const uint8_t none[PARTITION_ID_SIZE];
+    if (memcmp(boot.partition_id, none, sizeof(none)) == 0)
+        panic("There is no initramfs.tar beside the kernel, and no GPT partition with files");
+    char name[DISK_NAME_SIZE];
+    uint64_t end = timer_ticks() + ROOT_TIMEOUT;
+    while (!block_find_id(boot.partition_id, name)) {
+        if (timer_ticks() >= end)
+            panic("Cannot find the partition that inFlux was started from. Is there a driver?");
+        thread_pause(100); /* a USB disk can take some time */
+    }
+    int error = mount_root_disk(name);
+    if (error)
+        panic("Cannot mount %s, which has the files of inFlux (error %d)", name, -error);
+    kprintf("vfs: the root directory is on %s\n", name);
+
+    /* What is there is not worth keeping, and would only wear out the disk. */
+    error = vfs_mkdir("/tmp");
+    struct inode *temporary = tmpfs_create();
+    if (!error || error == -EEXIST)
+        error = temporary ? mount_directory(temporary, "/tmp") : -ENOMEM;
+    if (error)
+        kprintf("vfs: /tmp stays on the disk (error %d)\n", -error);
 }
 
 /* Start the first program, and wait for it forever. */
@@ -137,8 +169,11 @@ _Noreturn void kmain(void)
     random_init();
     interrupts_enable();
 
-    mount_root();
+    if (boot.initramfs_address)
+        unpack_root();
     find_devices();
+    if (!boot.initramfs_address)
+        mount_root();
 
     schedtest_run(boot.cmdline);
     fstest_run(boot.cmdline);

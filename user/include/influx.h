@@ -115,9 +115,14 @@ int format_disk(const char *disk, const char *label, int flags);
 /* Create a partition, whose place is given in bytes, or delete one. Both fail with -EBUSY while
  * anything on the disk is mounted. The first one fails with -EEXIST if another partition is in the
  * way, and with -ENOSPC if there can be none in this place, or no further one. If the disk has no
- * partition table, it is erased to get one, for which the flags work as above. */
+ * partition table, it is erased to get one, for which the flags work as above. There are others in
+ * abi/disk.h. */
 int create_partition(const char *disk, uint64_t start, uint64_t size, int flags);
 int delete_partition(const char *partition);
+
+/* Make a computer with a BIOS start this code from a disk; see abi/disk.h. Fails with -ENODEV if the
+ * disk has no partition for it, and with -EBUSY while anything on the disk is mounted. */
+int write_boot_code(const char *disk, const void *code, size_t size);
 
 /* Write everything. Returns 0 on success. */
 int write_all(int fd, const void *buffer, size_t count);

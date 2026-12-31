@@ -51,6 +51,7 @@ commands. The terminal that you started QEMU from only shows the messages of the
 | `make run USB=stick.img` | the same with a [USB stick](#usb) |
 | `make run NIC=none` | the same without a [network](#network) |
 | `make run-uefi` | boot it through UEFI (needs the package `ovmf`) |
+| `make run-disk`, `make run-disk-uefi` | start what has been [installed](#installing) on the disk, without the CD |
 | `make debug` | wait for GDB to connect before booting |
 | `make clean` | remove everything that was built, but not `disk.img` or other disks |
 | `make distclean` | also remove the downloaded Limine files |
@@ -147,6 +148,9 @@ table gets one (GPT), which erases it. A new partition has to be formatted befor
 There is always a question before anything is erased. What is plugged in or unplugged appears by
 itself.
 
+**Install inFlux**, in the menu of the dock, puts inFlux on a hard disk or USB stick, so that it
+starts without the CD and keeps your files. See [below](#installing).
+
 **Network**, in the menu of the dock, shows the network cards and where they have their addresses
 from. That can be the network itself (DHCP), or you type them in, or switch the card off. Nothing
 changes before a click on *Apply*, and *Revert* goes back to what is used now. The network mask can
@@ -163,7 +167,7 @@ In a terminal, `top` shows the same list. The keys `c`, `m`, `t`, `n` and `i` so
 memory, time, name and number, and `q` quits.
 
 The programs with windows are also commands: `files [directory]`, `editor [file]`, `browser [address
-or file]`, `disks`, `network`, `terminal` and `taskmanager`. With `&` at the end, as in `editor
+or file]`, `disks`, `network`, `installer`, `terminal` and `taskmanager`. With `&` at the end, as in `editor
 notes &`, the shell does not wait for them.
 
 To get just a shell on the whole screen, choose *inFlux (text mode)* in the boot menu. That also
@@ -208,6 +212,45 @@ NVMe disks do. `-n` gives the disk a name, as in `mkfs -f -n backup hda`.
 
 > [!WARNING]
 > Don't give inFlux a disk with files that you have no copy of.
+
+## Installing
+
+When inFlux starts from the CD, everything but mounted disks is in memory, and gone after a restart.
+To keep it, install inFlux on a disk, with *Install inFlux* in the menu of the dock, or with a
+command:
+
+```
+influx / % install -f hda
+Preparing the disk...
+Copying files...
+100%
+Installing the boot loader...
+inFlux is installed on hda. To use it, restart the computer without the CD.
+```
+
+This takes the whole disk, which has to have at least 36 MiB, or about 260 MiB if its sectors have 4
+KiB. Without `-f`, `install` refuses if there is something on it. What you have created or changed
+since the start is copied as well, except for `/tmp`, `/mnt` and mounted disks. In QEMU, this starts
+what is on `disk.img`:
+
+```sh
+make run-disk
+```
+
+`make run-disk-uefi` does the same with UEFI, and `DISK=<path>` works for both. `make run` still
+starts from the CD, where the installed system is a disk that you can mount, such as `hda2`.
+
+From Linux, `mcopy -i disk.img@@2M ::/etc/motd .` gets files from an installed disk, as the
+partition with them starts at 2 MiB.
+
+An installed inFlux works with BIOS and UEFI. `/` is on the disk then, and only `/tmp` is in memory.
+As the disk has FAT32, upper and lower case make no difference in the names of files. The kernel is
+in `/boot`, and the boot menu in `/boot/limine/limine.conf`. You can also install from there on
+another disk, which makes a copy with all your files. There is no way to update an installed inFlux
+yet, other than to install it again, which erases the disk.
+
+> [!WARNING]
+> There is no way to keep another system on the same disk. The installer erases all of it.
 
 ## USB
 
@@ -279,8 +322,8 @@ with a certificate. If that has expired, is for another name, or is not from one
 in `/etc/ssl/certificates.pem`, they refuse to go on. They also do if the server wants to send them
 on to an address without encryption.
 
-To use a server of your own, add its certificate to that list. This only lasts until the restart. For
-longer, put it into `initramfs/etc/ssl/certificates.pem`:
+To use a server of your own, add its certificate to that list. This only lasts until the restart,
+unless inFlux is [installed](#installing). To have it on the CD, put it into `initramfs/etc/ssl/certificates.pem`:
 
 ```sh
 cat server.pem >> /etc/ssl/certificates.pem
@@ -305,9 +348,10 @@ is no check whether one has been withdrawn before its time.
 
 **Programs and files**
 - Programs are ELF files that run in ring 3, each in its own address space, and talk to the
-  kernel through 56 system calls
+  kernel through 58 system calls
 - New processes are started with `spawn` instead of `fork` and `exec`
-- A virtual file system with files and directories in memory, filled from an archive at boot
+- A virtual file system with files and directories in memory, filled from an archive at boot, or on
+  the disk that inFlux has been installed on
 - Pipes and process groups
 
 **Desktop**
@@ -324,6 +368,7 @@ is no check whether one has been withdrawn before its time.
   can be created and deleted
 - FAT32, for reading, writing and formatting, with long names. What belongs together is written
   in an order that keeps the disk intact if the power fails
+- An installer, which makes a disk start inFlux with BIOS and UEFI
 - ISO 9660, with the long names of Rock Ridge and Joliet, and symbolic links
 
 **USB**
@@ -360,9 +405,9 @@ is no check whether one has been withdrawn before its time.
 - Wildcards (`*`, `?`, `[a-z]`, `[!a-z]`), also for directories, as in `cp */*.txt /mnt`. If no file
   matches, the command does not run, as in zsh
 - Line editing, history, quoting, scripts, and Ctrl-C to stop a program
-- Commands: `cat`, `clear`, `cp`, `echo`, `grep`, `head`, `hello`, `ifconfig`, `ls`, `lsblk`,
-  `mkdir`, `mkfs`, `mount`, `mv`, `nc`, `netstat`, `ping`, `pwd`, `rm`, `rmdir`, `sleep`, `top`,
-  `touch`, `umount`, `wc`, `wget`. `cp -r`, `mv` and `rm -r` work on whole directories
+- Commands: `cat`, `clear`, `cp`, `echo`, `grep`, `head`, `hello`, `ifconfig`, `install`,
+  `ls`, `lsblk`, `mkdir`, `mkfs`, `mount`, `mv`, `nc`, `netstat`, `ping`, `pwd`, `rm`, `rmdir`,
+  `sleep`, `top`, `touch`, `umount`, `wc`, `wget`. `cp -r`, `mv` and `rm -r` work on whole directories
 
 **Not there (yet)**
 - More than one processor
@@ -370,6 +415,7 @@ is no check whether one has been withdrawn before its time.
 - Older encryption than TLS 1.3, which some servers still need, and encryption for servers in inFlux
 - JavaScript, cookies, compressed pages, and pictures other than PNG and JPEG in the browser, and
   letters other than Latin ones
+- Installing beside another system on the same disk, and updating an installed inFlux
 - FAT12 and FAT16, and creating extended and logical partitions
 - Selecting text in a terminal, and choosing several files at once in the file manager
 - USB sound and so on, controllers older than USB 3 (EHCI, OHCI, UHCI), and noticing that a card is
@@ -437,7 +483,7 @@ reports it.
 | `user/bin` | the programs, with the shell in `user/bin/sh` and the desktop in `user/bin/desktop` |
 | `user/bin/browser` | the web browser; `browser.h` describes its parts |
 | `initramfs` | other files for the root directory |
-| `limine.conf` | the boot menu |
+| `limine.conf` | the boot menu of the CD; the one for installed systems is in `initramfs/boot/limine` |
 
 ## License
 

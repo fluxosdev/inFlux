@@ -184,6 +184,11 @@ int delete_partition(const char *partition)
     return (int)system_call(SYS_PARTITION_DELETE, (uint64_t)partition, 0, 0, 0);
 }
 
+int write_boot_code(const char *disk, const void *code, size_t size)
+{
+    return (int)system_call(SYS_BOOT_CODE, (uint64_t)disk, (uint64_t)code, size, 0);
+}
+
 int console_info(int fd, struct console_info *info)
 {
     return (int)system_call(SYS_CONSOLE_INFO, (uint64_t)fd, (uint64_t)info, 0, 0);

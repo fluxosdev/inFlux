@@ -153,6 +153,7 @@ enum icon_name {
     ICON_BROWSER,
     ICON_FORWARD,
     ICON_STOP,
+    ICON_INSTALL,
     ICON_COUNT,
 };
 

@@ -45,6 +45,7 @@ static const char *const file_names[ICON_COUNT] = {
     [ICON_BROWSER] = "internet-web-browser",
     [ICON_FORWARD] = "go-next",
     [ICON_STOP] = "process-stop",
+    [ICON_INSTALL] = "system-installer",
 };
 
 static const int sizes[ICON_SIZES] = { 16, 24, 32, 48 };

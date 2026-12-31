@@ -20,9 +20,21 @@ int partitions_check_new(struct block_device *disk, uint64_t first, uint64_t cou
 /* Write a GPT without partitions, whatever was there before. */
 int partitions_create_table(struct block_device *disk);
 
-/* Add a partition to the table that is there. Fails with -EEXIST if another one is in the way, and
- * with -ENOSPC if the table is full or cannot have a partition in this place. */
-int partitions_add(struct block_device *disk, uint64_t first, uint64_t count);
+/* What a partition is for. */
+enum partition_kind {
+    KIND_FILES,
+    KIND_BOOT_CODE, /* these two can only be in a GPT */
+    KIND_SYSTEM,
+};
+
+/* Add a partition to the table that is there. Fails with -EEXIST if another one is in the way, with
+ * -ENOSPC if the table is full or cannot have a partition in this place, and with -EINVAL if it
+ * cannot have one of this kind. */
+int partitions_add(struct block_device *disk, uint64_t first, uint64_t count,
+                   enum partition_kind kind);
+
+/* Find the first partition for boot code. Fails with -ENODEV if there is none. */
+int partitions_find_boot_code(struct block_device *disk, uint64_t *first, uint64_t *count);
 
 /* Remove the partition with this number, or fail with -ENODEV. */
 int partitions_remove(struct block_device *disk, unsigned number);

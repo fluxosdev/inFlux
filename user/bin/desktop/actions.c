@@ -43,6 +43,11 @@ void action_processes(struct window *window)
     start(window, "taskmanager");
 }
 
+void action_install(struct window *window)
+{
+    start(window, "installer");
+}
+
 static void use_power(enum power_action action)
 {
     char message[128];

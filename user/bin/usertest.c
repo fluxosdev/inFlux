@@ -167,6 +167,8 @@ static void test_pointers(void)
             CHECK(format_disk("none", bad[i], 0) == -EFAULT);
             CHECK(create_partition(bad[i], 1 << 20, 1 << 20, 0) == -EFAULT);
             CHECK(delete_partition(bad[i]) == -EFAULT);
+            CHECK(write_boot_code(bad[i], page, 1000) == -EFAULT);
+            CHECK(write_boot_code("none", bad[i], 1000) == -EFAULT);
         }
     }
     CHECK(read(fd, page, 10) == 0); /* nothing was written */

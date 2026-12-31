@@ -121,7 +121,7 @@ void block_remove(struct block_device *disk)
 }
 
 void block_add_partition(struct block_device *disk, unsigned number, uint64_t first_sector,
-                         uint64_t sectors)
+                         uint64_t sectors, const uint8_t id[PARTITION_ID_SIZE])
 {
     size_t length = strlen(disk->name);
     if (number == 0 || number > 999 || length + 4 > DISK_NAME_SIZE)
@@ -139,6 +139,8 @@ void block_add_partition(struct block_device *disk, unsigned number, uint64_t fi
         .disk = disk,
         .first_sector = first_sector,
     };
+    if (id)
+        memcpy(partition->id, id, PARTITION_ID_SIZE);
     memcpy(partition->name, disk->name, length);
     for (unsigned digit = 100; digit > 0; digit /= 10) {
         if (number >= digit)
@@ -146,6 +148,19 @@ void block_add_partition(struct block_device *disk, unsigned number, uint64_t fi
     }
     add_to_list(partition);
     kprintf("block: %s at sector %lu, %lu sectors\n", partition->name, first_sector, sectors);
+}
+
+bool block_find_id(const uint8_t id[PARTITION_ID_SIZE], char name[DISK_NAME_SIZE])
+{
+    bool found = false;
+    mutex_lock(&lock);
+    for (struct block_device *device = first_device; device && !found; device = device->next) {
+        found = device->disk && memcmp(device->id, id, PARTITION_ID_SIZE) == 0;
+        if (found)
+            strcpy(name, device->name);
+    }
+    mutex_unlock(&lock);
+    return found;
 }
 
 struct block_device *block_get(unsigned index)

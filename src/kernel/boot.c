@@ -42,11 +42,15 @@ LIMINE_REQUEST struct limine_rsdp_request rsdp_request = {
     .id = LIMINE_RSDP_REQUEST_ID,
 };
 
-/* Have the bootloader load a file from the directory the kernel is in. */
+LIMINE_REQUEST struct limine_executable_file_request file_request = {
+    .id = LIMINE_EXECUTABLE_FILE_REQUEST_ID,
+};
+
+/* Have the bootloader load a file from the directory the kernel is in. It is only on the CD, and not
+ * where inFlux has been installed. */
 static struct limine_internal_module initramfs_module = {
     .path = "initramfs.tar",
     .string = "",
-    .flags = LIMINE_INTERNAL_MODULE_REQUIRED,
 };
 
 static struct limine_internal_module *internal_modules[] = { &initramfs_module };
@@ -134,10 +138,17 @@ void boot_info_init(struct boot_info *info)
 
     /* Internal modules come before any that are listed in limine.conf. */
     const struct limine_module_response *modules = module_request.response;
-    if (!modules || modules->revision < 1 || modules->module_count == 0)
-        panic("boot: the bootloader did not load the initramfs");
-    info->initramfs_address = (uint64_t)modules->modules[0]->address;
-    info->initramfs_size = modules->modules[0]->size;
+    if (modules && modules->revision >= 1 && modules->module_count > 0) {
+        info->initramfs_address = (uint64_t)modules->modules[0]->address;
+        info->initramfs_size = modules->modules[0]->size;
+    }
+
+    const struct limine_executable_file_response *file = file_request.response;
+    _Static_assert(sizeof(file->executable_file->gpt_part_uuid) == sizeof(info->partition_id),
+                   "size of the id of a partition");
+    if (file)
+        __builtin_memcpy(info->partition_id, &file->executable_file->gpt_part_uuid,
+                         sizeof(info->partition_id));
 
     copy_memmap(info);
     copy_framebuffer(info);

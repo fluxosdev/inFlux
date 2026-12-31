@@ -2,7 +2,7 @@
 
 #include <influx.h>
 
-/* Copying files and directories, for cp and mv. */
+/* Copying files and directories, for cp, mv and install. */
 
 /* No path has room for more directories inside each other. */
 #define COPY_MAX_LEVELS (PATH_MAX / 2)
@@ -12,6 +12,8 @@ struct copier {
     const char *program;   /* for error messages */
     bool with_directories; /* copy them as well, with all they contain */
     bool stop_at_error;    /* instead of going on with the next file */
+
+    void (*progress)(size_t count); /* called for every part of a file, with its size, if not NULL */
 
     /* Set by copy() if something has been created or overwritten. */
     bool changed;

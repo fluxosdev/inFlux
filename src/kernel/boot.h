@@ -22,8 +22,12 @@ struct boot_info {
     size_t memmap_count;
 
     /* The archive with the initial files, in page frames of its own. */
-    uint64_t initramfs_address; /* virtual, in the direct map */
+    uint64_t initramfs_address; /* virtual, in the direct map; 0 if there is none */
     uint64_t initramfs_size;
+
+    /* The id of the partition that the kernel was loaded from, or all zero if it has none. If there
+     * is no archive, the files are there. */
+    uint8_t partition_id[16];
 
     uint64_t acpi_address; /* virtual, of the tables of the firmware; 0 if there are none */
 

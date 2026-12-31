@@ -19,6 +19,7 @@ static const struct menu_item menu[] = {
     { "Disks", ICON_DISK, action_disks, false, false },
     { "Network", ICON_NETWORK, action_network, false, false },
     { "Task Manager", ICON_MONITOR, action_processes, false, false },
+    { "Install inFlux", ICON_INSTALL, action_install, false, false },
     { "Shut Down", ICON_SHUT_DOWN, action_shut_down, false, true },
     { "Restart", ICON_RESTART, action_restart, false, false },
 };
