@@ -49,6 +49,7 @@
 #define REGISTER_TIMER              0x48 /* counts up, and starts from 0 when it is written */
 #define REGISTER_PROTECTION         0x50 /* 8 bits; for the configuration and the address */
 #define REGISTER_CONFIGURATION_2    0x53 /* 8 bits */
+#define REGISTER_CONFIGURATION_3    0x54 /* 8 bits */
 #define REGISTER_CONFIGURATION_5    0x56 /* 8 bits */
 #define REGISTER_TIMER_LIMIT        0x58 /* when the timer causes an event, or 0 */
 #define REGISTER_PHY                0x60 /* the way to the part that drives the cable */
@@ -56,9 +57,11 @@
 #define REGISTER_POWER              0x6F /* 8 bits */
 #define REGISTER_EXTENDED_DATA      0x70 /* for further registers, since the 8111E-VL */
 #define REGISTER_EXTENDED_ACCESS    0x74
+#define REGISTER_PCIE               0x80 /* the way to the part for the PCI Express link */
 #define REGISTER_INTERNAL           0xB0 /* for even more of them, since the 8111G */
 #define REGISTER_PHY_G              0xB8 /* replaces REGISTER_PHY since the 8111G */
 #define REGISTER_PHY_SWITCH         0xD0 /* only for the 8111DP */
+#define REGISTER_SAVING_H           0xD0 /* 8 bits; the same one has another use in the 8111H */
 #define REGISTER_MANAGEMENT         0xD3 /* 8 bits; since the 8111E-VL */
 #define REGISTER_RECEIVE_LIMIT      0xDA /* 16 bits; the largest frame */
 #define REGISTER_MODE               0xE0 /* 16 bits */
@@ -66,6 +69,7 @@
 #define REGISTER_RECEIVE_RING       0xE4
 #define REGISTER_SEND_THRESHOLD     0xEC /* 8 bits; in units of 128 bytes */
 #define REGISTER_GATE               0xF0
+#define REGISTER_SAVING_ASLEEP_H    0xF2 /* 8 bits */
 #define REGISTERS_SIZE              0x100
 
 #define REGISTERS_BASE_ADDRESS 2 /* which of those that a PCI device has */
@@ -106,6 +110,7 @@
 #define PROTECTION_OFF 0xC0
 
 #define CONFIGURATION_2_STOP_CLOCK 0x80
+#define CONFIGURATION_3_LINK_OFF   0x02 /* let the link be switched off */
 #define CONFIGURATION_5_SAVE_POWER 0x01
 
 #define CONNECTION_EXISTS 0x02
@@ -120,6 +125,9 @@
 #define MANAGEMENT_SENT       0x20 /* no data is left in the chip */
 #define MANAGEMENT_RECEIVED   0x10
 #define MANAGEMENT_LIST_READY 0x02
+
+#define SAVING_H_CABLE   0x40 /* in both registers: switch parts off while there is no cable */
+#define SAVING_H_10_MBIT 0x80
 
 #define GATE_CLOSED 0x00080000u /* nothing gets in */
 
@@ -138,12 +146,23 @@
 #define EXTENDED_PAUSE_START     0xD0
 #define EXTENDED_FILTER          0xDC
 #define EXTENDED_FILTER_WORKS    0x00000001u
+#define EXTENDED_FILTER_H        0x0000001Cu
 #define EXTENDED_SEND_MEMORY     0xE8
+#define EXTENDED_BREAKS          0x1B0 /* switching the cable off between frames */
+#define EXTENDED_BREAKS_ALL      0x00001003u
+#define EXTENDED_UNKNOWN_H       0x5F0
+#define EXTENDED_UNKNOWN_H_VALUE 0x4F87
 
 /* Behind REGISTER_INTERNAL. */
 #define INTERNAL_LISTS        0xE8DE
 #define INTERNAL_LISTS_MANUAL 0x4000
 #define INTERNAL_LISTS_RESET  0x8000
+#define INTERNAL_MILLISECOND  0xD412 /* how many steps of a clock that is, in the 8111H */
+#define INTERNAL_MILLISECOND_BITS 0x0FFF
+#define INTERNAL_OFFSET       0xDD00 /* how far this chip is off, in the 8111H */
+#define INTERNAL_OFFSET_CHECK 0xDD02 /* asks for it, and has its highest bit */
+#define INTERNAL_OFFSET_ASK   0x807D
+#define INTERNAL_OFFSET_HIGH  0x0080
 
 /* The part that drives the cable (PHY). Its first registers are the same for all manufacturers. */
 #define PHY_CONTROL          0
@@ -154,6 +173,24 @@
 #define PHY_REGISTER_SHIFT   16
 #define PHY_G_BASE           0xA400 /* where they are behind REGISTER_PHY_G */
 #define PHY_SWITCH_CLOSED    0x00020000u
+
+/* Further ones in the 8111H, behind REGISTER_PHY_G. */
+#define PHY_H_FEATURES        0xA42C
+#define PHY_H_TUNE_GAIN       0x0002
+#define PHY_H_SAVING          0xA430
+#define PHY_H_SAVING_ALL      0x0005 /* stop the clock for 10 Mbit/s, or all if there is no cable */
+#define PHY_H_PARAMETER       0xA436 /* which one is in the next register */
+#define PHY_H_PARAMETER_VALUE 0xA438
+#define PHY_H_MODES           0xA442
+#define PHY_H_MODES_SAVING    0x0080
+#define PHY_H_MODES_10_MBIT   0x0800
+#define PHY_H_BREAKS          0xA5D0 /* the speeds at which we want to take breaks between frames */
+#define PHY_H_FILTER          0xBCDC
+#define PHY_H_FILTER_BITS     0x000F
+#define PHY_H_FILTER_LEVELS   0xBCDE /* four of them, with 4 bits each */
+#define PHY_H_OFFSET          0xBCFC
+#define PHY_H_CLOCK           0xC426 /* how long a step of the clock for the timers takes */
+#define PHY_H_CLOCK_BITS      0x3FFF
 
 #define PHY_CONTROL_NEGOTIATE 0x1000 /* agree with the other side on the speed */
 #define PHY_CONTROL_RESTART   0x0200
@@ -200,7 +237,8 @@ enum generation {
     GENERATION_DP,
     GENERATION_E,
     GENERATION_E_VL, /* also the 8111F */
-    GENERATION_G,    /* and all others since then */
+    GENERATION_G,    /* and most others since then */
+    GENERATION_H,
 };
 
 #define VERSION_SHIFT 20 /* in the register */
@@ -219,9 +257,9 @@ static const struct {
     { 0x2C8, GENERATION_E_VL, "Realtek RTL8111E-VL" },
     { 0x488, GENERATION_E_VL, "Realtek RTL8411" },
     { 0x4C0, GENERATION_G, "Realtek RTL8111G" },     { 0x500, GENERATION_G, "Realtek RTL8111EP" },
-    { 0x508, GENERATION_G, "Realtek RTL8111GU" },    { 0x540, GENERATION_G, "Realtek RTL8111H" },
+    { 0x508, GENERATION_G, "Realtek RTL8111GU" },    { 0x540, GENERATION_H, "Realtek RTL8111H" },
     { 0x548, GENERATION_G, "Realtek RTL8111FP" },    { 0x5C8, GENERATION_G, "Realtek RTL8411B" },
-    { 0x6C0, GENERATION_G, "Realtek RTL8111M" },
+    { 0x6C0, GENERATION_H, "Realtek RTL8111M" },
 };
 
 #define CLASS_ETHERNET 0x0200
@@ -331,19 +369,59 @@ static uint32_t read_extended(const struct card *card, uint32_t number)
     return read32(card, REGISTER_EXTENDED_DATA);
 }
 
-static void change_internal(const struct card *card, uint32_t number, uint16_t clear, uint16_t set)
+static void write_internal(const struct card *card, uint32_t number, uint16_t value)
 {
-    write32(card, REGISTER_INTERNAL, number << 15);
-    uint16_t value = (uint16_t)read32(card, REGISTER_INTERNAL);
-    value = (uint16_t)((value & ~clear) | set);
     write32(card, REGISTER_INTERNAL, ACCESS_WRITE | number << 15 | value);
 }
 
+static uint16_t read_internal(const struct card *card, uint32_t number)
+{
+    write32(card, REGISTER_INTERNAL, number << 15);
+    return (uint16_t)read32(card, REGISTER_INTERNAL);
+}
+
+static void change_internal(const struct card *card, uint32_t number, uint16_t clear, uint16_t set)
+{
+    uint16_t value = read_internal(card, number);
+    write_internal(card, number, (uint16_t)((value & ~clear) | set));
+}
+
+static void change_pcie(const struct card *card, uint32_t number, uint16_t clear, uint16_t set)
+{
+    write32(card, REGISTER_PCIE, number << PHY_REGISTER_SHIFT);
+    if (!wait32(card, REGISTER_PCIE, ACCESS_WRITE, ACCESS_WRITE))
+        return;
+    uint16_t value = (uint16_t)read32(card, REGISTER_PCIE);
+    value = (uint16_t)((value & ~clear) | set);
+    write32(card, REGISTER_PCIE, ACCESS_WRITE | number << PHY_REGISTER_SHIFT | value);
+    wait32(card, REGISTER_PCIE, ACCESS_WRITE, 0);
+    thread_pause(PHY_PAUSE);
+}
+
+static void write_phy_g(const struct card *card, uint32_t number, uint16_t value)
+{
+    write32(card, REGISTER_PHY_G, ACCESS_WRITE | number << 15 | value);
+    wait32(card, REGISTER_PHY_G, ACCESS_WRITE, 0);
+}
+
+static uint16_t read_phy_g(const struct card *card, uint32_t number)
+{
+    write32(card, REGISTER_PHY_G, number << 15);
+    wait32(card, REGISTER_PHY_G, ACCESS_WRITE, ACCESS_WRITE);
+    return (uint16_t)read32(card, REGISTER_PHY_G);
+}
+
+static void change_phy_g(const struct card *card, uint32_t number, uint16_t clear, uint16_t set)
+{
+    uint16_t value = read_phy_g(card, number);
+    write_phy_g(card, number, (uint16_t)((value & ~clear) | set));
+}
+
+/* Write one of the first registers, which all versions have. */
 static void write_phy(const struct card *card, uint32_t number, uint16_t value)
 {
-    if (card->generation == GENERATION_G) {
-        write32(card, REGISTER_PHY_G, ACCESS_WRITE | (PHY_G_BASE + number * 2) << 15 | value);
-        wait32(card, REGISTER_PHY_G, ACCESS_WRITE, 0);
+    if (card->generation >= GENERATION_G) {
+        write_phy_g(card, PHY_G_BASE + number * 2, value);
         return;
     }
     if (card->generation == GENERATION_DP)
@@ -363,7 +441,7 @@ static void stop(const struct card *card)
 {
     write16(card, REGISTER_MASK, 0);
     write32(card, REGISTER_RECEIVE_MODE, read32(card, REGISTER_RECEIVE_MODE) & ~RECEIVE_KINDS);
-    if (card->generation == GENERATION_G) {
+    if (card->generation >= GENERATION_G) {
         write32(card, REGISTER_GATE, read32(card, REGISTER_GATE) | GATE_CLOSED);
         thread_pause(STOP_TIME);
         wait32(card, REGISTER_SEND_MODE, SEND_EMPTY, SEND_EMPTY);
@@ -397,7 +475,7 @@ static void end_management(const struct card *card)
     if (card->generation < GENERATION_E_VL)
         return;
     write8(card, REGISTER_MANAGEMENT, read8(card, REGISTER_MANAGEMENT) & ~MANAGEMENT_ACTIVE);
-    if (card->generation != GENERATION_G)
+    if (card->generation < GENERATION_G)
         return;
     change_internal(card, INTERNAL_LISTS, INTERNAL_LISTS_MANUAL, 0);
     wait8(card, REGISTER_MANAGEMENT, MANAGEMENT_LIST_READY, MANAGEMENT_LIST_READY);
@@ -409,7 +487,7 @@ static void end_management(const struct card *card)
  * Realtek knows exactly what these numbers mean. */
 static void set_up_extended(const struct card *card)
 {
-    bool is_g = card->generation == GENERATION_G;
+    bool is_g = card->generation >= GENERATION_G;
     write_extended(card, EXTENDED_RECEIVE_MEMORY, EXTENDED_ALL_BYTES,
                    is_g ? 0x00080002 : 0x00100002);
     write_extended(card, EXTENDED_SEND_MEMORY, EXTENDED_ALL_BYTES, 0x00100006);
@@ -423,6 +501,55 @@ static void set_up_extended(const struct card *card)
     write_extended(card, EXTENDED_WAKE_FILTER_2, EXTENDED_LOW_BYTES, 0);
 }
 
+/* What only the 8111H and the 8111M want after a reset, as far as it is a plain list. The numbers
+ * are Realtek's, and mostly without an explanation. */
+struct change {
+    uint16_t number, clear, set;
+};
+
+static const struct change pcie_changes_h[] = {
+    { 0x1E, 0x0800, 0x0001 }, { 0x1D, 0x0000, 0x0800 }, { 0x05, 0xFFFF, 0x2089 },
+    { 0x06, 0xFFFF, 0x5881 }, { 0x04, 0xFFFF, 0x854A }, { 0x01, 0xFFFF, 0x068B },
+};
+
+static const struct change internal_changes_h[] = {
+    { 0xE056, 0x00F0, 0x0000 }, { 0xE052, 0x6000, 0x8008 }, { 0xE0D6, 0x01FF, 0x017F },
+    { 0xD420, 0x0FFF, 0x047F }, { 0xE63E, 0xFFFF, 0x0001 }, { 0xE63E, 0xFFFF, 0x0000 },
+    { 0xC094, 0xFFFF, 0x0000 }, { 0xC09E, 0xFFFF, 0x0000 },
+    { 0xE092, 0x00FF, 0x0000 }, /* do not put the PCI Express link to sleep */
+    { 0xC0AC, 0x0000, 0x1F80 }, /* and if it does sleep, everything wakes it up */
+};
+
+static void set_up_h(const struct card *card)
+{
+    for (size_t i = 0; i < sizeof(pcie_changes_h) / sizeof(pcie_changes_h[0]); i++) {
+        const struct change *change = &pcie_changes_h[i];
+        change_pcie(card, change->number, change->clear, change->set);
+    }
+    write_extended(card, EXTENDED_FILTER, EXTENDED_ALL_BYTES,
+                   read_extended(card, EXTENDED_FILTER) | EXTENDED_FILTER_H);
+    write_extended(card, EXTENDED_UNKNOWN_H, EXTENDED_LOW_BYTES, EXTENDED_UNKNOWN_H_VALUE);
+    write_extended(card, EXTENDED_BREAKS, EXTENDED_ALL_BYTES,
+                   read_extended(card, EXTENDED_BREAKS) & ~EXTENDED_BREAKS_ALL);
+
+    write8(card, REGISTER_SAVING_H,
+           read8(card, REGISTER_SAVING_H) & ~(SAVING_H_CABLE | SAVING_H_10_MBIT));
+    write8(card, REGISTER_SAVING_ASLEEP_H,
+           read8(card, REGISTER_SAVING_ASLEEP_H) & ~SAVING_H_CABLE);
+    write8(card, REGISTER_CONFIGURATION_3,
+           read8(card, REGISTER_CONFIGURATION_3) & ~CONFIGURATION_3_LINK_OFF);
+
+    /* The clock for the timers is not the same in every chip, but the chip knows how fast it is. */
+    uint32_t count = read_phy_g(card, PHY_H_CLOCK) & PHY_H_CLOCK_BITS;
+    if (count > 0)
+        change_internal(card, INTERNAL_MILLISECOND, INTERNAL_MILLISECOND_BITS,
+                        (uint16_t)(16000000 / count & INTERNAL_MILLISECOND_BITS));
+    for (size_t i = 0; i < sizeof(internal_changes_h) / sizeof(internal_changes_h[0]); i++) {
+        const struct change *change = &internal_changes_h[i];
+        change_internal(card, change->number, change->clear, change->set);
+    }
+}
+
 static uint32_t receive_mode(const struct card *card)
 {
     switch (card->generation) {
@@ -432,6 +559,7 @@ static uint32_t receive_mode(const struct card *card)
     case GENERATION_E_VL:
         return RECEIVE_NORMAL | RECEIVE_128 | RECEIVE_MULTI;
     case GENERATION_G:
+    case GENERATION_H:
         return RECEIVE_NORMAL | RECEIVE_128 | RECEIVE_MULTI | RECEIVE_NOT_EARLY;
     default:
         return RECEIVE_NORMAL | RECEIVE_128;
@@ -486,11 +614,13 @@ static void start(struct card *card)
     write8(card, REGISTER_SEND_THRESHOLD, has_extended ? 0x27 : 0x3F);
     if (has_extended)
         set_up_extended(card);
+    if (card->generation == GENERATION_H)
+        set_up_h(card);
     write16(card, REGISTER_INTERRUPT_DELAY, 0);
     write16(card, REGISTER_RECEIVE_LIMIT, RECEIVE_LIMIT);
     write_ring_address(card, REGISTER_SEND_RING, card->send_ring);
     write_ring_address(card, REGISTER_RECEIVE_RING, card->receive_ring);
-    if (card->generation == GENERATION_G)
+    if (card->generation >= GENERATION_G)
         write32(card, REGISTER_GATE, read32(card, REGISTER_GATE) & ~GATE_CLOSED);
     write8(card, REGISTER_PROTECTION, PROTECTION_ON);
     read8(card, REGISTER_COMMAND); /* this waits until all of that has arrived */
@@ -502,19 +632,54 @@ static void start(struct card *card)
     write32(card, REGISTER_RECEIVE_MODE, receive_mode(card) | RECEIVE_BROADCAST | RECEIVE_OWN);
 }
 
+static void change_parameter_h(const struct card *card, uint16_t number, uint16_t clear,
+                               uint16_t set)
+{
+    write_phy_g(card, PHY_H_PARAMETER, number);
+    change_phy_g(card, PHY_H_PARAMETER_VALUE, clear, set);
+}
+
+/* Adjust the part for the cable in the 8111H and the 8111M, where no two chips are quite the same.
+ * It keeps this until the power is switched off. Linux also loads a program from Realtek into it if
+ * it has one, but it works without that. */
+static void adjust_phy_h(const struct card *card)
+{
+    change_parameter_h(card, 0x808A, 0x003F, 0x000A);
+    change_parameter_h(card, 0x0811, 0x0000, 0x0800);
+    change_phy_g(card, PHY_H_FEATURES, 0, PHY_H_TUNE_GAIN);
+
+    write_internal(card, INTERNAL_OFFSET_CHECK, INTERNAL_OFFSET_ASK);
+    uint16_t check = read_internal(card, INTERNAL_OFFSET_CHECK);
+    uint16_t measured = read_internal(card, INTERNAL_OFFSET);
+    uint16_t offset = (uint16_t)((measured >> 1 & 0x7FF8) | (measured & 7) |
+                                 (check & INTERNAL_OFFSET_HIGH ? 0x8000 : 0));
+    if (offset != 0xFFFF) /* that means that it has none */
+        write_phy_g(card, PHY_H_OFFSET, offset);
+
+    uint16_t filter = read_phy_g(card, PHY_H_FILTER) & PHY_H_FILTER_BITS;
+    write_phy_g(card, PHY_H_FILTER_LEVELS, (uint16_t)(filter > 3 ? (filter - 3) * 0x1111 : 0));
+
+    /* Linux does without these ways to save power, too, as they can make the connection worse. */
+    change_phy_g(card, PHY_H_MODES, PHY_H_MODES_SAVING, PHY_H_MODES_10_MBIT);
+    change_phy_g(card, PHY_H_SAVING, PHY_H_SAVING_ALL, 0);
+    write_phy_g(card, PHY_H_BREAKS, 0);
+}
+
 /* Make the chip agree on a speed with whatever is at the other end of the cable. This goes on by
  * itself and takes a few seconds. */
 static void start_connection(const struct card *card)
 {
     if (card->generation == GENERATION_D || card->generation == GENERATION_E ||
-        card->generation == GENERATION_G)
+        card->generation >= GENERATION_G)
         write8(card, REGISTER_POWER, read8(card, REGISTER_POWER) | POWER_KEEP_CLOCK);
-    if (card->generation != GENERATION_G) {
+    if (card->generation < GENERATION_G) {
         write_phy(card, PHY_PAGE, 0);
         write_phy(card, PHY_WAKE, 0);
     }
     write_phy(card, PHY_CONTROL, PHY_CONTROL_NEGOTIATE); /* and not switched off */
     thread_pause(PHY_WAKE_TIME);
+    if (card->generation == GENERATION_H)
+        adjust_phy_h(card);
     /* Whoever used the card before may have chosen a low speed to save power. */
     write_phy(card, PHY_ADVERTISE, PHY_ADVERTISE_ALL);
     write_phy(card, PHY_ADVERTISE_1000, PHY_ADVERTISE_1000_FULL);
