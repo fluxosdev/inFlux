@@ -54,8 +54,9 @@ bool windows_pointer(const struct pointer *pointer);
  * the left one, 2 for the right one, 4 for the top and 8 for the bottom. */
 unsigned windows_sides_at(int x, int y);
 
-/* The mouse button that is held down is not about the window any more, but about a menu. */
-void windows_let_go(void);
+/* The mouse button that is held down is not about the window any more, but about a menu. Returns
+ * false if that cannot be, because a frame is just being used. */
+bool windows_let_go(void);
 
 /* --- menu.c ---------------------------------------------------------------- */
 

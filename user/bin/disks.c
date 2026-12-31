@@ -999,7 +999,7 @@ static bool use_buttons(struct disks *disks, const struct pointer *pointer)
 static void handle_pointer(struct window *window, const struct pointer *pointer)
 {
     struct disks *disks = (struct disks *)window;
-    if (use_buttons(disks, pointer) || pointer->action == POINTER_LEFT)
+    if ((!disks->bar.dragging && use_buttons(disks, pointer)) || pointer->action == POINTER_LEFT)
         return;
     int before = disks->bar.position;
     if (scrollbar_pointer(&disks->bar, bar_area(disks), pointer)) {

@@ -1417,18 +1417,19 @@ static const struct window_type type = {
 static bool open_window(struct window *owner, const char *path)
 {
     struct editor *editor = NULL;
-    const char *problem = error_text(ENOMEM);
+    const char *problem;
     char *text = NULL;
     size_t length = 0;
     struct file_status status = { 0 };
-    if (!path || (text = read_file(path, &length, &status, &problem)))
+    if (!path || (text = read_file(path, &length, &status, &problem))) {
         editor = malloc(sizeof(*editor));
+        problem = error_text(ENOMEM);
+    }
     if (editor) {
         memset(editor, 0, sizeof(*editor));
         if (document_init(&editor->document, text, length, COLUMNS) != 0) {
             free(editor);
             editor = NULL;
-            problem = error_text(ENOMEM);
         }
     }
     if (!editor) {

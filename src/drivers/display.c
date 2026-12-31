@@ -106,13 +106,15 @@ static void display_release(struct inode *inode)
 {
     (void)inode;
     screen_give_back();
+    struct file *unused[MAX_CONNECTIONS]; /* the next program can already get new ones */
     uint64_t flags = spin_lock(&lock);
-    in_use = false; /* so there are no new connections */
+    in_use = false;
     int count = connection_count;
     connection_count = 0;
+    memcpy(unused, connections, (size_t)count * sizeof(unused[0]));
     spin_unlock(&lock, flags);
     for (int i = 0; i < count; i++)
-        vfs_close(connections[i]);
+        vfs_close(unused[i]);
 }
 
 static bool display_is_ready(struct inode *inode)

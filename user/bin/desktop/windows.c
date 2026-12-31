@@ -509,12 +509,13 @@ static void press(struct window *window, const struct pointer *pointer)
     }
 }
 
-void windows_let_go(void)
+bool windows_let_go(void)
 {
-    if (action != INSIDE)
-        return;
+    if (action != NOTHING && action != INSIDE)
+        return false;
     action = NOTHING;
     used = NULL;
+    return true;
 }
 
 static void release(const struct pointer *pointer)

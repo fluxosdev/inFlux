@@ -267,7 +267,7 @@ static bool open_menu(struct remote *remote, const struct message *message, cons
     int count = (int)(length / sizeof(texts[0]));
     if (count < 1 || count > MAX_MENU_ITEMS || length % sizeof(texts[0]) != 0)
         return false;
-    if (!window_is_active(&remote->window))
+    if (!window_is_active(&remote->window) || dock_is_used() || !windows_let_go())
         return true; /* the user has gone on to something else */
     menu_close();
     memcpy(texts, data, length);
@@ -286,7 +286,6 @@ static bool open_menu(struct remote *remote, const struct message *message, cons
     int x = message->menu.x, y = message->menu.y;
     if (!area_contains((struct area){ 0, 0, content.width, content.height }, x, y))
         x = y = 0;
-    windows_let_go();
     menu_open(content.x + x, content.y + y, items, count, &remote->window);
     return true;
 }

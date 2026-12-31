@@ -827,8 +827,10 @@ static void handle_key(struct window *window, const struct key *key)
 static void handle_pointer(struct window *window, const struct pointer *pointer)
 {
     struct files *files = (struct files *)window;
-    if (toolbar_pointer(&files->toolbar, window, pointer, status_area(files)) ||
-        pointer->action == POINTER_LEFT)
+    if (!files->bar.dragging &&
+        toolbar_pointer(&files->toolbar, window, pointer, status_area(files)))
+        return;
+    if (pointer->action == POINTER_LEFT)
         return;
     int before = files->bar.position;
     if (scrollbar_pointer(&files->bar, bar_area(files), pointer)) {
