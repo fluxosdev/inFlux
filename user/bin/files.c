@@ -947,10 +947,10 @@ int main(int argc, char **argv)
             complain("files", argv[1], error);
             return 1;
         }
-        chdir("/"); /* so that the disk can be unmounted */
     } else {
         strcpy(path, home_directory());
     }
+    chdir("/"); /* so that the disk can be unmounted */
     gui_start("files");
     open_window(path);
     gui_run(&(struct application){ .update = look_at_directory });

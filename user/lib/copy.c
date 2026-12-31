@@ -1,6 +1,6 @@
 #include <copy.h>
 
-/* As many directories stay open at a time; a process can only have 16 files. */
+/* As many directories stay open at a time; a process can only have 64 files. */
 #define OPEN_LEVELS 8
 
 /* These return false after reporting an error. */

@@ -28,6 +28,10 @@
 /* In the boot code, the place on the disk where the rest of it is, in bytes. */
 #define CODE_PLACE 0x1A4
 
+/* As many directories stay open while looking at what there is to copy, as a process can only have
+ * a certain number of files. */
+#define OPEN_LEVELS 8
+
 /* How much of the work is done before and after the files are copied, in percent. */
 #define PERCENT_BEFORE 5
 #define PERCENT_AFTER  97
@@ -117,35 +121,76 @@ static bool check_mounts(void)
     return true;
 }
 
-/* Add up how much space the contents of a directory need. */
-static bool measure(char path[PATH_MAX], uint64_t *files, uint64_t *space)
+/* The directories that measure() has entered, one inside the other. */
+static struct level {
+    int fd;            /* -1 if it had to be closed */
+    unsigned position; /* how many entries have been read */
+    size_t length;     /* of the path */
+} levels[COPY_MAX_LEVELS];
+
+/* Read the next entry of a directory. Returns 1, 0 at the end, or an error. */
+static int read_entry(struct level *level, const char *path, struct directory_entry *entry)
 {
-    struct directory_entry entry;
-    size_t length = strlen(path);
-    int fd = open(path, O_RDONLY), result = fd;
-    while (fd >= 0 && (result = read_directory(fd, &entry)) == 1) {
-        if (length == 1 && is_left_out(entry.name))
+    if (level->fd < 0) { /* continue where we were */
+        level->fd = open(path, O_RDONLY);
+        for (unsigned i = 0; level->fd >= 0 && i < level->position; i++) {
+            int result = read_directory(level->fd, entry);
+            if (result != 1)
+                return result;
+        }
+        if (level->fd < 0)
+            return level->fd;
+    }
+    level->position++;
+    return read_directory(level->fd, entry);
+}
+
+/* Add up how much space the contents of the root directory need. */
+static bool measure(uint64_t *files, uint64_t *space)
+{
+    static char path[PATH_MAX] = "/";
+    static struct directory_entry entry;
+    const uint64_t unit = 4096; /* disks for which it is larger have enough space anyway */
+    size_t count = 1;
+    int result = 0;
+    levels[0] = (struct level){ .fd = -1, .length = 1 };
+    while (count > 0) {
+        struct level *level = &levels[count - 1];
+        path[level->length] = '\0';
+        result = read_entry(level, path, &entry);
+        if (result < 0)
+            break;
+        if (result == 0) {
+            close(level->fd);
+            count--;
             continue;
-        const uint64_t unit = 4096; /* disks for which it is larger have enough space anyway */
+        }
+        if (count == 1 && is_left_out(entry.name))
+            continue;
         *space += (entry.size + unit - 1) / unit * unit;
         *files += entry.size;
         if (entry.type != INODE_DIRECTORY)
             continue;
         *space += unit;
-        if (length + 1 + strlen(entry.name) >= PATH_MAX) {
+        int length = snprintf(path + level->length, PATH_MAX - level->length, "%s%s",
+                              count == 1 ? "" : "/", entry.name);
+        if ((size_t)length >= PATH_MAX - level->length || count == COPY_MAX_LEVELS) {
+            path[level->length] = '\0';
             result = -ENAMETOOLONG;
             break;
         }
-        snprintf(path + length, PATH_MAX - length, "%s%s", length == 1 ? "" : "/", entry.name);
-        bool measured = measure(path, files, space);
-        path[length] = '\0';
-        if (!measured) {
-            close(fd);
-            return false;
+        if (count >= OPEN_LEVELS) {
+            struct level *outer = &levels[count - OPEN_LEVELS];
+            if (outer->fd >= 0)
+                close(outer->fd);
+            outer->fd = -1;
         }
+        levels[count++] = (struct level){ .fd = -1, .length = level->length + (size_t)length };
     }
-    if (fd >= 0)
-        close(fd);
+    for (size_t i = 0; i < count; i++) {
+        if (levels[i].fd >= 0)
+            close(levels[i].fd);
+    }
     return result == 0 || fail(path, result);
 }
 
@@ -164,7 +209,6 @@ static bool find_disk(const char *name, struct disk_info *disk)
 /* Find all reasons not to begin, as the disk is erased then. */
 static bool check(const char *name, struct disk_info *disk)
 {
-    static char path[PATH_MAX] = "/";
     uint64_t space = 0;
     if (!find_disk(name, disk))
         return false;
@@ -178,7 +222,7 @@ static bool check(const char *name, struct disk_info *disk)
         if (error)
             return fail(needed_files[i], error);
     }
-    if (!check_mounts() || !measure(path, &total_size, &space))
+    if (!check_mounts() || !measure(&total_size, &space))
         return false;
 
     /* The file system itself needs some space, too. */
