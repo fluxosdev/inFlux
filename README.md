@@ -312,6 +312,11 @@ you tell it to. This makes port 5000 of inFlux available as port 5000 of your co
 make run NIC=user,model=ne2k_pci,hostfwd=tcp:127.0.0.1:5000-:5000
 ```
 
+On a real computer, inFlux can also use the Realtek RTL8111, which is on many mainboards and also
+called RTL8168. For this one, `ifconfig` shows how fast the connection is, or `no cable`. When a
+cable is plugged in, inFlux asks for an address right away. QEMU does not have this card. The text
+mode in the boot menu shows what the kernel says about it, in the lines with `rtl8111:`.
+
 There often is no answer to `ping` from the internet, as Linux has to allow QEMU to pass that on.
 Instead of `ne2k_pci` you can also use `ne2k_isa`, an older kind of the same card.
 
@@ -378,7 +383,8 @@ is no check whether one has been withdrawn before its time.
   plugged in and unplugged at any time
 
 **Network**
-- NE2000 network cards and compatible ones, for PCI and ISA
+- Realtek RTL8111, RTL8168 and RTL8411 network cards with up to 1000 Mbit/s, and NE2000 cards and
+  compatible ones, for PCI and ISA
 - IPv4, with ARP, ICMP, and putting split packets together again
 - TCP, which sends again what gets lost, and adapts to how much the network and the other side can
   take, and UDP
@@ -473,7 +479,7 @@ reports it.
 | `src/fs` | virtual and in-memory file system, mounting, ISO 9660, disk cache, pipes, messages |
 | `src/fs/fat32` | FAT32 |
 | `src/net` | network interfaces, ARP, IP, ICMP, UDP, TCP, DHCP and sockets |
-| `src/drivers` | serial port, screen, keyboard, mouse, consoles, clock, IDE, SATA, NVMe, partitions, NE2000 |
+| `src/drivers` | serial port, screen, keyboard, mouse, consoles, clock, IDE, SATA, NVMe, partitions, NE2000, RTL8111 |
 | `src/drivers/usb` | USB controllers, hubs, keyboards, mice and drives |
 | `src/kernel` | `kmain`, boot information, random numbers, panics |
 | `src/lib` | strings, Unicode, formatted output and the cipher ChaCha20 |

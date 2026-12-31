@@ -543,6 +543,7 @@ static bool add_card(uint16_t ports, const char *model, unsigned line, bool is_i
     strcpy(card->interface.model, model);
     card->interface.burst = BURST;
     card->interface.check_interval = line ? CHECK_INTERVAL : POLL_INTERVAL;
+    card->interface.speed = SPEED_UNKNOWN;
     card->interface.send = send;
     card->interface.receive = receive;
     set_up(card);

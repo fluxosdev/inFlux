@@ -70,12 +70,16 @@ struct network_settings {
     uint32_t name_servers[NAME_SERVERS]; /* ADDRESS_ANY for those that do not exist */
 };
 
+/* For a card that cannot tell whether there is a cable. */
+#define SPEED_UNKNOWN 0xFFFFFFFFu
+
 struct network_info {
     char name[INTERFACE_NAME_SIZE];
     char model[32];
     uint8_t hardware_address[HARDWARE_ADDRESS_SIZE]; /* zeros if it has none */
     struct network_settings settings;
     uint32_t mtu; /* the largest packet */
+    uint32_t speed; /* in Mbit/s, 0 without a cable, or SPEED_UNKNOWN */
     uint64_t received_packets, received_bytes;
     uint64_t sent_packets, sent_bytes;
     uint64_t errors; /* packets that got lost or damaged on the way in or out, as far as known */

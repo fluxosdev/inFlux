@@ -358,6 +358,8 @@ static void draw_card(int index, int y, int width)
               colour);
     if (settings->mode == NETWORK_OFF)
         snprintf(text, sizeof(text), "Off");
+    else if (card->speed == 0)
+        snprintf(text, sizeof(text), "No cable");
     else if (settings->address == ADDRESS_ANY)
         snprintf(text, sizeof(text), "Looking for an address...");
     else

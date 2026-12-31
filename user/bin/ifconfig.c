@@ -31,6 +31,10 @@ static void show(const struct network_info *info)
     if (memcmp(hardware, none, sizeof(none)) != 0)
         printf(", %02x:%02x:%02x:%02x:%02x:%02x", hardware[0], hardware[1], hardware[2],
                hardware[3], hardware[4], hardware[5]);
+    if (info->speed == 0)
+        printf(", no cable");
+    else if (info->speed != SPEED_UNKNOWN)
+        printf(", %u Mbit/s", info->speed);
     printf(", packets up to %u bytes\n", info->mtu);
 
     if (settings->address != ADDRESS_ANY) {

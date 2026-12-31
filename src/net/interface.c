@@ -168,6 +168,10 @@ void interface_receive(struct interface *interface, struct packet *packet)
 
 void interface_send(struct interface *interface, struct packet *packet)
 {
+    if (interface->speed == 0) { /* it cannot go anywhere */
+        packet_free(packet);
+        return;
+    }
     interface->sent_packets++;
     interface->sent_bytes += packet->size;
     interface->send(interface, packet);
@@ -192,11 +196,20 @@ void interface_get_info(const struct interface *interface, struct network_info *
     memcpy(info->hardware_address, interface->hardware_address, HARDWARE_ADDRESS_SIZE);
     info->settings = interface->settings;
     info->mtu = interface->mtu;
+    info->speed = interface->speed;
     info->received_packets = interface->received_packets;
     info->received_bytes = interface->received_bytes;
     info->sent_packets = interface->sent_packets;
     info->sent_bytes = interface->sent_bytes;
     info->errors = interface->errors;
+}
+
+void interface_connected(struct interface *interface)
+{
+    if (interface->settings.mode == NETWORK_DHCP)
+        dhcp_check(interface);
+    else if (interface->settings.address != ADDRESS_ANY)
+        arp_announce(interface);
 }
 
 void interface_add(struct interface *interface)
@@ -226,6 +239,7 @@ void net_init(void)
         .send = loopback_send,
         .receive = loopback_receive,
         .mtu = LOOPBACK_MTU,
+        .speed = SPEED_UNKNOWN,
         .settings = {
             .mode = NETWORK_MANUAL,
             .address = ADDRESS_LOOPBACK,

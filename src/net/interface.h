@@ -21,6 +21,9 @@ struct interface {
     size_t burst; /* how many bytes can arrive in a row without any getting lost */
     /* How often to look for packets, in milliseconds, even if there was no interrupt. */
     unsigned check_interval;
+    /* In Mbit/s, 0 as long as there is no cable, or SPEED_UNKNOWN. The driver keeps this up to date,
+     * and calls interface_connected() when there is a cable again. */
+    uint32_t speed;
     /* Send a frame, or on the loopback interface, a packet. Takes it over. Both of these are called
      * with the lock. */
     void (*send)(struct interface *interface, struct packet *packet);
@@ -52,6 +55,9 @@ void net_schedule(uint64_t tick);
 /* Add an Ethernet card, which must stay there for ever, and ask for an address for it. Must be
  * called without the lock. */
 void interface_add(struct interface *interface);
+
+/* There is a cable now, maybe to another network than before. */
+void interface_connected(struct interface *interface);
 
 /* All interfaces, starting with the loopback interface. */
 struct interface *interface_first(void);

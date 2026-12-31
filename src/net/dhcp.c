@@ -216,6 +216,17 @@ void dhcp_start(struct interface *interface)
     search(client);
 }
 
+void dhcp_check(struct interface *interface)
+{
+    struct client *client = find_client(interface);
+    if (!client || client->state == STATE_STOPPED)
+        return;
+    if (client->state == STATE_SEARCHING || client->state == STATE_REQUESTING)
+        search(client);
+    else
+        enter(client, STATE_REBINDING); /* all servers, as it may be a different one */
+}
+
 void dhcp_stop(struct interface *interface)
 {
     struct client *client = find_client(interface);

@@ -45,6 +45,12 @@ uint16_t pci_port_address(const struct pci_function *function, unsigned index);
  * also send interrupts after that. */
 void pci_enable(const struct pci_function *function, uint32_t access);
 
+/* Switch a device fully on, in case that whoever used it before has put it to sleep. */
+void pci_wake(const struct pci_function *function);
+
+/* Keep the connection to a PCI Express device from saving power, which some do not cope with. */
+void pci_keep_link_awake(const struct pci_function *function);
+
 /* The interrupt line that the firmware has chosen for a device, or 0 if there is no usable
  * one. */
 unsigned pci_interrupt_line(const struct pci_function *function);

@@ -16,6 +16,7 @@
 #include "drivers/ne2000.h"
 #include "drivers/nvme.h"
 #include "drivers/ps2.h"
+#include "drivers/rtl8111.h"
 #include "drivers/screen.h"
 #include "drivers/serial.h"
 #include "drivers/usb/usb.h"
@@ -76,6 +77,7 @@ static void find_devices(void)
     block_put(disk);
     net_init();
     ne2000_init();
+    rtl8111_init();
 }
 
 /* The files are on the partition that the kernel has been loaded from. */

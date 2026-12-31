@@ -12,6 +12,10 @@
 /* Give up the address of an interface, and ask for one until there is an answer. */
 void dhcp_start(struct interface *interface);
 
+/* The interface may be on another network now. Ask at once whether its address is still right, or
+ * for one if it has none. */
+void dhcp_check(struct interface *interface);
+
 /* Leave the interface alone from now on. */
 void dhcp_stop(struct interface *interface);
 
