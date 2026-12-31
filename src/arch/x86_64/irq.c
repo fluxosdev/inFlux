@@ -27,7 +27,7 @@
 #define LINES_PER_PIC 8
 #define CASCADE_LINE  2 /* where the second PIC is wired to the first */
 
-#define MAX_HANDLERS 4 /* per line */
+#define MAX_HANDLERS 8 /* per line */
 
 static irq_handler_t handlers[IRQ_COUNT][MAX_HANDLERS];
 static uint16_t masked_lines = 0xFFFF;

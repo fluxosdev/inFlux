@@ -9,6 +9,8 @@
 #define SMALLEST_SECTOR 512
 #define LARGEST_SECTOR  4096
 
+static struct ata_drive *first_disk; /* none is ever removed */
+
 /* --- Hard disks ------------------------------------------------------------ */
 
 static int transfer_all(struct ata_drive *drive, uint64_t sector, uint8_t *buffer, size_t count,
@@ -18,8 +20,10 @@ static int transfer_all(struct ata_drive *drive, uint64_t sector, uint8_t *buffe
     while (count > 0) {
         size_t chunk = count < most ? count : most;
         int error = -EIO;
+        mutex_lock(&drive->mutex);
         for (int i = 0; i < ATTEMPTS && error; i++)
             error = drive->operations->transfer(drive, sector, buffer, chunk, write, i > 0);
+        mutex_unlock(&drive->mutex);
         if (error) {
             kprintf("block: %s: cannot %s sectors %lu to %lu\n", drive->device.name,
                     write ? "write" : "read", sector, sector + chunk - 1);
@@ -43,12 +47,21 @@ static int disk_write(struct block_device *device, uint64_t sector, const void *
     return transfer_all((struct ata_drive *)device, sector, (uint8_t *)buffer, count, true);
 }
 
+/* Needs the mutex. */
+static int flush_cache(struct ata_drive *drive)
+{
+    int error = drive->can_flush ? drive->operations->run(drive, ATA_FLUSH) : 0;
+    if (error)
+        kprintf("block: %s: cannot flush the write cache\n", drive->device.name);
+    return error;
+}
+
 static int disk_flush(struct block_device *device)
 {
     struct ata_drive *drive = (struct ata_drive *)device;
-    int error = drive->can_flush ? drive->operations->run(drive, ATA_FLUSH) : 0;
-    if (error)
-        kprintf("block: %s: cannot flush the write cache\n", device->name);
+    mutex_lock(&drive->mutex);
+    int error = flush_cache(drive);
+    mutex_unlock(&drive->mutex);
     return error;
 }
 
@@ -137,5 +150,28 @@ void ata_register(struct ata_drive *drive, const char *driver, const char *remar
                 device->sectors * device->sector_size >> 20, remark);
     else
         kprintf("%s: %s: %s, optical drive%s\n", driver, device->name, device->model, remark);
+    if (device->type == DISK_HARD) {
+        drive->next = first_disk;
+        first_disk = drive;
+    }
     block_register(device);
+}
+
+/* --- Switching off --------------------------------------------------------- */
+
+void ata_stop(void)
+{
+    for (struct ata_drive *drive = first_disk; drive; drive = drive->next) {
+        mutex_lock(&drive->mutex); /* until ata_resume() */
+        flush_cache(drive); /* there may have been changes since the last time */
+        if (drive->operations->run(drive, ATA_STANDBY) != 0)
+            kprintf("block: %s does not get ready for switching off\n", drive->device.name);
+    }
+}
+
+void ata_resume(void)
+{
+    /* The next command wakes them up. */
+    for (struct ata_drive *drive = first_disk; drive; drive = drive->next)
+        mutex_unlock(&drive->mutex);
 }

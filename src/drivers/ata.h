@@ -6,6 +6,7 @@
 
 #include "drivers/block.h"
 #include "drivers/scsi.h"
+#include "proc/mutex.h"
 
 /*
  * What IDE and SATA drives have in common: they understand the same commands and describe
@@ -17,6 +18,7 @@
 #define ATA_READ_DMA_EXTENDED  0x25 /* with sector numbers of 48 bits */
 #define ATA_WRITE_DMA          0xCA
 #define ATA_WRITE_DMA_EXTENDED 0x35
+#define ATA_STANDBY            0xE0 /* stop turning, until the next command that needs it */
 #define ATA_FLUSH              0xE7
 #define ATA_IDENTIFY           0xEC
 #define ATA_PACKET             0xA0
@@ -74,6 +76,8 @@ struct ata_drive {
     const struct ata_operations *operations;
     bool extended; /* a disk that understands sector numbers of 48 bits */
     bool can_flush;
+    struct mutex mutex; /* for a disk, held during a command, and by ata_stop() */
+    struct ata_drive *next; /* in the list of all disks */
 };
 
 /* Fill in what a drive says about itself, in reply to ATA_IDENTIFY or, for an optical one,
@@ -86,3 +90,9 @@ bool ata_needs_extended(uint64_t sector, size_t count);
 
 /* Report a drive in the name of the driver, with an additional remark, and register it. */
 void ata_register(struct ata_drive *drive, const char *driver, const char *remark);
+
+/* Before the computer is switched off: let the hard disks prepare for that, as otherwise they
+ * count it as a power failure. Whoever uses one of them after that has to wait until
+ * ata_resume(), which is for the case that the computer is still on. */
+void ata_stop(void);
+void ata_resume(void);

@@ -7,9 +7,9 @@
 /*
  * Disks. They are named after where they are connected: hda and hdb are the first and second
  * drive on the first IDE channel, hdc and hdd those on the second one, and so on. SATA has just
- * one drive per port, and these are sda, sdb and so on. Drives on USB get the next free name
- * among usba, usbb and so on when they are plugged in. A number at the end, as in hda1, means a
- * partition.
+ * one drive per port, and these are sda, sdb and so on. NVMe disks are nvmea, nvmeb and so on, in
+ * the order in which they are found. Drives on USB get the next free name among usba, usbb and so
+ * on when they are plugged in. A number at the end, as in hda1, means a partition.
  */
 
 #define DISK_NAME_SIZE        16

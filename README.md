@@ -47,11 +47,12 @@ commands. The terminal that you started QEMU from only shows the messages of the
 | `make run` | boot it in QEMU |
 | `make run QEMU_EXTRA="-accel kvm"` | the same, but faster, if your computer supports KVM |
 | `make run MACHINE=q35` | the same on a computer with SATA instead of IDE |
+| `make run NVME=nvme.img` | the same with an NVMe disk as well |
 | `make run USB=stick.img` | the same with a [USB stick](#usb) |
 | `make run NIC=none` | the same without a [network](#network) |
 | `make run-uefi` | boot it through UEFI (needs the package `ovmf`) |
 | `make debug` | wait for GDB to connect before booting |
-| `make clean` | remove everything that was built, but not `disk.img` or USB sticks |
+| `make clean` | remove everything that was built, but not `disk.img` or other disks |
 | `make distclean` | also remove the downloaded Limine files |
 
 To build with a cross compiler, set its prefix, such as `make CROSS_COMPILE=x86_64-elf-`.
@@ -198,9 +199,12 @@ To use another disk image, run `make run DISK=<path>`. For more drives, add some
 are called `hda1`, `hda2` and so on. With `MACHINE=q35`, the names start with `sd` instead, such as
 `sda` for the disk and `sdc` for the CD.
 
+`make run NVME=nvme.img` adds an NVMe disk, and creates it first if there is no such file. Its name
+is `nvmea`, and further ones are called `nvmeb`, `nvmec` and so on.
+
 `mkfs hda` formats a disk or partition with FAT32. If there is something on it, `mkfs` refuses,
-unless you add `-f`. It needs at least 33 MiB. `-n` gives the disk a name, as in
-`mkfs -f -n backup hda`.
+unless you add `-f`. It needs at least 33 MiB, or 257 MiB if the disk has sectors of 4 KiB, as some
+NVMe disks do. `-n` gives the disk a name, as in `mkfs -f -n backup hda`.
 
 > [!WARNING]
 > Don't give inFlux a disk with files that you have no copy of.
@@ -316,8 +320,8 @@ is no check whether one has been withdrawn before its time.
   between it and the programs, and does the work of a terminal. Mice can be PS/2 or USB ones
 
 **Disks**
-- SATA (AHCI), IDE and USB hard disks and CD drives, and partitions (MBR and GPT), which can be
-  created and deleted
+- NVMe disks, SATA (AHCI), IDE and USB hard disks and CD drives, and partitions (MBR and GPT), which
+  can be created and deleted
 - FAT32, for reading, writing and formatting, with long names. What belongs together is written
   in an order that keeps the disk intact if the power fails
 - ISO 9660, with the long names of Rock Ridge and Joliet, and symbolic links
@@ -366,7 +370,7 @@ is no check whether one has been withdrawn before its time.
 - Older encryption than TLS 1.3, which some servers still need, and encryption for servers in inFlux
 - JavaScript, cookies, compressed pages, and pictures other than PNG and JPEG in the browser, and
   letters other than Latin ones
-- NVMe disks, FAT12 and FAT16, and creating extended and logical partitions
+- FAT12 and FAT16, and creating extended and logical partitions
 - Selecting text in a terminal, and choosing several files at once in the file manager
 - USB sound and so on, controllers older than USB 3 (EHCI, OHCI, UHCI), and noticing that a card is
   put into a card reader that is already plugged in
@@ -421,7 +425,7 @@ reports it.
 | `src/fs` | virtual and in-memory file system, mounting, ISO 9660, disk cache, pipes, messages |
 | `src/fs/fat32` | FAT32 |
 | `src/net` | network interfaces, ARP, IP, ICMP, UDP, TCP, DHCP and sockets |
-| `src/drivers` | serial port, screen, keyboard, mouse, consoles, clock, IDE, SATA, partitions, NE2000 |
+| `src/drivers` | serial port, screen, keyboard, mouse, consoles, clock, IDE, SATA, NVMe, partitions, NE2000 |
 | `src/drivers/usb` | USB controllers, hubs, keyboards, mice and drives |
 | `src/kernel` | `kmain`, boot information, random numbers, panics |
 | `src/lib` | strings, Unicode, formatted output and the cipher ChaCha20 |

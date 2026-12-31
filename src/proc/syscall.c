@@ -14,9 +14,11 @@
 #include "arch/x86_64/power.h"
 #include "arch/x86_64/timer.h"
 #include "arch/x86_64/usermode.h"
+#include "drivers/ata.h"
 #include "drivers/block.h"
 #include "drivers/console.h"
 #include "drivers/display.h"
+#include "drivers/nvme.h"
 #include "drivers/rtc.h"
 #include "drivers/screen.h"
 #include "fs/format.h"
@@ -889,9 +891,13 @@ static int64_t sys_power(uint64_t action)
         block_flush(disk); /* if this fails, trying again would not help either */
         block_put(disk);
     }
+    nvme_stop();
     if (action == POWER_RESTART)
         power_restart();
+    ata_stop(); /* not for a restart, as the power stays on and hard disks would stop turning */
     power_off();
+    ata_resume();
+    nvme_resume();
     return -ENOSYS;
 }
 

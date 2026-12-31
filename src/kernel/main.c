@@ -13,6 +13,7 @@
 #include "drivers/console.h"
 #include "drivers/ide.h"
 #include "drivers/ne2000.h"
+#include "drivers/nvme.h"
 #include "drivers/ps2.h"
 #include "drivers/screen.h"
 #include "drivers/serial.h"
@@ -62,6 +63,7 @@ static void find_devices(void)
     pci_init();
     ide_init();
     ahci_init();
+    nvme_init();
     usb_init();
     struct block_device *disk = block_get(0);
     if (!disk)

@@ -9,7 +9,7 @@
 #
 # Overridable: CROSS_COMPILE=x86_64-elf-  QEMU_EXTRA="-accel kvm"  OVMF=<path>  DISK=<path>
 #              MACHINE=q35 (SATA instead of IDE)  USB=<path> (a USB stick)
-#              NIC=<what follows -nic in QEMU>, such as none
+#              NVME=<path> (an NVMe disk)  NIC=<what follows -nic in QEMU>, such as none
 
 .SUFFIXES:
 .DELETE_ON_ERROR:
@@ -30,6 +30,7 @@ OVMF    ?= /usr/share/ovmf/OVMF.fd
 DISK    ?= disk.img
 MACHINE ?= pc
 USB     ?=
+NVME    ?=
 NIC     ?= user,model=ne2k_pci
 
 # --- Pinned dependencies -----------------------------------------------------
@@ -129,6 +130,10 @@ QEMUFLAGS := -M $(MACHINE) -m 256M -serial stdio -cdrom $(ISO) -boot d \
 ifneq ($(USB),)
 QEMUFLAGS += -drive file=$(USB),format=raw,if=none,id=stick \
 	-device usb-storage,drive=stick,id=stick,removable=on
+endif
+ifneq ($(NVME),)
+QEMUFLAGS += -drive file=$(NVME),format=raw,if=none,id=flash \
+	-device nvme,drive=flash,serial=influx
 endif
 QEMU_EXTRA ?=
 
@@ -242,17 +247,17 @@ $(ISO): $(KERNEL) $(INITRAMFS) limine.conf $(LIMINE_STAMP) $(LIMINE_TOOL)
 
 # Empty FAT32 disks to keep files on. The files only take up as much space as is used of them.
 # mkfs.vfat can be in a directory that is not in the PATH of ordinary users.
-$(sort $(DISK) $(USB)):
+$(sort $(DISK) $(USB) $(NVME)):
 	PATH="$$PATH:/usr/sbin:/sbin" mkfs.vfat -F 32 -n INFLUX -C $@ 524288
 
 .PHONY: run run-uefi debug
-run: $(ISO) | $(DISK) $(USB)
+run: $(ISO) | $(DISK) $(USB) $(NVME)
 	$(QEMU) $(QEMUFLAGS) $(QEMU_EXTRA)
 
-run-uefi: $(ISO) | $(DISK) $(USB)
+run-uefi: $(ISO) | $(DISK) $(USB) $(NVME)
 	$(QEMU) $(QEMUFLAGS) -bios $(OVMF) $(QEMU_EXTRA)
 
-debug: $(ISO) | $(DISK) $(USB)
+debug: $(ISO) | $(DISK) $(USB) $(NVME)
 	@echo "Attach with: gdb $(KERNEL) -ex 'target remote :1234'"
 	$(QEMU) $(QEMUFLAGS) -no-reboot -s -S $(QEMU_EXTRA)
 
