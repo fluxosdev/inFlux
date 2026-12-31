@@ -7,7 +7,7 @@ struct parser {
     struct command *command; /* the one being parsed */
     bool quoted;             /* whether a part of the last word was */
     size_t text_length, word_count;
-    size_t values_length; /* how much of the text comes from variables */
+    size_t values_length; /* how much of the text comes from variables and "~" */
 };
 
 static bool is_blank(char c)
@@ -44,6 +44,20 @@ static const char *find_value(const struct parser *parser, const char *name, siz
     return get_variable(name, length);
 }
 
+/* Add a text in which nothing has a special meaning. Returns false after an error. */
+static bool add_value(struct parser *parser, const char *value)
+{
+    size_t length = strlen(value);
+    if (length > MAX_VALUES - parser->values_length) {
+        fdprintf(STDERR, "sh: the values of the variables are too long\n");
+        return false;
+    }
+    parser->values_length += length;
+    while (*value)
+        add(parser, *value++, false);
+    return true;
+}
+
 /* Add the value of a variable to the word, if there is one here. Returns false after an error. */
 static bool parse_variable(struct parser *parser, bool *found)
 {
@@ -72,15 +86,7 @@ static bool parse_variable(struct parser *parser, bool *found)
         snprintf(digits, sizeof(digits), "%d", last_status);
     else
         value = find_value(parser, name, length);
-    size_t value_length = strlen(value);
-    if (value_length > MAX_VALUES - parser->values_length) {
-        fdprintf(STDERR, "sh: the values of the variables are too long\n");
-        return false;
-    }
-    parser->values_length += value_length;
-    while (*value)
-        add(parser, *value++, false);
-    return true;
+    return add_value(parser, value);
 }
 
 /* Take the rest of a quoted part, after the opening quote. */
@@ -112,6 +118,11 @@ static char *parse_word(struct parser *parser)
 {
     char *word = parser->pipeline->text + parser->text_length;
     parser->quoted = false;
+    if (*parser->input == '~' && (parser->input[1] == '/' || ends_word(parser->input[1]))) {
+        parser->input++;
+        if (parser->expand && !add_value(parser, HOME))
+            return NULL;
+    }
     while (!ends_word(*parser->input)) {
         bool found;
         if (!parse_variable(parser, &found))
@@ -187,8 +198,11 @@ static bool parse_argument(struct parser *parser)
 
 static bool parse_assignment(struct parser *parser)
 {
-    char *word = parse_word(parser);
-    if (!word)
+    /* The value is parsed like a word, and goes right after the name. */
+    char *word = parser->pipeline->text + parser->text_length;
+    for (size_t length = name_length(parser->input) + 1; length > 0; length--)
+        add(parser, *parser->input++, false);
+    if (!parse_word(parser))
         return false;
     parser->pipeline->words[parser->word_count++] = word;
     parser->command->assignment_count++;

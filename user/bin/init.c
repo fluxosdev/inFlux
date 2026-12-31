@@ -19,11 +19,13 @@ static void print_file(const char *path)
     close(fd);
 }
 
-/* Run a program until it ends. Returns false if that is not possible. */
-static bool run(const char *path)
+/* Run a program in a directory until it ends. Returns false if that is not possible. */
+static bool run(const char *path, const char *directory)
 {
+    chdir(directory);
     char *const arguments[] = { (char *)path, NULL };
     int pid = spawn_in_group(path, arguments, NULL, GROUP_FOREGROUND);
+    chdir("/"); /* so that nothing is in use because of us */
     if (pid < 0) {
         complain("init", path, pid);
         return false;
@@ -38,8 +40,8 @@ int main(int argc, char **argv)
     print_file("/etc/motd");
     for (;;) {
         if (!text_only)
-            run(DESKTOP);
-        if (!run(SHELL))
+            run(DESKTOP, "/");
+        if (!run(SHELL, home_directory()))
             return 1;
         sleep(100); /* in case they fail right away, do not keep the system busy with that */
     }

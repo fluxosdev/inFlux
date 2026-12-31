@@ -15,7 +15,8 @@ void action_files(struct window *window)
 
 void action_terminal(struct window *window)
 {
-    start(window, "terminal");
+    char *const arguments[] = { "terminal", "-d", (char *)home_directory(), NULL };
+    launch(window, arguments);
 }
 
 void action_browser(struct window *window)

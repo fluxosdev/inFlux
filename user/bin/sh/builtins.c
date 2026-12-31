@@ -6,7 +6,7 @@ static int run_cd(int argc, char *const argv[], const int files[3])
         fdprintf(files[STDERR], "cd: too many arguments\n");
         return 1;
     }
-    const char *path = argc > 1 ? argv[1] : "/";
+    const char *path = argc > 1 ? argv[1] : HOME;
     int error = chdir(path);
     if (error)
         fdprintf(files[STDERR], "cd: %s: %s\n", path, error_text(error));
@@ -52,6 +52,7 @@ static int run_help(int argc, char *const argv[], const int files[3])
              "           a | b (b reads what a prints)   a & (run in the background)\n"
              "           a && b (b only if a succeeds)   a || b (b only if a fails)\n"
              "Variables  name=value   $name ${name}   $? (last exit code)\n"
+             "Home       ~ and ~/name mean " HOME " and " HOME "/name, and so does cd alone\n"
              "Wildcards  *  any text   ?  any character   [a-z] [!a-z]  one of these, or not\n"
              "Redirect   < input   > output   >> append   2> errors\n"
              "Editing    arrow keys, Home, End, Delete; Up and Down for earlier commands\n"

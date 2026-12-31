@@ -6,7 +6,7 @@
 #define MAX_REDIRECTIONS 8
 #define MAX_COMMANDS     16 /* in a pipeline */
 
-/* What the variables in a pipeline can add to its text, and how long that can get. */
+/* What the variables and "~" in a pipeline can add to its text, and how long that can get. */
 #define MAX_VALUES (8 * 1024)
 #define TEXT_SIZE  (2 * LINE_SIZE + MAX_VALUES)
 
@@ -86,7 +86,8 @@ enum parse_result {
  * "2>>" redirect, and "name=value" sets a variable. Wildcards are not replaced yet.
  *
  * "$name", "${name}" and "$?", which is `last_status`, are replaced by their values if `expand` is
- * set. A value is never split into words, and nothing in it has a special meaning. Without
+ * set. A value is never split into words, and nothing in it has a special meaning. The same is true
+ * for "~" at the start of a word or value, alone or before a slash, which means HOME. Without
  * `expand`, this is just good for finding mistakes and the end of the pipeline.
  */
 enum parse_result parse_pipeline(const char **line, struct pipeline *pipeline, bool expand);

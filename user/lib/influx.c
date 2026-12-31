@@ -148,6 +148,12 @@ int stat(const char *path, struct file_status *status)
     return (int)system_call(SYS_STAT, (uint64_t)path, (uint64_t)status, 0, 0);
 }
 
+const char *home_directory(void)
+{
+    struct file_status status;
+    return stat(HOME, &status) == 0 && status.type == INODE_DIRECTORY ? HOME : "/";
+}
+
 int disk_info(unsigned index, struct disk_info *info)
 {
     return (int)system_call(SYS_DISK_INFO, index, (uint64_t)info, 0, 0);

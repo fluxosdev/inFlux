@@ -225,7 +225,7 @@ $(LIMINE_TOOL): $(LIMINE_STAMP)
 # Owners, timestamps and order are fixed so that the same files always give the same archive.
 $(INITRAMFS): $(INITRAMFS_FILES) $(USER_BINARIES) $(KERNEL) $(LIMINE_STAMP) Makefile
 	rm -rf $(ROOTFS)
-	mkdir -p $(ROOTFS)/bin $(ROOTFS)/mnt $(ROOTFS)/tmp
+	mkdir -p $(ROOTFS)/bin $(ROOTFS)/home $(ROOTFS)/mnt $(ROOTFS)/tmp
 	cp -r initramfs/. $(ROOTFS)/
 	cp $(KERNEL) $(ROOTFS)/boot/
 	cp $(LIMINE_DIR)/limine-bios.sys $(LIMINE_DIR)/BOOTX64.EFI $(ROOTFS)/boot/limine/

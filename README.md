@@ -79,18 +79,19 @@ on the right. Closing a terminal ends all programs in it. The mouse wheel, Page 
 scroll back to what has left its screen, up to 1000 lines.
 
 **The file manager** opens folders with a double click, runs programs and opens text files in the
-editor. The buttons at the top go back, up, to the top folder and look for changes, and create, cut,
-copy, paste and delete; what they do appears at the bottom. The right mouse button has a menu for
-the file under the pointer, where you can also rename it, or for the folder, to open a terminal
-there. These keys work as well: the arrows, Enter, Backspace to go up, Delete, and Ctrl-X, Ctrl-C
-and Ctrl-V. There is no trash, so what is deleted is gone. A mounted [disk](#disks) has its own
-icon.
+editor. It starts in `/home`, the folder for your own files, as terminals do. The buttons at the top
+go back, up, to `/home` and look for changes, and create, cut, copy, paste and delete; what they do
+appears at the bottom. The right mouse button has a menu for the file under the pointer, where you
+can also rename it, or for the folder, to open a terminal there. These keys work as well: the
+arrows, Enter, Backspace to go up, Delete, and Ctrl-X, Ctrl-C and Ctrl-V. There is no trash, so what
+is deleted is gone. A mounted [disk](#disks) has its own icon.
 
 **The text editor** is in the menu of the dock. Long lines continue on the next row, which does not
-change the file. Text is selected with the mouse, with a double click for a word, or with Shift and
-the arrow keys, Home, End, Page Up or Page Down. Ctrl with the left and right arrows goes from word
-to word, and with Home and End to the start and end of the text. The other keys are also in the tool
-bar, or in the menu of the right mouse button:
+change the file. A new text is saved in `/home` unless you give another folder. Text is selected
+with the mouse, with a double click for a word, or with Shift and the arrow keys, Home, End, Page Up
+or Page Down. Ctrl with the left and right arrows goes from word to word, and with Home and End to
+the start and end of the text. The other keys are also in the tool bar, or in the menu of the right
+mouse button:
 
 | | |
 | --- | --- |
@@ -167,8 +168,8 @@ In a terminal, `top` shows the same list. The keys `c`, `m`, `t`, `n` and `i` so
 memory, time, name and number, and `q` quits.
 
 The programs with windows are also commands: `files [directory]`, `editor [file]`, `browser [address
-or file]`, `disks`, `network`, `installer`, `terminal` and `taskmanager`. With `&` at the end, as in `editor
-notes &`, the shell does not wait for them.
+or file]`, `disks`, `network`, `installer`, `terminal` and `taskmanager`. With `&` at the end, as in
+`editor notes &`, the shell does not wait for them.
 
 To get just a shell on the whole screen, choose *inFlux (text mode)* in the boot menu. That also
 happens if there is no screen that the desktop can draw on. Then QEMU's terminal shows all output.
@@ -402,6 +403,7 @@ is no check whether one has been withdrawn before its time.
 - `a && b` runs `b` only if `a` succeeds, `a || b` only if it fails
 - Variables: `name=value`, `$name`, `${name}`, `set` to list them and `unset name`. As in zsh, a
   value is not split at blanks, and a `*` in it is no wildcard
+- `~` for `/home`, as in `cp /etc/motd ~` or `cat ~/notes`. `cd` alone goes there as well
 - Wildcards (`*`, `?`, `[a-z]`, `[!a-z]`), also for directories, as in `cp */*.txt /mnt`. If no file
   matches, the command does not run, as in zsh
 - Line editing, history, quoting, scripts, and Ctrl-C to stop a program

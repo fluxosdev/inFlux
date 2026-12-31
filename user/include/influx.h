@@ -90,6 +90,10 @@ int stat(const char *path, struct file_status *status);
 int chdir(const char *path);
 int getcwd(char *buffer, size_t size); /* returns the length */
 
+/* The directory for the files of the user, and the same if it exists, or otherwise "/". */
+#define HOME "/home"
+const char *home_directory(void);
+
 /* Create a pipe, with fds[0] for reading and fds[1] for writing. Reading gives 0 once all
  * copies of the other end are closed, and writing fails with -EPIPE. */
 int pipe(int fds[2]);

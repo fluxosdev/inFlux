@@ -382,7 +382,7 @@ static void go_up(struct window *window)
 
 static void go_home(struct window *window)
 {
-    go_to((struct files *)window, "/", NULL);
+    go_to((struct files *)window, HOME, NULL);
 }
 
 static void refresh(struct window *window)
@@ -677,6 +677,11 @@ static bool can_go_up(const struct window *window)
     return strcmp(((const struct files *)window)->path, "/") != 0;
 }
 
+static bool can_go_home(const struct window *window)
+{
+    return strcmp(((const struct files *)window)->path, HOME) != 0;
+}
+
 static bool has_selection(const struct window *window)
 {
     return ((const struct files *)window)->selected >= 0;
@@ -692,7 +697,7 @@ static bool can_paste(const struct window *window)
 static const struct tool tools[] = {
     { ICON_BACK, "Go back to the last folder", go_back, can_go_back, false },
     { ICON_UP, "Go to the folder that this one is in", go_up, can_go_up, false },
-    { ICON_HOME, "Go to the top folder, /", go_home, can_go_up, false },
+    { ICON_HOME, "Go to the folder for your files, " HOME, go_home, can_go_home, false },
     { ICON_RESTART, "Look for changes", refresh, NULL, false },
     { ICON_NEW_FOLDER, "Create a folder", ask_for_directory, NULL, true },
     { ICON_CUT, "Move the selected item to where you paste it", cut_selected, has_selection, true },
@@ -929,7 +934,7 @@ static void look_at_directory(void)
 
 int main(int argc, char **argv)
 {
-    char path[PATH_MAX] = "/";
+    char path[PATH_MAX];
     if (argc > 2) {
         fdprintf(STDERR, "usage: files [DIRECTORY]\n");
         return 2;
@@ -943,6 +948,8 @@ int main(int argc, char **argv)
             return 1;
         }
         chdir("/"); /* so that the disk can be unmounted */
+    } else {
+        strcpy(path, home_directory());
     }
     gui_start("files");
     open_window(path);

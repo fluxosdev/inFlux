@@ -1594,6 +1594,8 @@ static const char script[] =
     "echo $m$_a1 || echo no; echo no\n"
     "echo $?; n=$l || echo t; echo $n u; unset m; n=$l\n"
     "echo $n | wc; cd /; rm -r /v; echo echo '$l' v | sh\n"
+    "cd; pwd; cd /; cd ~; pwd; cd /; echo ~ ~/a \"~\" '~' \\~ a~ ~a ~\"/a\" x=~ ~;echo ~|cat; echo ~*\n"
+    "h=~ i=~/b j=a~ k=\"~\"; echo $h $i $j $k; echo hi > ~/note; cat < ~/note; echo ~/n*; rm ~/note\n"
     "cat\n"
     "echo not run, but printed\n";
 
@@ -1702,6 +1704,8 @@ static const char expected_output[] =
     "      1       1    4097\n      1       1    8193\n"
     "sh: the values of the variables are too long\n1\nsh: no room for more variables\nt\nu\n"
     "      1       1    4097\nv\n"
+    "/home\n/home\n/home /home/a ~ ~ ~ a~ ~a ~/a x=~ /home\n/home\nsh: no matches found: ~*\n"
+    "/home /home/b a~ ~\nhi\n/home/note\n"
     "echo not run, but printed\n";
 
 /* "jobs" looks for programs that have exited. If one of those is in its own pipeline, the shell

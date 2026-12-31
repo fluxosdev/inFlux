@@ -792,17 +792,20 @@ static void save_to_same_file(struct editor *editor)
     dialog_ask(&editor->window, "Save", message, NULL, "Replace", save_to_target);
 }
 
-/* Get the path that the user means, which can start at the directory of the file. Returns 0 or an
- * error. */
+/* Get the path that the user means, which can start at the directory of the file, or for a new text,
+ * at the home directory. Returns 0 or an error. */
 static int find_path(const struct editor *editor, const char *input, char path[PATH_MAX])
 {
     int directory = editor->path[0] ? (int)(base_name(editor->path) - editor->path) : 0;
+    const char *home = home_directory();
+    int length = 0;
     if (input[0] == '/')
         snprintf(path, PATH_MAX, "%s", input); /* what can be typed is shorter */
-    else if (snprintf(path, PATH_MAX, "%.*s%s", directory ? directory : 1,
-                      directory ? editor->path : "/", input) >= PATH_MAX)
-        return -ENAMETOOLONG;
-    return 0;
+    else if (directory)
+        length = snprintf(path, PATH_MAX, "%.*s%s", directory, editor->path, input);
+    else
+        length = snprintf(path, PATH_MAX, "%s%s%s", home, home[1] ? "/" : "", input);
+    return length >= PATH_MAX ? -ENAMETOOLONG : 0;
 }
 
 static void save_as(struct window *window, const char *input)
@@ -834,7 +837,9 @@ static void save_as(struct window *window, const char *input)
 static void ask_for_path(struct editor *editor)
 {
     /* A path can be too long for the field, but the name alone means the same file. */
-    const char *path = editor->path[0] ? editor->path : "/untitled.txt";
+    char suggested[PATH_MAX];
+    find_path(editor, "untitled.txt", suggested); /* for a new text */
+    const char *path = editor->path[0] ? editor->path : suggested;
     dialog_ask(&editor->window, "Save As", "Path of the file to save:",
                strlen(path) > NAME_MAX ? base_name(path) : path, "Save", save_as);
 }
