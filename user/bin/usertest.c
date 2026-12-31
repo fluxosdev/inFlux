@@ -1616,6 +1616,7 @@ static const char script[] =
     "echo $n | wc; cd /; rm -r /v; echo echo '$l' v | sh\n"
     "cd; pwd; cd /; cd ~; pwd; cd /; echo ~ ~/a \"~\" '~' \\~ a~ ~a ~\"/a\" x=~ ~;echo ~|cat; echo ~*\n"
     "h=~ i=~/b j=a~ k=\"~\"; echo $h $i $j $k; echo hi > ~/note; cat < ~/note; echo ~/n*; rm ~/note\n"
+    "mv /home /h; cd /tmp; cd; pwd; mv /h /home; cd; pwd; cd /\n"
     "cat\n"
     "echo not run, but printed\n";
 
@@ -1726,6 +1727,7 @@ static const char expected_output[] =
     "      1       1    4097\nv\n"
     "/home\n/home\n/home /home/a ~ ~ ~ a~ ~a ~/a x=~ /home\n/home\nsh: no matches found: ~*\n"
     "/home /home/b a~ ~\nhi\n/home/note\n"
+    "/\n/home\n"
     "echo not run, but printed\n";
 
 /* "jobs" looks for programs that have exited. If one of those is in its own pipeline, the shell

@@ -6,7 +6,7 @@ static int run_cd(int argc, char *const argv[], const int files[3])
         fdprintf(files[STDERR], "cd: too many arguments\n");
         return 1;
     }
-    const char *path = argc > 1 ? argv[1] : HOME;
+    const char *path = argc > 1 ? argv[1] : home_directory();
     int error = chdir(path);
     if (error)
         fdprintf(files[STDERR], "cd: %s: %s\n", path, error_text(error));

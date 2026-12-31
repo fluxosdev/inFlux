@@ -411,7 +411,8 @@ is no check whether one has been withdrawn before its time.
 - `a && b` runs `b` only if `a` succeeds, `a || b` only if it fails
 - Variables: `name=value`, `$name`, `${name}`, `set` to list them and `unset name`. As in zsh, a
   value is not split at blanks, and a `*` in it is no wildcard
-- `~` for `/home`, as in `cp /etc/motd ~` or `cat ~/notes`. `cd` alone goes there as well
+- `~` for `/home`, as in `cp /etc/motd ~` or `cat ~/notes`. `cd` alone goes there as
+  well, or to `/` if there is no `/home`
 - Wildcards (`*`, `?`, `[a-z]`, `[!a-z]`), also for directories, as in `cp */*.txt /mnt`. If no file
   matches, the command does not run, as in zsh
 - Line editing, history, quoting, scripts, and Ctrl-C to stop a program
