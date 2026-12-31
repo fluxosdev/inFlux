@@ -56,6 +56,24 @@ enum syscall_number {
                             struct terminal_state *state) */
 
     SYS_TIME, /* (struct date_time *now), as the clock of the computer has it. See time.h. */
+
+    /* See disk.h. The place is in bytes. */
+    SYS_PARTITION_CREATE, /* (const char *disk, uint64_t start, uint64_t size, int flags) */
+    SYS_PARTITION_DELETE, /* (const char *partition) */
+
+    /* See process.h. The first one gives the process with the lowest id after the given one. Unlike
+     * SYS_KILL, the second one kills just one process. */
+    SYS_PROCESS_INFO, /* (int after, struct process_info *info) -> 1, or 0 if there is none */
+    SYS_PROCESS_KILL, /* (int pid) */
+    SYS_SYSTEM_INFO,  /* (struct system_info *info) */
+
+    /* Wait until reading from one of some files would not have to wait, or the timeout is over,
+     * which is as above. The number i in the list has the bit 1 << i. */
+    SYS_WAIT_FILES, /* (const int fds[], int count, uint64_t *ready, int64_t timeout) -> how many */
+
+    /* See display.h. */
+    SYS_DESKTOP_CONNECT, /* () -> fd */
+    SYS_DESKTOP_ACCEPT,  /* (int display) -> fd, or -EAGAIN if nobody else wants to connect */
 };
 
 /* For SYS_POWER. All that has been written to disks is there before it happens. Switching off
@@ -67,6 +85,9 @@ enum power_action {
 
 /* One read or write transfers at most this much; the rest takes another call. */
 #define MAX_TRANSFER 0x10000
+
+/* How many files SYS_WAIT_FILES can wait for. */
+#define MAX_WAIT_FILES 64
 
 /* For SYS_REMOVE: a directory does not have to be empty. It goes away with all it contains as one
  * atomic step, so there is never just a part of it left. */
@@ -89,6 +110,6 @@ enum power_action {
 
 /* What SYS_WAIT stores: the exit code (0-255) of a process that exited by itself,
  * STATUS_FAULT plus the exception vector of one that did something forbidden, or
- * STATUS_KILLED for one that was killed by SYS_KILL or Ctrl-C. */
+ * STATUS_KILLED for one that was killed by SYS_KILL, SYS_PROCESS_KILL or Ctrl-C. */
 #define STATUS_FAULT  0x100
 #define STATUS_KILLED 0x200

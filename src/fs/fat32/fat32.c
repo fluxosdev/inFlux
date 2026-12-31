@@ -77,6 +77,30 @@ static int check_directory(const struct node *directory)
     return directory->volume->read_only ? -EROFS : 0;
 }
 
+/* Give the file whose entry is at a position a new version. This takes the place of the oldest one
+ * that is remembered. Then all files that are not get a new version, too, but this is rare. */
+static void set_changed(struct volume *volume, uint64_t position)
+{
+    struct changed_file *file = &volume->changed_files[0];
+    for (int i = 0; i < CHANGED_FILES && file->position != position; i++) {
+        struct changed_file *other = &volume->changed_files[i];
+        if (other->position == position || other->version < file->version)
+            file = other;
+    }
+    if (file->position != position && file->version > volume->other_version)
+        volume->other_version = file->version;
+    *file = (struct changed_file){ position, vfs_new_version() };
+}
+
+static uint64_t find_version(const struct volume *volume, uint64_t position)
+{
+    for (int i = 0; i < CHANGED_FILES; i++) {
+        if (volume->changed_files[i].version && volume->changed_files[i].position == position)
+            return volume->changed_files[i].version;
+    }
+    return volume->other_version;
+}
+
 /* --- Times ----------------------------------------------------------------- */
 
 struct fat_time {
@@ -180,6 +204,7 @@ static void fat_status(struct inode *inode, struct file_status *status)
         .type = inode->type,
         .size = node->size,
         .id = node->volume->id + node->base.position,
+        .version = find_version(node->volume, node->base.position),
     };
     mutex_unlock(&node->volume->lock);
 }
@@ -345,6 +370,8 @@ static int64_t fat_write(struct inode *inode, const void *buffer, size_t count,
         file->chain = chain;
         file->size = size;
         *offset = position + count;
+        if (!file->base.removed)
+            set_changed(volume, file->base.position);
     }
     mutex_unlock(&volume->lock);
     return error ? error : (int64_t)count;
@@ -364,6 +391,8 @@ static int fat_truncate(struct inode *inode)
         if (!error) {
             file->chain = (struct chain){ 0 };
             file->size = 0;
+            if (!file->base.removed)
+                set_changed(volume, file->base.position);
         }
     }
     mutex_unlock(&volume->lock);
@@ -467,6 +496,7 @@ static int fat_create(struct inode *inode, const char *name, enum inode_type typ
     error = commit(volume, error);
     if (!error) {
         directory->chain = chain;
+        set_changed(volume, position);
         initialise_node(node, volume, position, &slot);
         disk_nodes_add(&volume->nodes, &node->base, &directory->base);
         *result = &node->base.inode;
@@ -711,6 +741,8 @@ static int fat_rename(struct inode *old_inode, const char *old_name, struct inod
     if (!error) {
         old_directory->chain = old_chain;
         new_directory->chain = new_chain;
+        if (position)
+            set_changed(volume, position);
         if (moved && position)
             old_parent = disk_nodes_move(&volume->nodes, moved, position, &new_directory->base);
     }
@@ -861,6 +893,7 @@ static int fat32_mount(struct block_device *device, uint64_t id, bool read_only,
         volume->cache = cache;
         volume->id = id;
         volume->read_only = read_only;
+        volume->other_version = vfs_new_version();
         error = read_volume(volume, node);
     }
     if (error) {

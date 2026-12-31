@@ -171,11 +171,22 @@ static void handle_key(const struct event *event)
         { "\e[D", KEY_LEFT },     { "\e[H", KEY_HOME },       { "\e[F", KEY_END },
         { "\e[5~", KEY_PAGE_UP }, { "\e[6~", KEY_PAGE_DOWN }, { "\e[3~", KEY_DELETE },
     };
-    struct key key = { KEY_OTHER, event->text, (size_t)event->length };
+    struct key key = { KEY_OTHER, event->text, (size_t)event->length, false, false };
     if (event->length == 1)
         key.code = (uint8_t)event->text[0];
+
+    /* Take out Shift and Ctrl, which makes "\e[A" from "\e[1;2A", and "\e[5~" from "\e[5;2~". */
+    char text[EVENT_TEXT_SIZE + 1] = "";
+    memcpy(text, event->text, key.length);
+    if (key.length == 6 && text[3] == ';') {
+        int modifiers = text[4] - '1';
+        key.shift = modifiers & 1;
+        key.ctrl = modifiers & 4;
+        text[text[5] == '~' ? 3 : 2] = text[5];
+        text[text[5] == '~' ? 4 : 3] = '\0';
+    }
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
-        if (strlen(keys[i].text) == key.length && memcmp(keys[i].text, key.text, key.length) == 0)
+        if (strcmp(keys[i].text, text) == 0)
             key.code = keys[i].code;
     }
     if (menu_is_open())
@@ -242,26 +253,10 @@ static void handle_pointer(const struct event *event)
     }
 }
 
-static void handle_event(const struct event *event)
-{
-    switch (event->type) {
-    case EVENT_KEY:
-        handle_key(event);
-        break;
-    case EVENT_POINTER:
-        handle_pointer(event);
-        break;
-    case EVENT_TERMINAL:
-        terminal_changed(event->terminal);
-        break;
-    }
-}
-
 /* --- Everything ------------------------------------------------------------ */
 
-#define MAX_EVENTS     100  /* to handle before drawing */
-#define LOOK_INTERVAL  1000 /* milliseconds, for changes that nobody tells us about */
-#define TASKS_INTERVAL 50   /* the same while there are tasks */
+#define MAX_EVENTS    100  /* to handle before drawing */
+#define LOOK_INTERVAL 1000 /* milliseconds, for changes that nobody tells us about */
 
 static void draw(struct area area)
 {
@@ -271,46 +266,58 @@ static void draw(struct area area)
     menu_draw(area);
 }
 
+/* Handle some keys and what the mouse has done. Returns 0 or an error. */
+static int handle_events(void)
+{
+    for (int i = 0; i < MAX_EVENTS; i++) {
+        struct event event;
+        int result = display_event(display, &event, 0);
+        if (result != 1)
+            return result;
+        if (event.type == EVENT_KEY)
+            handle_key(&event);
+        else
+            handle_pointer(&event);
+    }
+    return 0;
+}
+
 int main(void)
 {
-    int error = draw_init();
+    int error = screen_init();
     if (error) {
         fdprintf(STDERR, "desktop: the screen cannot be used: %s\n",
                  error == -ENODEV ? "there is none" : error_text(error));
         return 1;
     }
-    icons_load();
     pointer_x = screen_width / 2;
     pointer_y = screen_height / 2;
     draw_later((struct area){ 0, 0, screen_width, screen_height });
-    terminal_open_shell("/");
+    action_terminal(NULL);
 
     uint64_t next_look = 0;
     for (;;) {
         uint64_t now = uptime();
         if (now >= next_look) {
-            files_update();
             clock_update();
+            while (try_wait(-1, NULL) > 0)
+                ; /* nobody needs to know how the programs have ended */
             next_look = now + LOOK_INTERVAL;
         }
-        int timeout = (int)(next_look - now);
-        if (tasks_update() && timeout > TASKS_INTERVAL)
-            timeout = TASKS_INTERVAL;
-        int refresh = terminals_update(now);
-        if (refresh >= 0 && timeout > refresh)
-            timeout = refresh;
         update_pointer();
         draw_now(draw, draw_pointer, remove_pointer);
+        programs_update();
 
-        struct event event;
-        int result = display_event(display, &event, timeout);
-        for (int i = 0; result == 1 && i < MAX_EVENTS; i++) {
-            handle_event(&event);
-            result = i + 1 < MAX_EVENTS ? display_event(display, &event, 0) : 0;
-        }
+        int fds[MAX_WAIT_FILES] = { display };
+        uint64_t ready;
+        int result = wait_files(fds, programs_get_files(fds), &ready, (int64_t)(next_look - now));
+        if (result >= 0 && ready & 1)
+            result = handle_events();
         if (result < 0) {
             complain("desktop", "events", result);
             return 1;
         }
+        programs_handle(ready);
+        programs_accept();
     }
 }

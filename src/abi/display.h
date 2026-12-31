@@ -6,6 +6,11 @@
  * The screen, for a program that draws on all of it. While it has the display open, the kernel does
  * not show its own text there, and whatever is typed or done with the mouse becomes an event for
  * this program. The pointer starts in the middle.
+ *
+ * Other programs can have windows there too. They get a file with SYS_DESKTOP_CONNECT, and the
+ * program with the display another one with SYS_DESKTOP_ACCEPT. What is written to one of them is
+ * read from the other, as whole messages of up to MAX_TRANSFER bytes. The kernel does not care what
+ * they mean. The side of the display never waits when reading or writing, but gets -EAGAIN.
  */
 
 struct display_info {
@@ -20,7 +25,6 @@ struct display_area {
 enum event_type {
     EVENT_KEY,
     EVENT_POINTER,
-    EVENT_TERMINAL,
 };
 
 #define EVENT_TEXT_SIZE 8
@@ -41,7 +45,4 @@ struct event {
     int x, y;
     unsigned buttons; /* those that are held down */
     int wheel;        /* how many steps the wheel has been turned towards the user */
-
-    /* EVENT_TERMINAL: this one, which is a file of SYS_TERMINAL_OPEN, has changed. */
-    int terminal;
 };

@@ -14,6 +14,7 @@
 static struct menu_item items[MAX_MENU_ITEMS];
 static int item_count;
 static int selected; /* or -1 */
+static int choice; /* the last one */
 static struct window *window;
 static struct area place; /* with a width of 0 if there is no menu */
 static struct area opened_by; /* the button on the screen, whose size is 0 if there is none */
@@ -123,8 +124,14 @@ static void select(int index)
 static void choose(void)
 {
     const struct menu_item *item = &items[selected];
+    choice = selected;
     menu_close();
     item->action(window);
+}
+
+int menu_choice(void)
+{
+    return choice;
 }
 
 void menu_key(const struct key *key)

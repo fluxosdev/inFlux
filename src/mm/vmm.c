@@ -148,8 +148,10 @@ bool vmm_alloc(struct address_space *space, uint64_t virt, uint64_t size, unsign
         /* User mode must not see what the frame was last used for. */
         if (phys && flags & PAGE_USER)
             memset(phys_to_virt(phys), 0, PAGE_SIZE);
-        if (phys && map_page(space, virt + offset, phys, flags))
+        if (phys && map_page(space, virt + offset, phys, flags)) {
+            __atomic_add_fetch(&space->pages, 1, __ATOMIC_RELAXED);
             continue;
+        }
         if (phys)
             pmm_free(phys);
         vmm_free(space, virt, offset);
@@ -160,8 +162,10 @@ bool vmm_alloc(struct address_space *space, uint64_t virt, uint64_t size, unsign
 
 void vmm_free(struct address_space *space, uint64_t virt, uint64_t size)
 {
-    for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE)
+    for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE) {
         pmm_free(unmap_page(space, virt + offset));
+        __atomic_sub_fetch(&space->pages, 1, __ATOMIC_RELAXED);
+    }
 }
 
 volatile void *vmm_map_device(uint64_t phys, uint64_t size)

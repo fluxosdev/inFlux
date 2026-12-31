@@ -30,6 +30,9 @@ struct inode_operations {
                      bool append);
     int (*truncate)(struct inode *file); /* to size 0 */
     void (*status)(struct inode *inode, struct file_status *status);
+    /* Whether reading would not have to wait now. Can be left out if it never has to. When this
+     * may have become true, vfs_ready_changed() has to be called. */
+    bool (*is_ready)(struct inode *file);
 
     /* Both return a new reference in *result. "." and ".." are looked up like any other
      * name. */
@@ -70,6 +73,10 @@ struct file {
     uint64_t offset;   /* in directories, the cursor of vfs_read_directory() */
 };
 
+/* A number that has never been used before as the version of a file, for its status. It is larger
+ * than all others. */
+uint64_t vfs_new_version(void);
+
 /* Set the root directory, taking over the caller's reference. */
 void vfs_mount_root(struct inode *root);
 
@@ -83,6 +90,14 @@ int64_t vfs_write(struct file *file, const void *buffer, size_t count);
 
 /* Read at a given position, without using or moving the file's offset. */
 int64_t vfs_read_at(struct file *file, void *buffer, size_t count, uint64_t offset);
+
+/* Wait until at least one of some files can be read without waiting, or timer_ticks() reaches
+ * `tick`. Sets a bit for each of those that can be. At most 64 files are possible. Returns how many
+ * it are, or -EINTR if the process is being killed. */
+int vfs_wait(struct file *const files[], int count, uint64_t tick, uint64_t *ready);
+
+/* There may be something new to read somewhere. Can be called by interrupt handlers. */
+void vfs_ready_changed(void);
 
 /* Add a reference to an open file. Each one has to be closed. */
 void vfs_share(struct file *file);

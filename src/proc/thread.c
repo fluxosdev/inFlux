@@ -444,6 +444,11 @@ unsigned thread_count(void)
     return __atomic_load_n(&existing_threads, __ATOMIC_RELAXED);
 }
 
+uint64_t thread_idle_ticks(void)
+{
+    return __atomic_load_n(&idle_thread->cpu_ticks, __ATOMIC_RELAXED);
+}
+
 static void idle(void *argument)
 {
     (void)argument;

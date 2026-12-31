@@ -11,6 +11,7 @@ struct boot_info;
 struct address_space {
     uint64_t root; /* physical address of the top-level page table */
     struct spinlock lock; /* protects the page tables */
+    uint64_t pages; /* how many vmm_alloc() has mapped in it */
 };
 
 extern struct address_space kernel_space;

@@ -75,20 +75,73 @@ Windows are moved by their title bar, resized by their edges and corners, and cl
 on the right. Closing a terminal ends all programs in it. The mouse wheel, Page Up and Page Down
 scroll back to what has left its screen, up to 1000 lines.
 
-**The file manager** opens folders with a double click, runs programs and shows text files. The
-buttons at the top go back, up, to the top folder and look for changes, and create, cut, copy, paste
-and delete; what they do appears at the bottom. The right mouse button has a menu for the file
-under the pointer, where you can also rename it, or for the folder, to open a terminal there. These
-keys work as well: the arrows, Enter, Backspace to go up, Delete, and Ctrl-X, Ctrl-C and Ctrl-V.
-There is no trash, so what is deleted is gone. A mounted [disk](#disks) has its own icon.
+**The file manager** opens folders with a double click, runs programs and opens text files in the
+editor. The buttons at the top go back, up, to the top folder and look for changes, and create, cut,
+copy, paste and delete; what they do appears at the bottom. The right mouse button has a menu for
+the file under the pointer, where you can also rename it, or for the folder, to open a terminal
+there. These keys work as well: the arrows, Enter, Backspace to go up, Delete, and Ctrl-X, Ctrl-C
+and Ctrl-V. There is no trash, so what is deleted is gone. A mounted [disk](#disks) has its own
+icon.
+
+**The text editor** is in the menu of the dock. Long lines continue on the next row, which does not
+change the file. Text is selected with the mouse, with a double click for a word, or with Shift and
+the arrow keys, Home, End, Page Up or Page Down. Ctrl with the left and right arrows goes from word
+to word, and with Home and End to the start and end of the text. The other keys are also in the tool
+bar, or in the menu of the right mouse button:
+
+| | |
+| --- | --- |
+| Ctrl-N, Ctrl-O, Ctrl-S | new text, open, save |
+| Ctrl-Z, Ctrl-Y | undo, redo |
+| Ctrl-X, Ctrl-C, Ctrl-V, Ctrl-A | cut, copy, paste, select all |
+| Ctrl-F, Ctrl-G | find and replace, find the next one |
+| Ctrl-R | read the file again |
+
+Ctrl-F opens a panel at the bottom of the window. Tab goes from one field to the other. Enter finds
+the next text, or in the second field, replaces the one that has been found and goes on to the next.
+*Replace All* can be undone at once. Upper and lower case make no difference. Escape closes the
+panel.
+
+If another program changes the file, the editor notices within a few seconds and reads it again. If
+you have changes of your own that are not saved, they stay, a message at the bottom tells you, and
+there is a question before saving replaces the file.
+
+A `*` in the title means that there are changes to save. There is a question before they are lost,
+also when you shut down. If saving fails, for example because the disk is full, the old file is
+still there. Files can have up to 4 MiB. Only ASCII characters can be typed and seen, but others,
+which appear as boxes, stay as they are.
+
+**Disks**, in the menu of the dock, lists all [disks](#disks) and partitions, and shows how the
+selected one is divided and how full it is. The buttons, or the right mouse button, mount a disk on
+a folder, open that in the file manager, unmount it, and format it with FAT32. A double click mounts
+a disk, or opens it if it is mounted. *New* creates a partition in the selected free space, and
+*Delete* removes one, both only while nothing on that disk is mounted. A disk without a partition
+table gets one (GPT), which erases it. A new partition has to be formatted before it can be mounted.
+There is always a question before anything is erased. What is plugged in or unplugged appears by
+itself.
+
+**The task manager**, in the menu of the dock, lists all processes, with the time of the processor
+and the memory that they use, and shows both for the whole computer. A click on the title of a
+column sorts by it, and another one the other way round. *End Task*, the Delete key or the right
+mouse button end the selected process, after a question. Every window belongs to a process of its
+own, so this also gets rid of a window whose program hangs. Changes in it that are not saved are
+lost. The desktop itself and `init`, which starts it, cannot be ended here.
+
+In a terminal, `top` shows the same list. The keys `c`, `m`, `t`, `n` and `i` sort it by processor,
+memory, time, name and number, and `q` quits.
+
+The programs with windows are also commands: `files [directory]`, `editor [file]`, `disks`,
+`terminal` and `taskmanager`. With `&` at the end, as in `editor notes &`, the shell does not wait
+for them.
 
 To get just a shell on the whole screen, choose *inFlux (text mode)* in the boot menu. That also
 happens if there is no screen that the desktop can draw on. Then QEMU's terminal shows all output.
 
 ## Disks
 
-`make run` creates `disk.img`, an empty FAT32 disk of 512 MiB, and connects it as `hda`. The CD
-that inFlux starts from is `hdc`. To use the files on a disk, mount it on a directory:
+`make run` creates `disk.img`, an empty FAT32 disk of 512 MiB, and connects it as `hda`. The CD that
+inFlux starts from is `hdc`. To use the files on a disk, mount it on a directory, here or in the
+window *Disks* of the desktop:
 
 ```
 influx / % mount hda /mnt
@@ -156,20 +209,23 @@ but programs that use the stick get errors, and its directory has to be unmounte
 
 **Programs and files**
 - Programs are ELF files that run in ring 3, each in its own address space, and talk to the
-  kernel through 35 system calls
+  kernel through 44 system calls
 - New processes are started with `spawn` instead of `fork` and `exec`
 - A virtual file system with files and directories in memory, filled from an archive at boot
 - Pipes and process groups
 
 **Desktop**
-- One program in user mode, which draws everything itself, and only draws what has changed
-- Windows that can be moved, resized and overlap, a dock, a clock, terminals, a file manager and a
-  viewer for text
-- The kernel gives it the screen, passes on keys and the mouse, and does the work of a terminal for
-  each window. Mice can be PS/2 or USB ones
+- A program in user mode that manages the screen and the windows, and only draws what has changed
+- Each window belongs to a process of its own, which draws the content and sends it to the desktop.
+  If one crashes or hangs, the others go on
+- Windows that can be moved, resized and overlap, a dock, a clock, terminals, a file manager, a
+  window for disks, a text editor and a task manager
+- The kernel gives the desktop the screen, passes on keys and the mouse, carries the messages
+  between it and the programs, and does the work of a terminal. Mice can be PS/2 or USB ones
 
 **Disks**
-- SATA (AHCI), IDE and USB hard disks and CD drives, and partitions (MBR and GPT)
+- SATA (AHCI), IDE and USB hard disks and CD drives, and partitions (MBR and GPT), which can be
+  created and deleted
 - FAT32, for reading, writing and formatting, with long names. What belongs together is written
   in an order that keeps the disk intact if the power fails
 - ISO 9660, with the long names of Rock Ridge and Joliet, and symbolic links
@@ -189,14 +245,13 @@ but programs that use the stick get errors, and its directory has to be unmounte
   matches, the command does not run, as in zsh
 - Line editing, history, quoting, scripts, and Ctrl-C to stop a program
 - Commands: `cat`, `clear`, `cp`, `echo`, `grep`, `head`, `hello`, `ls`, `lsblk`, `mkdir`,
-  `mkfs`, `mount`, `mv`, `pwd`, `rm`, `rmdir`, `sleep`, `touch`, `umount`, `wc`. `cp -r`, `mv` and
-  `rm -r` work on whole directories
+  `mkfs`, `mount`, `mv`, `pwd`, `rm`, `rmdir`, `sleep`, `top`, `touch`, `umount`, `wc`. `cp -r`,
+  `mv` and `rm -r` work on whole directories
 
 **Not there (yet)**
 - Networking, or more than one processor
-- NVMe disks, FAT12 and FAT16, and creating partitions
-- Other programs with windows, selecting text in a terminal, a text editor, and choosing several
-  files at once in the file manager
+- NVMe disks, FAT12 and FAT16, and creating extended and logical partitions
+- Selecting text in a terminal, and choosing several files at once in the file manager
 - USB sound and so on, controllers older than USB 3 (EHCI, OHCI, UHCI), and noticing that a card is
   put into a card reader that is already plugged in
 - Showing when a file was changed
@@ -222,6 +277,9 @@ After the next `make run`, `greet reader` prints `Hello, reader!`. There is no s
 library; [influx.h](user/include/influx.h) describes what programs can use instead. Files placed
 in `initramfs/` appear in the root directory of the running system.
 
+Programs with a window use [gui.h](user/include/gui.h) as well, which has windows, buttons, text,
+icons and dialogs. A small example is the terminal, [terminal.c](user/bin/terminal.c).
+
 ## Testing
 
 The boot menu has self-tests for memory, the scheduler, the file system, disks and user space.
@@ -239,7 +297,7 @@ reports it.
 | `src/arch/x86_64` | startup, interrupts, timer, PCI, power, context switch, entry into user mode |
 | `src/mm` | page frames, page tables, heap, access to user memory |
 | `src/proc` | threads, locks, processes, ELF loader, system calls |
-| `src/fs` | virtual file system, mounting, in-memory file system, ISO 9660, disk cache, pipes |
+| `src/fs` | virtual and in-memory file system, mounting, ISO 9660, disk cache, pipes, messages |
 | `src/fs/fat32` | FAT32 |
 | `src/drivers` | serial port, screen, keyboard, mouse, consoles, clock, IDE, SATA, partitions |
 | `src/drivers/usb` | USB controllers, hubs, keyboards, mice and drives |
@@ -247,6 +305,7 @@ reports it.
 | `src/lib` | strings, Unicode and formatted output |
 | `src/abi` | what the kernel and programs share: system calls, error numbers, structures |
 | `user/lib`, `user/include` | the library for programs |
+| `user/gui` | the library for programs with windows |
 | `user/bin` | the programs, with the shell in `user/bin/sh` and the desktop in `user/bin/desktop` |
 | `initramfs` | other files for the root directory |
 | `limine.conf` | the boot menu |
@@ -258,7 +317,7 @@ own licenses:
 
 - The console font in `src/drivers/font.c` is by Dmitry Bolkhovityanov, under the terms at the
   top of that file.
-- The fonts of the desktop in `user/bin/desktop/fonts.c` are Helvetica from the X Window System, by
+- The fonts of the desktop in `user/gui/fonts.c` are Helvetica from the X Window System, by
   Adobe and Digital Equipment Corporation, also under the terms at the top of the file.
 - The icons in `initramfs/usr/share/icons`, except for the logo of inFlux, are from the Tango
   Desktop Project, which has released them into the

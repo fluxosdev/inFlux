@@ -10,6 +10,7 @@
 #include "abi/display.h"
 #include "abi/errno.h"
 #include "abi/files.h"
+#include "abi/process.h"
 #include "abi/syscall.h"
 #include "abi/terminal.h"
 #include "abi/time.h"
@@ -53,8 +54,16 @@ int wait(int pid, int *status);
 /* The same without waiting: returns 0 if no such child has exited yet. */
 int try_wait(int pid, int *status);
 
-/* Kill all processes of a group. */
+/* Kill all processes of a group, or just one process. */
 int kill(int group);
+int kill_process(int pid);
+
+/* Describe the running process with the lowest id after the given one, so starting with 0 this
+ * gives all of them. Returns 1, or 0 if there are no more. See abi/process.h. */
+int process_info(int after, struct process_info *info);
+
+/* How busy the computer is, and how much memory it has. */
+int system_info(struct system_info *info);
 
 /* Switch the computer off or restart it. Returns only if that is not possible. */
 int power(enum power_action action);
@@ -82,6 +91,11 @@ int getcwd(char *buffer, size_t size); /* returns the length */
  * copies of the other end are closed, and writing fails with -EPIPE. */
 int pipe(int fds[2]);
 
+/* Wait until reading from at least one of up to MAX_WAIT_FILES files would not have to wait, or for
+ * a timeout in milliseconds, which is for ever if it is negative. For the file number i of the list
+ * the bit 1 << i of `ready` tells whether it is one of them. Returns how many there are. */
+int wait_files(const int fds[], int count, uint64_t *ready, int64_t timeout);
+
 /* Disks; see abi/disk.h. The first one describes a disk or partition, counted from 0, and returns
  * 1, or 0 if there are no more. The others make the files on one appear in a directory, with
  * 0 or MOUNT_READ_ONLY as flags, and undo that. The latter fails with -EBUSY while a file there is
@@ -94,6 +108,13 @@ int unmount(const char *directory);
  * Fails with -ENOTEMPTY if there is something on it, unless the flags are FORMAT_ERASE, with
  * -EINVAL if the name is not allowed, and with -ENOSPC if the disk is too small. */
 int format_disk(const char *disk, const char *label, int flags);
+
+/* Create a partition, whose place is given in bytes, or delete one. Both fail with -EBUSY while
+ * anything on the disk is mounted. The first one fails with -EEXIST if another partition is in the
+ * way, and with -ENOSPC if there can be none in this place, or no further one. If the disk has no
+ * partition table, it is erased to get one, for which the flags work as above. */
+int create_partition(const char *disk, uint64_t start, uint64_t size, int flags);
+int delete_partition(const char *partition);
 
 /* Write everything. Returns 0 on success. */
 int write_all(int fd, const void *buffer, size_t count);
@@ -114,13 +135,18 @@ int console_info(int fd, struct console_info *info);
 int console_mode(int fd, enum console_mode mode);
 int console_foreground(int fd, int group, enum console_mode mode);
 
-/* The screen, for a program that uses all of it; see abi/display.h. The first one returns a file for
- * the others. The colours are 0xRRGGBB, for the whole screen row by row, of which the second one
- * shows an area. The last one waits for an event until the timeout, in milliseconds, or for ever if
- * it is negative. It returns 1, or 0 if there was none. */
+/* The screen, for a program that uses all of it; see abi/display.h. The first one returns a file
+ * for the others. The colours are 0xRRGGBB, for the whole screen row by row, of which the second
+ * one shows an area. The last one waits for an event until the timeout, in milliseconds, or for
+ * ever if it is negative. It returns 1, or 0 if there was none. */
 int display_open(struct display_info *info);
 int display_draw(int fd, const uint32_t *colours, const struct display_area *area);
 int display_event(int fd, struct event *event, int64_t timeout);
+
+/* Get a file to talk to the program that has the screen, or to one that has done this, if there is
+ * one. See abi/display.h. For windows, gui.h does all of that. */
+int desktop_connect(void);
+int desktop_accept(int display);
 
 /* A terminal for a window; see abi/terminal.h. It gives fds[0] for the window and fds[1] for the
  * programs in it. The last one gets some rows of the screen, counted from 0, or from the history,
@@ -138,6 +164,9 @@ void fdprintf(int fd, const char *format, ...) __attribute__((format(printf, 2, 
 /* The same into a buffer, cutting off what does not fit. Returns the full length. */
 int snprintf(char *text, size_t size, const char *format, ...)
     __attribute__((format(printf, 3, 4)));
+
+/* Write a number of bytes with one decimal and a unit, such as 1.5 GiB. */
+void format_size(char *text, size_t size, uint64_t bytes);
 
 /* Describe an error number, negated or not. */
 const char *error_text(int error);

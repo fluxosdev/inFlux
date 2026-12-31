@@ -20,6 +20,7 @@ static struct spinlock lock;
 static uint64_t *bitmap;
 static size_t bitmap_words;
 static size_t free_frames;
+static size_t total_frames;
 static size_t search_start; /* every word below this one is full */
 
 static bool is_set(size_t frame)
@@ -60,8 +61,10 @@ void pmm_init(const struct boot_info *boot)
         const struct limine_memmap_entry *entry = &boot->memmap[i];
         if (entry->type == LIMINE_MEMMAP_USABLE ||
             entry->type == LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE ||
-            entry->type == LIMINE_MEMMAP_EXECUTABLE_AND_MODULES)
+            entry->type == LIMINE_MEMMAP_EXECUTABLE_AND_MODULES) {
             top = entry->base + entry->length; /* entries are sorted by address */
+            total_frames += entry->length / PAGE_SIZE;
+        }
     }
 
     bitmap_words = align_up(top / PAGE_SIZE, BITS_PER_WORD) / BITS_PER_WORD;
@@ -142,4 +145,9 @@ void pmm_free(uint64_t phys)
 size_t pmm_free_frames(void)
 {
     return free_frames;
+}
+
+size_t pmm_total_frames(void)
+{
+    return total_frames;
 }

@@ -271,6 +271,11 @@ static void raise(struct window *window)
     update_active(old);
 }
 
+void window_raise(struct window *window)
+{
+    raise(window);
+}
+
 /* --- Opening and closing --------------------------------------------------- */
 
 /* What the pointer is doing, from pressing a button to releasing it. */
@@ -335,7 +340,6 @@ void window_close(struct window *window)
     }
     if (entered == window)
         entered = NULL;
-    tasks_forget(window);
 
     struct window *old = top;
     take_out(window);
@@ -492,10 +496,6 @@ static void press(struct window *window, const struct pointer *pointer)
     if (area_contains(window_content(window), pointer->x, pointer->y)) {
         action = INSIDE;
         send_pointer(window, pointer);
-        if (menu_is_open()) { /* that gets the release */
-            action = NOTHING;
-            used = NULL;
-        }
     } else if (pointer->button != BUTTON_LEFT) {
         return;
     } else if (area_contains(button_of(window), pointer->x, pointer->y)) {
@@ -509,9 +509,18 @@ static void press(struct window *window, const struct pointer *pointer)
     }
 }
 
+void windows_let_go(void)
+{
+    if (action != INSIDE)
+        return;
+    action = NOTHING;
+    used = NULL;
+}
+
 static void release(const struct pointer *pointer)
 {
     struct window *window = used;
+    bool (*closing)(struct window *) = window->type->closing;
     bool inside = area_contains(button_of(window), pointer->x, pointer->y);
     if (action == INSIDE)
         send_pointer(window, pointer);
@@ -520,8 +529,11 @@ static void release(const struct pointer *pointer)
     if (action == CLOSING) {
         button_pressed = false;
         draw_later(button_of(window));
-        if (inside)
+        action = NOTHING;
+        used = NULL;
+        if (inside && (!closing || closing(window)))
             window_close(window);
+        return;
     } else if (action == RESIZING) { /* that can bring the title bar out of reach */
         move_to(window, window->frame.x, window->frame.y);
     }

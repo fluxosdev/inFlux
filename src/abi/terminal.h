@@ -6,7 +6,8 @@
  * Terminals that are shown in a window. SYS_TERMINAL_OPEN gives two files: one is a console, see
  * console.h, for the programs that run in the window. The other one is for the program that shows
  * the window: what it writes there counts as typed, and SYS_TERMINAL_READ tells it what the
- * window has to look like. When it closes that file, all programs in the window are killed.
+ * window has to look like. With SYS_WAIT_FILES it can wait for that to change. When it closes that
+ * file, all programs in the window are killed.
  */
 
 #define TERMINAL_MAX_COLUMNS 240

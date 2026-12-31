@@ -1,10 +1,13 @@
-#include "desktop.h"
+#include <gui.h>
 
 #include "drivers/font.h"
 
 /*
- * Terminals. The kernel does the work of one, see abi/terminal.h, so all there is to do here is to
- * show its screen and to pass on the keys.
+ * A terminal in a window: terminal [-d DIRECTORY] [PROGRAM]
+ *
+ * It starts in a directory with a shell, or with another program, and then the window stays there
+ * until the user has seen what that has printed. The kernel does the work of a terminal, see
+ * abi/terminal.h, so all there is to do here is to show its screen and to pass on the keys.
  */
 
 #define COLUMNS 80
@@ -18,20 +21,17 @@
 
 struct terminal {
     struct window window;
-    struct terminal *next;
     int fd;
     int columns, rows;
     struct terminal_cell *cells; /* what is shown */
     struct terminal_state state;
     struct scrollbar bar; /* the first line of the history has position 0 */
-    bool changed;         /* what is shown is not right any more */
     bool is_program;      /* the window stays there when the program has ended */
 };
 
 static const uint32_t palette[TERMINAL_COLOURS] = TERMINAL_PALETTE;
 
-static struct terminal *terminals;
-static uint64_t last_update;
+static struct terminal *terminal_window; /* the only one, or NULL when it has been closed */
 
 /* --- Drawing --------------------------------------------------------------- */
 
@@ -128,15 +128,14 @@ static int read_screen(struct terminal *terminal, struct terminal_cell *cells,
                          terminal->rows, cells, state);
 }
 
-/* Get what the terminal looks like now. Returns false if the window has been closed. */
-static bool update(struct terminal *terminal)
+/* Show what the terminal looks like now. */
+static void update(struct terminal *terminal)
 {
     static struct terminal_cell cells[TERMINAL_MAX_COLUMNS * TERMINAL_MAX_ROWS];
     struct terminal_state state;
-    terminal->changed = false;
     draw_cursor_later(terminal);
     if (read_screen(terminal, cells, &state) != 0)
-        return true;
+        return;
 
     /* While the user looks at old lines they stay where they are, as long as they exist. */
     struct scrollbar bar = terminal->bar;
@@ -160,44 +159,35 @@ static bool update(struct terminal *terminal)
         read_screen(terminal, cells, &state);
     show_cells(terminal, cells);
     draw_cursor_later(terminal);
+}
 
-    if (!state.in_use && terminal->is_program) {
+/* See whether all programs in the terminal have ended. */
+static void look_at_end(void)
+{
+    struct terminal *terminal = terminal_window;
+    if (!terminal || terminal->state.in_use)
+        return;
+    if (!terminal->is_program) {
+        window_close(&terminal->window);
+    } else if (strncmp(terminal->window.title, "Finished: ", 10) != 0) {
         char title[sizeof(terminal->window.title)];
-        if (strncmp(terminal->window.title, "Finished: ", 10) == 0)
-            return true;
         snprintf(title, sizeof(title), "Finished: %s", terminal->window.title);
         window_set_title(&terminal->window, title);
-    } else if (!state.in_use) {
-        window_close(&terminal->window);
-        return false;
-    }
-    return true;
-}
-
-void terminal_changed(int fd)
-{
-    for (struct terminal *terminal = terminals; terminal; terminal = terminal->next) {
-        if (terminal->fd == fd)
-            terminal->changed = true;
     }
 }
 
-int terminals_update(uint64_t now)
+/* The terminal has something new. This does not happen too often, so that a program that prints a
+ * lot does not have to wait. */
+static void show_news(void)
 {
-    bool any = false;
-    for (struct terminal *terminal = terminals; terminal; terminal = terminal->next)
-        any |= terminal->changed;
-    if (!any)
-        return -1;
-    if (now - last_update < REFRESH_INTERVAL)
-        return (int)(REFRESH_INTERVAL - (now - last_update));
-    last_update = now;
-    for (struct terminal *terminal = terminals, *next; terminal; terminal = next) {
-        next = terminal->next;
-        if (terminal->changed)
-            update(terminal);
-    }
-    return -1;
+    static uint64_t last_update;
+    uint64_t passed = uptime() - last_update;
+    if (passed < REFRESH_INTERVAL)
+        sleep(REFRESH_INTERVAL - passed);
+    last_update = uptime();
+    if (terminal_window)
+        update(terminal_window);
+    look_at_end();
 }
 
 /* --- Input ----------------------------------------------------------------- */
@@ -208,8 +198,8 @@ static void scroll_to(struct terminal *terminal, int position)
     scrollbar_move(&terminal->bar, position);
     if (terminal->bar.position == before)
         return;
-    terminal->changed = true;
     window_changed(&terminal->window);
+    update(terminal);
 }
 
 static void handle_key(struct window *window, const struct key *key)
@@ -263,10 +253,9 @@ static void resized(struct window *window, int width, int height)
     terminal->cells = cells;
     terminal->columns = columns;
     terminal->rows = rows;
-    if (update(terminal)) {
-        scroll_to(terminal, terminal->state.history);
-        window_changed(window);
-    }
+    update(terminal);
+    scroll_to(terminal, terminal->state.history);
+    window_changed(window);
 }
 
 static void activated(struct window *window, bool active)
@@ -278,10 +267,7 @@ static void activated(struct window *window, bool active)
 static void closed(struct window *window)
 {
     struct terminal *terminal = (struct terminal *)window;
-    struct terminal **link = &terminals;
-    while (*link != terminal)
-        link = &(*link)->next;
-    *link = terminal->next;
+    terminal_window = NULL;
     close(terminal->fd); /* this also ends all programs in there */
     free(terminal->cells);
     free(terminal);
@@ -339,27 +325,42 @@ static void open_window(const char *directory, const char *path, bool is_program
         return;
     }
     *terminal = (struct terminal){
-        .next = terminals,
         .fd = fd,
         .columns = COLUMNS,
         .rows = ROWS,
         .cells = cells,
         .state = { .in_use = true },
         .bar = { .total = ROWS, .visible = ROWS },
-        .changed = true,
         .is_program = is_program,
     };
-    terminals = terminal;
+    terminal_window = terminal;
     window_open(&terminal->window, &type, COLUMNS * FONT_WIDTH + EXTRA_WIDTH,
                 ROWS * FONT_HEIGHT + EXTRA_HEIGHT, is_program ? base_name(path) : "Terminal", NULL);
 }
 
-void terminal_open_shell(const char *directory)
+int main(int argc, char **argv)
 {
-    open_window(directory, "/bin/sh", false);
-}
+    char directory[PATH_MAX];
+    int next = argc > 1 && strcmp(argv[1], "-d") == 0 ? 3 : 1;
+    if (argc < next || argc > next + 1) {
+        fdprintf(STDERR, "usage: terminal [-d DIRECTORY] [PROGRAM]\n");
+        return 2;
+    }
+    int error = next == 3 ? chdir(argv[2]) : 0;
+    if (!error)
+        error = getcwd(directory, sizeof(directory));
+    if (error < 0) {
+        complain("terminal", next == 3 ? argv[2] : "the directory", error);
+        return 1;
+    }
+    chdir("/"); /* only what runs in the terminal keeps the disk from being unmounted */
 
-void terminal_open_program(const char *directory, const char *path)
-{
-    open_window(directory, path, true);
+    gui_start("terminal");
+    open_window(directory, argc > next ? argv[next] : "/bin/sh", argc > next);
+    gui_run(&(struct application){
+        .update = look_at_end,
+        .fd = terminal_window ? terminal_window->fd : -1,
+        .ready = terminal_window ? show_news : NULL,
+    });
+    return 0;
 }

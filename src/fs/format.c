@@ -7,6 +7,7 @@
 #include "abi/disk.h"
 #include "abi/errno.h"
 #include "drivers/block.h"
+#include "drivers/partitions.h"
 #include "fs/fat32/fat32.h"
 #include "lib/string.h"
 #include "mm/heap.h"
@@ -63,6 +64,7 @@ static int format(struct block_device *device, const char *label, int flags)
 
     /* From here on, the old contents are lost. If this is interrupted, the disk seems empty. */
     block_remove_partitions(device);
+    device->table = TABLE_NONE;
     error = visit_marks(device, NULL);
     if (!error)
         error = block_flush(device);
@@ -81,5 +83,80 @@ int format_disk(const char *name, const char *label, int flags)
         return error;
     error = format(device, label, flags);
     block_close(device);
+    return error;
+}
+
+/* --- Partitions ------------------------------------------------------------ */
+
+/* Give a disk without a partition table a new one, if a partition in this place will fit. */
+static int prepare_table(struct block_device *disk, uint64_t first, uint64_t count, int flags)
+{
+    int error = partitions_check_new(disk, first, count);
+    bool empty = true;
+    if (!error && !(flags & FORMAT_ERASE))
+        error = visit_marks(disk, &empty);
+    if (error)
+        return error;
+    if (!empty)
+        return -ENOTEMPTY;
+    error = visit_marks(disk, NULL);
+    if (!error)
+        error = block_flush(disk);
+    return error ? error : partitions_create_table(disk);
+}
+
+int create_partition(const char *name, uint64_t start, uint64_t size, int flags)
+{
+    if (flags & ~FORMAT_ERASE)
+        return -EINVAL;
+    struct block_device *disk;
+    int error = block_open(name, &disk);
+    if (error)
+        return error;
+    uint64_t first = start / disk->sector_size, count = size / disk->sector_size;
+    if (disk->disk || start % disk->sector_size || size % disk->sector_size)
+        error = -EINVAL;
+    else if (disk->read_only)
+        error = -EROFS;
+    else if (disk->table == TABLE_NONE)
+        error = prepare_table(disk, first, count, flags);
+    if (!error)
+        error = partitions_add(disk, first, count);
+    if (!disk->disk && !disk->read_only)
+        block_find_partitions(disk);
+    block_close(disk);
+    return error;
+}
+
+int delete_partition(const char *name)
+{
+    /* The name is that of the disk, and a number. */
+    char disk_name[DISK_NAME_SIZE];
+    size_t length = 0;
+    unsigned number = 0;
+    while (name[length] && !(name[length] >= '0' && name[length] <= '9'))
+        length++;
+    if (length == 0 || length >= sizeof(disk_name))
+        return -ENODEV;
+    memcpy(disk_name, name, length);
+    disk_name[length] = '\0';
+    if (!name[length])
+        return -EINVAL;
+    if (name[length] == '0')
+        return -ENODEV;
+    for (const char *digit = name + length; *digit; digit++) {
+        if (*digit < '0' || *digit > '9' || number > 999)
+            return -ENODEV;
+        number = number * 10 + (unsigned)(*digit - '0');
+    }
+
+    struct block_device *disk;
+    int error = block_open(disk_name, &disk);
+    if (error)
+        return error;
+    error = disk->read_only ? -EROFS : partitions_remove(disk, number);
+    if (!disk->read_only)
+        block_find_partitions(disk);
+    block_close(disk);
     return error;
 }

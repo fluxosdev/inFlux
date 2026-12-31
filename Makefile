@@ -19,6 +19,7 @@
 CROSS_COMPILE ?=
 CC      := $(CROSS_COMPILE)gcc
 LD      := $(CROSS_COMPILE)ld
+AR      := $(CROSS_COMPILE)ar
 STRIP   := $(CROSS_COMPILE)strip
 NASM    := nasm
 HOSTCC  := cc
@@ -69,6 +70,11 @@ USER_BIN_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/bin/*.c user/bin
 USER_LIB_SRCS := $(wildcard user/lib/*.c user/lib/*.asm) \
 	src/lib/string.c src/lib/format.c src/lib/unicode.c src/drivers/font.c
 USER_LIB_OBJS := $(USER_LIB_SRCS:%=$(USER_BUILD)/%.o)
+
+# The library for programs with windows. It is an archive, so only what a program uses is linked in,
+# which is nothing for most of them.
+GUI_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/gui/*.c))
+GUI_LIB  := $(USER_BUILD)/gui.a
 USER_BINARIES := $(USER_PROGRAMS:%=$(USER_BUILD)/bin/%)
 
 # What is built from all files in a directory also depends on the directory itself, as its
@@ -145,11 +151,16 @@ $(USER_BUILD)/%.asm.o: %.asm Makefile
 $(USER_BINARIES): $(USER_BUILD)/bin/%: \
 		$$(addprefix $(USER_BUILD)/,$$(addsuffix .o,$$(wildcard \
 			user/bin/$$*.c user/bin/$$*.asm user/bin/$$*/*.c))) \
-		$(USER_LIB_OBJS) user/linker.ld $(USER_DIRS)
+		$(USER_LIB_OBJS) $(GUI_LIB) user/linker.ld $(USER_DIRS)
 	@mkdir -p $(@D)
-	$(LD) $(LDFLAGS) -T user/linker.ld $(filter %.o,$^) -o $@
+	$(LD) $(LDFLAGS) -T user/linker.ld $(filter %.o,$^) $(GUI_LIB) -o $@
 
--include $(USER_BIN_OBJS:.o=.d) $(filter %.c.d,$(USER_LIB_OBJS:.o=.d))
+$(GUI_LIB): $(GUI_OBJS) user/gui
+	rm -f $@
+	$(AR) rcs $@ $(GUI_OBJS)
+
+-include $(USER_BIN_OBJS:.o=.d) $(filter %.c.d,$(USER_LIB_OBJS:.o=.d)) \
+	$(GUI_OBJS:.o=.d)
 
 # --- Limine ------------------------------------------------------------------
 

@@ -53,6 +53,21 @@ int kill(int group)
     return (int)system_call(SYS_KILL, (uint64_t)group, 0, 0, 0);
 }
 
+int kill_process(int pid)
+{
+    return (int)system_call(SYS_PROCESS_KILL, (uint64_t)pid, 0, 0, 0);
+}
+
+int process_info(int after, struct process_info *info)
+{
+    return (int)system_call(SYS_PROCESS_INFO, (uint64_t)after, (uint64_t)info, 0, 0);
+}
+
+int system_info(struct system_info *info)
+{
+    return (int)system_call(SYS_SYSTEM_INFO, (uint64_t)info, 0, 0, 0);
+}
+
 int wait(int pid, int *status)
 {
     return (int)system_call(SYS_WAIT, (uint64_t)pid, (uint64_t)status, 0, 0);
@@ -133,6 +148,12 @@ int disk_info(unsigned index, struct disk_info *info)
     return (int)system_call(SYS_DISK_INFO, index, (uint64_t)info, 0, 0);
 }
 
+int wait_files(const int fds[], int count, uint64_t *ready, int64_t timeout)
+{
+    return (int)system_call(SYS_WAIT_FILES, (uint64_t)fds, (uint64_t)count, (uint64_t)ready,
+                            (uint64_t)timeout);
+}
+
 int mount(const char *disk, const char *directory, int flags)
 {
     return (int)system_call(SYS_MOUNT, (uint64_t)disk, (uint64_t)directory, (uint64_t)flags, 0);
@@ -146,6 +167,16 @@ int unmount(const char *directory)
 int format_disk(const char *disk, const char *label, int flags)
 {
     return (int)system_call(SYS_FORMAT, (uint64_t)disk, (uint64_t)label, (uint64_t)flags, 0);
+}
+
+int create_partition(const char *disk, uint64_t start, uint64_t size, int flags)
+{
+    return (int)system_call(SYS_PARTITION_CREATE, (uint64_t)disk, start, size, (uint64_t)flags);
+}
+
+int delete_partition(const char *partition)
+{
+    return (int)system_call(SYS_PARTITION_DELETE, (uint64_t)partition, 0, 0, 0);
 }
 
 int console_info(int fd, struct console_info *info)
@@ -183,6 +214,16 @@ int display_event(int fd, struct event *event, int64_t timeout)
 {
     return (int)system_call(SYS_DISPLAY_EVENT, (uint64_t)fd, (uint64_t)event, (uint64_t)timeout,
                             0);
+}
+
+int desktop_connect(void)
+{
+    return (int)system_call(SYS_DESKTOP_CONNECT, 0, 0, 0, 0);
+}
+
+int desktop_accept(int display)
+{
+    return (int)system_call(SYS_DESKTOP_ACCEPT, (uint64_t)display, 0, 0, 0);
 }
 
 int terminal_open(int columns, int rows, int fds[2])
@@ -323,6 +364,24 @@ int snprintf(char *text, size_t size, const char *format, ...)
     return (int)buffer.length;
 }
 
+void format_size(char *text, size_t size, uint64_t bytes)
+{
+    static const char *const units[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB" };
+    size_t unit = 0;
+    uint64_t tenths = bytes * 10;
+    if (bytes < 1024) {
+        snprintf(text, size, "%lu B", bytes);
+        return;
+    }
+    if (bytes > UINT64_MAX / 10) { /* too large for that */
+        tenths = bytes / 1024 * 10;
+        unit++;
+    }
+    for (; tenths >= 10240 && unit + 1 < sizeof(units) / sizeof(units[0]); unit++)
+        tenths /= 1024;
+    snprintf(text, size, "%lu.%lu %s", tenths / 10, tenths % 10, units[unit]);
+}
+
 const char *error_text(int error)
 {
     switch (error < 0 ? -error : error) {
@@ -335,6 +394,7 @@ const char *error_text(int error)
     case ENOEXEC:      return "not a program that can be run";
     case EBADF:        return "bad file descriptor";
     case ECHILD:       return "no such child process";
+    case EAGAIN:       return "nothing there yet";
     case ENOMEM:       return "out of memory";
     case EFAULT:       return "bad address";
     case EBUSY:        return "in use";

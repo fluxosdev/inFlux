@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "abi/process.h"
 #include "abi/syscall.h"
 #include "mm/vmm.h"
 #include "proc/thread.h"
@@ -12,7 +13,7 @@ struct console;
 struct file;
 struct interrupt_frame;
 
-#define MAX_OPEN_FILES 16
+#define MAX_OPEN_FILES 64
 #define STANDARD_FILES 3 /* input, output and errors */
 
 /* A running program: an address space, open files, and the one thread that runs in it. */
@@ -83,8 +84,14 @@ _Noreturn void process_exit(int status);
  */
 int process_kill_group(int group);
 
+/* The same for a single process. If it is exempt, this returns -EPERM. */
+int process_kill(int id);
+
 /* The same for all processes that run on a console. */
 void process_kill_all_on(const struct console *console);
+
+/* Describe the process with the lowest id after the given one. Returns 1, or 0 if there is none. */
+int process_get_info(int after, struct process_info *info);
 
 /* Give the running process more memory, which is zero. Returns its address, which is right after
  * what it had before, or a negated error number. */

@@ -27,6 +27,9 @@ struct file_status {
     enum inode_type type;
     uint64_t size;
     uint64_t id; /* the same only if it is the same file */
+    /* For files. If this is the same as before, so are the contents. If it is not, they may have
+     * changed, but do not have to. */
+    uint64_t version;
 };
 
 struct directory_entry {

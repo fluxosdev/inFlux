@@ -160,6 +160,14 @@ struct long_name {
     uint16_t units[MAX_LONG_SLOTS * UNITS_PER_SLOT];
 };
 
+/* A file whose contents have changed. */
+struct changed_file {
+    uint64_t position; /* of its entry */
+    uint64_t version;  /* or 0 if this is not used */
+};
+
+#define CHANGED_FILES 32 /* that are remembered */
+
 #define MAX_TAIL 65536 /* no directory has room for so many files */
 
 struct volume {
@@ -183,6 +191,10 @@ struct volume {
     uint32_t free_clusters;
     uint32_t next_free; /* where to start searching */
     uint32_t saved_free_clusters, saved_next_free; /* from before the current operation */
+
+    /* Nodes do not stay in memory, so the versions of files are here. */
+    struct changed_file changed_files[CHANGED_FILES];
+    uint64_t other_version; /* of all others: the latest one that has been forgotten */
 
     /* Too large for the stack. */
     struct long_name long_name;

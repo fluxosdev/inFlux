@@ -23,12 +23,11 @@ int console_open(struct file **result);
 
 /*
  * Create a console that is shown in a window, which `window` is for. What is written there counts
- * as typed, and when it is closed, all processes on the console are killed. `changed` is called
- * with `id` whenever console_read_screen() would give something new; it can be an interrupt
- * handler that does it. Returns 0 or a negated error number.
+ * as typed, and when it is closed, all processes on the console are killed. It cannot be read, but
+ * one can wait for it: it is ready when something has changed since console_start_reading().
+ * Returns 0 or a negated error number.
  */
-int console_create(int columns, int rows, void (*changed)(int id), int id, struct file **window,
-                   struct file **console);
+int console_create(int columns, int rows, struct file **window, struct file **console);
 
 /* The console that an open file is, or NULL. The second one is for the side of the window. */
 struct console *console_from_file(const struct file *file);
@@ -62,6 +61,9 @@ bool console_is_closed(struct console *console);
 
 /* Change the size. Returns 0 or a negated error number. */
 int console_resize(struct console *console, int columns, int rows);
+
+/* From here on, changes count as new. */
+void console_start_reading(struct console *console);
 
 /* Get a line of the screen, or a negative one from the history, along with the state. The line
  * is empty if there is none with this number. `cells` has room for TERMINAL_MAX_COLUMNS. */

@@ -1,0 +1,416 @@
+#pragma once
+
+#include <influx.h>
+
+/*
+ * The library for programs with windows, which is in user/gui. The desktop is a program that has
+ * the screen, and other programs connect to it. Each draws the content of its windows itself and
+ * sends the desktop what has changed, and gets the keys and what the mouse does there. The desktop
+ * does the rest, such as the frames.
+ *
+ * The desktop uses the same library to draw, and for its own windows, but has other implementations
+ * of the functions of client.c.
+ */
+
+/* --- draw.c ---------------------------------------------------------------- */
+
+#define COLOUR_DESKTOP   0x005555
+#define COLOUR_FACE      0xC0C0C0 /* windows, buttons and menus */
+#define COLOUR_LIGHT     0xFFFFFF /* their edges that face the light, at the top left */
+#define COLOUR_SHADE     0x808080 /* the other edges */
+#define COLOUR_OUTLINE   0x000000
+#define COLOUR_TEXT      0x000000
+#define COLOUR_PAPER     0xFFFFFF /* where there are contents */
+#define COLOUR_SELECTION 0x005555 /* behind COLOUR_SELECTED */
+#define COLOUR_SELECTED  0xFFFFFF
+
+struct area {
+    int x, y, width, height;
+};
+
+bool area_contains(struct area area, int x, int y);
+struct area area_intersect(struct area a, struct area b);
+
+/* Areas that have changed. If there are too many, some are joined, with what is between them. */
+#define MAX_AREAS 24
+
+struct area_list {
+    struct area areas[MAX_AREAS];
+    int count;
+};
+
+/* The area must not be empty. */
+void areas_add(struct area_list *list, struct area area);
+
+/* Choose what everything below draws on: colours like 0xRRGGBB, row by row. */
+void draw_on(uint32_t *pixels, int width, int height);
+
+/* What follows only has an effect within `area`, and coordinates are relative to x and y. */
+void draw_within(struct area area, int x, int y);
+
+/* Make that area smaller, in these coordinates, or get it, or go back to one that it was before. */
+void draw_only(struct area area);
+struct area drawn_area(void);
+void set_drawn_area(struct area area);
+
+void fill(int x, int y, int width, int height, uint32_t colour);
+void fill_dotted(int x, int y, int width, int height, uint32_t colour, uint32_t other);
+void draw_outline(int x, int y, int width, int height, uint32_t colour);
+
+/* The edges of a box, one pixel wide, which make it look as if it stood out, or the opposite. */
+void draw_raised(int x, int y, int width, int height);
+void draw_sunken(int x, int y, int width, int height);
+
+/* A picture made of characters, with `rows` strings: 'X' is black, '.' white, '#' has the given
+ * colour, and anything else leaves what is there. */
+void draw_pattern(int x, int y, const char *const pattern[], int rows, uint32_t colour);
+
+/* A square image with red, green, blue and opacity of every pixel, one byte each. Without `enabled`
+ * it looks pale. */
+void draw_image(const uint8_t *image, int size, int x, int y, bool enabled);
+
+/* Colours that are there already, for `height` rows of `width` pixels, at the origin. */
+void draw_pixels(const uint32_t *pixels, int width, int height);
+
+/* --- fonts.c, and text in draw.c ------------------------------------------- */
+
+#define TEXT_HEIGHT 15 /* of the fonts below */
+
+struct font {
+    int ascent;
+    struct glyph {
+        uint8_t width;
+        uint16_t rows[TEXT_HEIGHT];
+    } glyphs[192];
+};
+
+extern const struct font font_regular, font_bold;
+
+/* Text is UTF-8, and `length` is in bytes. */
+int text_width(const struct font *font, const char *text, size_t length);
+void draw_text(const struct font *font, int x, int y, const char *text, size_t length,
+               uint32_t colour);
+
+/* Shorten a text with "..." until it is at most `width` pixels wide. */
+void shorten_text(const struct font *font, const char *text, int width, char *result, size_t size);
+
+/* How many bytes of a text to put on a line of this width, preferably without breaking a word. */
+size_t line_length(const struct font *font, const char *text, int width);
+
+/* A character of the font for terminals, which is FONT_WIDTH by FONT_HEIGHT pixels large. */
+void draw_character(int x, int y, char c, uint32_t colour, uint32_t background);
+
+/* --- icons.c --------------------------------------------------------------- */
+
+enum icon_name {
+    ICON_TERMINAL,
+    ICON_FILES,
+    ICON_SHUT_DOWN,
+    ICON_RESTART,
+    ICON_BACK,
+    ICON_UP,
+    ICON_HOME,
+    ICON_NEW_FOLDER,
+    ICON_CUT,
+    ICON_COPY,
+    ICON_PASTE,
+    ICON_DELETE,
+    ICON_EDIT,
+    ICON_OPEN,
+    ICON_NEW,
+    ICON_SAVE,
+    ICON_SAVE_AS,
+    ICON_UNDO,
+    ICON_REDO,
+    ICON_FIND,
+    ICON_FOLDER,
+    ICON_DISK,
+    ICON_MONITOR,
+    ICON_REMOVABLE,
+    ICON_DISC,
+    ICON_PROGRAM,
+    ICON_SCRIPT,
+    ICON_TEXT,
+    ICON_WARNING,
+    ICON_ERROR,
+    ICON_LOGO,
+    ICON_COUNT,
+};
+
+enum icon_size {
+    ICON_SMALL,  /* 16 pixels, for menus */
+    ICON_MEDIUM, /* 24, for buttons */
+    ICON_LARGE,  /* 32, for files and messages */
+    ICON_HUGE,   /* 48, for the dock */
+    ICON_SIZES,
+};
+
+/* It is read from a file when it is needed for the first time. One that is missing is not drawn. */
+void draw_icon(enum icon_name name, enum icon_size size, int x, int y, bool enabled);
+
+/* --- Input ----------------------------------------------------------------- */
+
+enum key_code {
+    KEY_ENTER = '\n',
+    KEY_ESCAPE = '\e',
+    KEY_BACKSPACE = '\b',
+    KEY_OTHER = 256, /* one without a function here */
+    KEY_UP,
+    KEY_DOWN,
+    KEY_LEFT,
+    KEY_RIGHT,
+    KEY_HOME,
+    KEY_END,
+    KEY_PAGE_UP,
+    KEY_PAGE_DOWN,
+    KEY_DELETE,
+};
+
+struct key {
+    int code; /* one of these, or a character */
+    const char *text; /* what a terminal gets */
+    size_t length;
+    bool shift, ctrl; /* only known for keys without a character, such as the arrows */
+};
+
+#define CTRL(letter) ((letter) & 0x1F)
+
+struct pointer {
+    enum {
+        POINTER_MOVED,
+        POINTER_PRESSED,
+        POINTER_RELEASED,
+        POINTER_WHEEL,
+        POINTER_LEFT, /* it is somewhere else now */
+    } action;
+    int x, y;
+    unsigned button; /* the one that has been pressed or released */
+    unsigned held;   /* all that are held down */
+    bool twice;      /* the second time that it has been pressed in a row */
+    int wheel;
+};
+
+/* --- client.c -------------------------------------------------------------- */
+
+struct window;
+
+/* What makes a kind of window. All coordinates are relative to its content, which is what is inside
+ * the frame. Everything but `draw` and `closed` can be left out. */
+struct window_type {
+    void (*draw)(struct window *window, int width, int height);
+    void (*key)(struct window *window, const struct key *key);
+    /* Once a button has been pressed in a window, it gets everything until the release. */
+    void (*pointer)(struct window *window, const struct pointer *pointer);
+    /* The size has been changed. Windows without this have a fixed size. */
+    void (*resized)(struct window *window, int width, int height);
+    /* Without this, all of it is drawn again then. */
+    void (*activated)(struct window *window, bool active);
+    /* The user wants to close the window. If this returns false, it stays there. */
+    bool (*closing)(struct window *window);
+    /* The window is not there any more, so its memory can be freed. */
+    void (*closed)(struct window *window);
+
+    int min_width, min_height; /* of the content, with which it is exactly right */
+    int max_width, max_height; /* or 0 if there is no limit */
+    int step_x, step_y;        /* and what has to be added to that at once, if not 0 */
+};
+
+/* The structures for the kinds of windows start with this one. */
+struct window {
+    const struct window_type *type;
+    struct window *below;
+    struct area frame; /* on the screen, but only the desktop knows where that is */
+    char title[64];
+    struct window *owner; /* that cannot be used before this window has been closed */
+
+    /* For client.c. */
+    int id;
+    bool has_size; /* the desktop has told us */
+    bool is_active;
+    struct area_list changed;
+};
+
+/* Show a new window on top of all others. It goes to the middle of its owner, if it has one. If the
+ * size can be changed, it is at most that of the screen, so `resized` can be called soon. */
+void window_open(struct window *window, const struct window_type *type, int width, int height,
+                 const char *title, struct window *owner);
+
+/* Bring a window to the top. */
+void window_raise(struct window *window);
+
+/* Close a window, and those that it owns. */
+void window_close(struct window *window);
+
+void window_set_title(struct window *window, const char *title);
+
+bool window_is_active(const struct window *window);
+
+/* The content has changed, or a part of it. */
+void window_changed(struct window *window);
+void window_area_changed(struct window *window, struct area area);
+
+struct menu_item {
+    const char *text;
+    enum icon_name icon; /* ICON_COUNT for none */
+    void (*action)(struct window *window);
+    bool disabled;
+    bool separated; /* with a line above it */
+};
+
+#define MAX_MENU_ITEMS 12
+
+/* Show a menu at a position in a window, which is passed on to the actions. */
+void window_menu(struct window *window, int x, int y, const struct menu_item items[], int count);
+
+/* Tell the desktop that the window has something that has not been saved, so that the user is asked
+ * before the computer is switched off. */
+void window_set_modified(struct window *window, bool modified);
+
+/* Say what a window is about, so that others can find it: a text of up to IDENTITY_SIZE - 1
+ * characters that starts with the name of the program. */
+#define IDENTITY_SIZE 48
+
+void window_set_identity(struct window *window, const char *identity);
+
+/* Bring a window to the top that some program has given this identity. Returns whether there is
+ * one. */
+bool show_window(const char *identity);
+
+/* What a program does besides handling its windows. Everything can be left out. */
+struct application {
+    void (*update)(void); /* once a second, to look for changes that nobody tells us about */
+    int fd;               /* a file from which more can be read when... */
+    void (*ready)(void);  /* ...this is called */
+};
+
+/* Connect to the desktop, which has to come first. If there is none, the program ends with an error
+ * message, and so it does if the desktop goes away. */
+void gui_start(const char *program);
+
+/* Let the user use the windows, until all are closed and all tasks are done. */
+void gui_run(const struct application *application);
+
+/* The process that is the desktop. */
+int desktop_process(void);
+
+/* --- clipboard.c ----------------------------------------------------------- */
+
+/* What has been copied or cut. It is the same for all programs. */
+enum clipboard {
+    CLIPBOARD_TEXT,
+    CLIPBOARD_FILE,
+    CLIPBOARD_KINDS,
+};
+
+/* Returns 0 or an error. */
+int clipboard_set(enum clipboard kind, const char *data, size_t length);
+
+/* Returns NULL if there is nothing. The data ends with an additional zero. It stays there until the
+ * program waits for the next event. */
+const char *clipboard_get(enum clipboard kind, size_t *length);
+
+/* For client.c: it has changed, so it has to be read again. */
+void clipboard_changed(void);
+
+/* For clipboard.c: tell the others. */
+void clipboard_announce(void);
+
+/* --- widgets.c ------------------------------------------------------------- */
+
+#define SCROLLBAR_WIDTH 16
+
+/* A vertical scroll bar. All are in the same unit, such as lines. */
+struct scrollbar {
+    int total, visible, position;
+    bool dragging;
+    int drag_y, drag_position; /* where that started */
+};
+
+void scrollbar_draw(const struct scrollbar *bar, struct area area);
+
+/* Keep the position within the limits. */
+void scrollbar_move(struct scrollbar *bar, int position);
+
+/* Handle the pointer. Returns whether it was meant for the scroll bar. */
+bool scrollbar_pointer(struct scrollbar *bar, struct area area, const struct pointer *pointer);
+
+/* A line of text that can be edited. */
+struct text_field {
+    char text[NAME_MAX + 1];
+    int length, cursor;
+    bool selected; /* all of it, so what is typed takes its place */
+};
+
+/* The text is selected at first. */
+void field_set(struct text_field *field, const char *text);
+/* Without `active`, keys go somewhere else, so there is no cursor. */
+void field_draw(const struct text_field *field, struct area area, bool active);
+/* Insert a text, or as much of it as there is room for. */
+void field_insert(struct text_field *field, const char *text, size_t length);
+void field_key(struct text_field *field, const struct key *key);
+void field_pointer(struct text_field *field, struct area area, const struct pointer *pointer);
+
+/* A button with a text. */
+void button_draw(struct area area, const char *text, bool is_default, bool pressed,
+                 bool enabled);
+
+#define TOOLBAR_HEIGHT 36
+
+/* A row of buttons with icons at the top of a window. */
+struct tool {
+    enum icon_name icon;
+    const char *help;
+    void (*action)(struct window *window);
+    bool (*is_enabled)(const struct window *window); /* or NULL if it always is */
+    bool starts_group;
+};
+
+struct toolbar {
+    const struct tool *tools;
+    int count;
+    int hovered, used, pressed; /* buttons, or -1 */
+};
+
+void toolbar_init(struct toolbar *bar, const struct tool tools[], int count);
+void toolbar_draw(const struct toolbar *bar, const struct window *window);
+
+/* Say what the button under the pointer does, or return NULL if there is none. */
+const char *toolbar_help(const struct toolbar *bar);
+
+/* Handle the pointer. `help` is where the window shows what the buttons do. Returns whether it was
+ * meant for the tool bar. Then the window may have been closed by a button. */
+bool toolbar_pointer(struct toolbar *bar, struct window *window, const struct pointer *pointer,
+                     struct area help);
+
+/* --- dialog.c -------------------------------------------------------------- */
+
+/* Ask the user something. If the button `accept` is used, and not "Cancel", the function is called
+ * with the owner and, if there was an `input` to start with, what that has become. */
+void dialog_ask(struct window *owner, const char *title, const char *message, const char *input,
+                const char *accept, void (*accepted)(struct window *owner, const char *input));
+
+/* Ask whether to save something, before it would be lost. The function is not called if the user
+ * chooses "Cancel". */
+void dialog_ask_to_save(struct window *owner, const char *message,
+                        void (*answered)(struct window *owner, bool save));
+
+/* Tell the user that something went wrong. The owner can be NULL. */
+void dialog_error(struct window *owner, const char *message);
+
+/* --- tasks.c --------------------------------------------------------------- */
+
+/* Run a program that does not need a window. When it is done, the function is called with what it
+ * has written as errors, which is empty if all went well. The window is NULL if it has been closed
+ * since. Returns 0 or an error. */
+int task_start(char *const arguments[], struct window *window,
+               void (*finished)(struct window *window, const char *errors));
+
+/* Look for those that are done. Returns whether there still are any. */
+bool tasks_update(void);
+
+/* A window is about to be closed. */
+void tasks_forget(const struct window *window);
+
+/* Start a program in a process group of its own. `arguments` starts with its name in /bin. Problems
+ * are reported to the owner. */
+void launch(struct window *owner, char *const arguments[]);

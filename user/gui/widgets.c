@@ -1,4 +1,4 @@
-#include "desktop.h"
+#include <gui.h>
 
 /* --- Scroll bars ----------------------------------------------------------- */
 
@@ -107,20 +107,24 @@ static int hidden_width(const struct text_field *field, struct area area)
     return before < visible ? 0 : before - visible + 1;
 }
 
-void field_draw(const struct text_field *field, struct area area)
+void field_draw(const struct text_field *field, struct area area, bool active)
 {
+    bool selected = field->selected && active;
+    struct area drawn = drawn_area();
     fill(area.x, area.y, area.width, area.height, COLOUR_PAPER);
+    draw_sunken(area.x, area.y, area.width, area.height);
+    draw_outline(area.x + 1, area.y + 1, area.width - 2, area.height - 2, COLOUR_OUTLINE);
+    draw_only((struct area){ area.x + 2, area.y + 2, area.width - 4, area.height - 4 });
     int x = area.x + FIELD_MARGIN - hidden_width(field, area), y = area.y + 4;
-    if (field->selected)
+    if (selected)
         fill(x, y - 1, text_width(&font_regular, field->text, (size_t)field->length), TEXT_HEIGHT,
              COLOUR_SELECTION);
     draw_text(&font_regular, x, y, field->text, (size_t)field->length,
-              field->selected ? COLOUR_SELECTED : COLOUR_TEXT);
-    fill(x + text_width(&font_regular, field->text, (size_t)field->cursor), y - 1, 1,
-         TEXT_HEIGHT, COLOUR_TEXT);
-    /* These come last, to hide what goes beyond them. */
-    draw_sunken(area.x, area.y, area.width, area.height);
-    draw_outline(area.x + 1, area.y + 1, area.width - 2, area.height - 2, COLOUR_OUTLINE);
+              selected ? COLOUR_SELECTED : COLOUR_TEXT);
+    if (active)
+        fill(x + text_width(&font_regular, field->text, (size_t)field->cursor), y - 1, 1,
+             TEXT_HEIGHT, COLOUR_TEXT);
+    set_drawn_area(drawn);
 }
 
 /* The start of the character before or after a position, as one can have several bytes. */
@@ -145,6 +149,24 @@ static void cut(struct text_field *field, int from, int to)
     memmove(field->text + from, field->text + to, (size_t)(field->length - to) + 1);
     field->length -= to - from;
     field->cursor = from;
+}
+
+void field_insert(struct text_field *field, const char *text, size_t length)
+{
+    if (field->selected)
+        cut(field, 0, field->length);
+    field->selected = false;
+    size_t room = (size_t)(NAME_MAX - field->length);
+    if (length > room) {
+        length = room;
+        while (length > 0 && (text[length] & 0xC0) == 0x80) /* not a part of a character */
+            length--;
+    }
+    memmove(field->text + field->cursor + length, field->text + field->cursor,
+            (size_t)(field->length - field->cursor) + 1);
+    memcpy(field->text + field->cursor, text, length);
+    field->cursor += (int)length;
+    field->length += (int)length;
 }
 
 void field_key(struct text_field *field, const struct key *key)
@@ -181,12 +203,8 @@ void field_key(struct text_field *field, const struct key *key)
         cut(field, 0, field->length);
         return;
     }
-    if (!is_character || field->length == NAME_MAX)
-        return;
-    memmove(field->text + field->cursor + 1, field->text + field->cursor,
-            (size_t)(field->length - field->cursor) + 1);
-    field->text[field->cursor++] = (char)key->code;
-    field->length++;
+    if (is_character)
+        field_insert(field, &(char){ (char)key->code }, 1);
 }
 
 void field_pointer(struct text_field *field, struct area area, const struct pointer *pointer)
@@ -209,7 +227,8 @@ void field_pointer(struct text_field *field, struct area area, const struct poin
 
 /* --- Buttons --------------------------------------------------------------- */
 
-void button_draw(struct area area, const char *text, bool is_default, bool pressed)
+void button_draw(struct area area, const char *text, bool is_default, bool pressed,
+                 bool enabled)
 {
     int x = area.x, y = area.y, width = area.width, height = area.height;
     if (is_default) { /* the one for the Enter key has a thicker outline */
@@ -223,7 +242,86 @@ void button_draw(struct area area, const char *text, bool is_default, bool press
     else
         draw_raised(x + 1, y + 1, width - 2, height - 2);
     size_t length = strlen(text);
-    draw_text(&font_regular,
-              area.x + (area.width - text_width(&font_regular, text, length)) / 2 + pressed,
-              area.y + (area.height - TEXT_HEIGHT) / 2 + pressed, text, length, COLOUR_TEXT);
+    x = area.x + (area.width - text_width(&font_regular, text, length)) / 2 + pressed;
+    y = area.y + (area.height - TEXT_HEIGHT) / 2 + pressed;
+    if (!enabled)
+        draw_text(&font_regular, x + 1, y + 1, text, length, COLOUR_LIGHT);
+    draw_text(&font_regular, x, y, text, length, enabled ? COLOUR_TEXT : COLOUR_SHADE);
+}
+
+/* --- Tool bars ------------------------------------------------------------- */
+
+#define TOOL_SIZE 30
+#define TOOL_GAP  10 /* between groups */
+
+void toolbar_init(struct toolbar *bar, const struct tool tools[], int count)
+{
+    *bar = (struct toolbar){ tools, count, -1, -1, -1 };
+}
+
+static bool is_enabled(const struct toolbar *bar, int index, const struct window *window)
+{
+    return !bar->tools[index].is_enabled || bar->tools[index].is_enabled(window);
+}
+
+static struct area tool_area(const struct toolbar *bar, int index)
+{
+    struct area area = { 4, 3, TOOL_SIZE, TOOL_SIZE };
+    for (int i = 1; i <= index; i++)
+        area.x += TOOL_SIZE + (bar->tools[i].starts_group ? TOOL_GAP : 0);
+    return area;
+}
+
+static int tool_at(const struct toolbar *bar, int x, int y)
+{
+    for (int i = 0; i < bar->count; i++) {
+        if (area_contains(tool_area(bar, i), x, y))
+            return i;
+    }
+    return -1;
+}
+
+void toolbar_draw(const struct toolbar *bar, const struct window *window)
+{
+    for (int i = 0; i < bar->count; i++) {
+        struct area area = tool_area(bar, i);
+        bool enabled = is_enabled(bar, i, window), pressed = enabled && i == bar->pressed;
+        if (pressed)
+            draw_sunken(area.x, area.y, area.width, area.height);
+        else if (enabled && i == bar->hovered)
+            draw_raised(area.x, area.y, area.width, area.height);
+        draw_icon(bar->tools[i].icon, ICON_MEDIUM, area.x + 3 + pressed, area.y + 3 + pressed,
+                  enabled);
+        if (bar->tools[i].starts_group)
+            draw_sunken(area.x - TOOL_GAP / 2 - 1, area.y + 2, 2, area.height - 4);
+    }
+}
+
+const char *toolbar_help(const struct toolbar *bar)
+{
+    return bar->hovered >= 0 ? bar->tools[bar->hovered].help : NULL;
+}
+
+bool toolbar_pointer(struct toolbar *bar, struct window *window, const struct pointer *pointer,
+                     struct area help)
+{
+    int index = pointer->action == POINTER_LEFT ? -1 : tool_at(bar, pointer->x, pointer->y);
+    bool is_left = pointer->button == BUTTON_LEFT;
+    if (pointer->action == POINTER_PRESSED && is_left)
+        bar->used = index;
+    int pressed = pointer->held & BUTTON_LEFT && index == bar->used ? index : -1;
+    if (index != bar->hovered || pressed != bar->pressed) {
+        window_area_changed(window, (struct area){ 0, 0, window->frame.width, TOOLBAR_HEIGHT });
+        window_area_changed(window, help);
+    }
+    bar->hovered = index;
+    bar->pressed = pressed;
+    if (pointer->action == POINTER_RELEASED && is_left && bar->used >= 0) {
+        int used = bar->used;
+        bar->used = -1;
+        if (used == index && is_enabled(bar, index, window))
+            bar->tools[index].action(window);
+        return true;
+    }
+    return index >= 0 || bar->used >= 0;
 }

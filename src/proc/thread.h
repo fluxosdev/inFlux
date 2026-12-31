@@ -67,6 +67,9 @@ struct thread *thread_current(void);
 /* How many threads exist, counting finished ones until their memory is freed. */
 unsigned thread_count(void);
 
+/* For how many timer ticks there was no thread to run. */
+uint64_t thread_idle_ticks(void);
+
 /* Let the other ready threads run first. */
 void thread_yield(void);
 

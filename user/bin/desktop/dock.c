@@ -14,6 +14,9 @@
 static const struct menu_item menu[] = {
     { "File Manager", ICON_FILES, action_files, false, false },
     { "Terminal", ICON_TERMINAL, action_terminal, false, false },
+    { "Text Editor", ICON_EDIT, action_editor, false, false },
+    { "Disks", ICON_DISK, action_disks, false, false },
+    { "Task Manager", ICON_MONITOR, action_processes, false, false },
     { "Shut Down", ICON_SHUT_DOWN, action_shut_down, false, true },
     { "Restart", ICON_RESTART, action_restart, false, false },
 };

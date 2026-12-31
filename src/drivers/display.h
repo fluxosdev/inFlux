@@ -23,6 +23,13 @@ bool display_is(const struct file *file);
  * -EINTR if the process is being killed. */
 int display_get_event(struct event *event, uint64_t tick);
 
+/* Get a channel to the program that has the display, see fs/channel.h, whose end is that of the
+ * server. Returns 0, -ENODEV if nobody has it, or another error. */
+int display_connect(struct file **result);
+
+/* Get the other end for the one who has connected first. Returns 0, or -EAGAIN if there is none. */
+int display_accept(struct file **result);
+
 /* The rest can be called by interrupt handlers. */
 
 /* A key has been pressed. Returns false if nobody has the display open. */
@@ -30,6 +37,3 @@ bool display_typed(const char *text, size_t length);
 
 /* The mouse has been moved to a position on the screen, or its buttons or wheel used. */
 void display_pointer(int x, int y, unsigned buttons, int wheel);
-
-/* A terminal has changed. `id` is its file descriptor in the program that has the display. */
-void display_terminal_changed(int id);

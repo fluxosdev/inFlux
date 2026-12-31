@@ -8,25 +8,6 @@ static const char *const types[] = {
     [DISK_PARTITION] = "part",
 };
 
-/* Format a size with one decimal, such as 1.5 GiB. */
-static void format_size(char *text, size_t size, uint64_t bytes)
-{
-    static const char *const units[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB" };
-    size_t unit = 0;
-    uint64_t tenths = bytes * 10;
-    if (bytes < 1024) {
-        snprintf(text, size, "%lu B", bytes);
-        return;
-    }
-    if (bytes > UINT64_MAX / 10) { /* too large for that */
-        tenths = bytes / 1024 * 10;
-        unit++;
-    }
-    for (; tenths >= 10240 && unit + 1 < sizeof(units) / sizeof(units[0]); unit++)
-        tenths /= 1024;
-    snprintf(text, size, "%lu.%lu %s", tenths / 10, tenths % 10, units[unit]);
-}
-
 int main(void)
 {
     static struct disk_info disk;

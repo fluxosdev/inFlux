@@ -1,13 +1,12 @@
-#include "desktop.h"
+#include <gui.h>
 
 /*
- * The file manager. A window shows the contents of one directory as icons. Copying, moving and
+ * The file manager: files [DIRECTORY]
+ *
+ * The window shows the contents of one directory as icons. Copying, moving and
  * deleting are left to cp, mv and rm, which run in the background.
  */
 
-#define TOOLBAR_HEIGHT  36
-#define BUTTON_SIZE     30
-#define BUTTON_GAP      10 /* between groups of buttons */
 #define LOCATION_HEIGHT 28
 #define LOCATION_X      62
 #define STATUS_HEIGHT   22
@@ -32,7 +31,6 @@ struct item {
 
 struct files {
     struct window window;
-    struct files *next;
     int width, height; /* of the content */
     char path[PATH_MAX];
     char back[MAX_BACK][PATH_MAX]; /* where the user came from, the last one at the end */
@@ -44,16 +42,14 @@ struct files {
     int selected;      /* or -1 */
     struct scrollbar bar; /* in rows of icons */
 
-    int hovered, used, pressed; /* buttons of the tool bar, or -1 */
-    char target[PATH_MAX];      /* what the question to the user is about */
-    const char *working;        /* what is being done in the background, or NULL */
+    struct toolbar toolbar;
+    char target[PATH_MAX]; /* what the question to the user is about */
+    char source[PATH_MAX]; /* the same for what is to be pasted there */
+    bool source_is_cut;
+    const char *working;   /* what is being done in the background, or NULL */
 };
 
-static struct files *all_files;
-
-/* What has been copied or cut. The path is empty if there is nothing. */
-static char clipboard[PATH_MAX];
-static bool clipboard_is_cut;
+static struct files *files_window; /* the only one, or NULL when it has been closed */
 
 /* --- Paths ----------------------------------------------------------------- */
 
@@ -401,6 +397,12 @@ static bool get_selected(const struct files *files, char path[PATH_MAX])
            join_path(path, files->path, files->items[files->selected].name);
 }
 
+/* Open a terminal in this directory, with a program or, if that is NULL, a shell. */
+static void start_terminal(struct files *files, char *program)
+{
+    launch(&files->window, (char *const[]){ "terminal", "-d", files->path, program, NULL });
+}
+
 static void open_selected(struct window *window)
 {
     struct files *files = (struct files *)window;
@@ -412,29 +414,24 @@ static void open_selected(struct window *window)
     if (is_directory(item))
         go_to(files, path, NULL);
     else if (item->kind == KIND_PROGRAM)
-        terminal_open_program(files->path, path);
+        start_terminal(files, path);
     else
-        viewer_open(window, path);
+        launch(window, (char *const[]){ "editor", path, NULL });
 }
 
 static void open_terminal(struct window *window)
 {
-    terminal_open_shell(((struct files *)window)->path);
+    start_terminal((struct files *)window, NULL);
 }
 
 /* --- Changing something ---------------------------------------------------- */
 
-static void reload_all(void)
-{
-    for (struct files *files = all_files; files; files = files->next)
-        reload(files, NULL);
-}
-
 static void on_finished(struct window *window, const char *errors)
 {
-    if (window)
+    if (window) {
         ((struct files *)window)->working = NULL;
-    reload_all();
+        reload((struct files *)window, NULL);
+    }
     if (errors[0])
         dialog_error(window, errors);
 }
@@ -469,11 +466,9 @@ static void make_directory(struct window *window, const char *name)
     int error = new_path(files, name, path);
     if (!error)
         error = mkdir(path);
-    reload_all();
+    reload(files, error ? NULL : name);
     if (error)
         report(files, name, error);
-    else
-        reload(files, name);
 }
 
 static void ask_for_directory(struct window *window)
@@ -495,11 +490,9 @@ static void rename_target(struct window *window, const char *name)
         error = -EEXIST;
     if (!error)
         error = rename(files->target, path);
-    reload_all();
+    reload(files, error ? NULL : name);
     if (error)
         report(files, name, error);
-    else
-        reload(files, name);
 }
 
 static void ask_for_name(struct window *window)
@@ -533,24 +526,41 @@ static void ask_to_delete(struct window *window)
     dialog_ask(window, "Delete", message, NULL, "Delete", delete_target);
 }
 
-static void take_selected(struct window *window, bool cut)
+/* The clipboard has the path, after a letter for what to do with that. */
+#define LETTER_COPY 'c'
+#define LETTER_CUT  'x'
+
+static void take_selected(struct window *window, char letter)
 {
-    const struct files *files = (const struct files *)window;
-    if (!get_selected(files, clipboard))
+    struct files *files = (struct files *)window;
+    char text[1 + PATH_MAX] = { letter };
+    if (!get_selected(files, text + 1))
         return;
-    clipboard_is_cut = cut;
-    for (struct files *other = all_files; other; other = other->next)
-        window_changed(&other->window); /* now something can be pasted there */
+    int error = clipboard_set(CLIPBOARD_FILE, text, strlen(text));
+    if (error)
+        report(files, base_name(text + 1), error);
+}
+
+/* Returns false if there is nothing. */
+static bool get_clipboard(char path[PATH_MAX], bool *is_cut)
+{
+    size_t length;
+    const char *text = clipboard_get(CLIPBOARD_FILE, &length);
+    if (!text || length < 2 || length > PATH_MAX)
+        return false;
+    *is_cut = text[0] == LETTER_CUT;
+    strcpy(path, text + 1);
+    return true;
 }
 
 static void copy_selected(struct window *window)
 {
-    take_selected(window, false);
+    take_selected(window, LETTER_COPY);
 }
 
 static void cut_selected(struct window *window)
 {
-    take_selected(window, true);
+    take_selected(window, LETTER_CUT);
 }
 
 /* Copy or move what is in the clipboard to the target. */
@@ -558,14 +568,12 @@ static void paste_to_target(struct window *window, const char *input)
 {
     (void)input;
     struct files *files = (struct files *)window;
-    char source[PATH_MAX];
-    strcpy(source, clipboard);
-    if (clipboard_is_cut) {
-        clipboard[0] = '\0'; /* it will not be there any more */
-        char *const arguments[] = { "mv", source, files->target, NULL };
+    if (files->source_is_cut) {
+        clipboard_set(CLIPBOARD_FILE, NULL, 0); /* it will not be there any more */
+        char *const arguments[] = { "mv", files->source, files->target, NULL };
         work(files, arguments, "Moving...");
     } else {
-        char *const arguments[] = { "cp", "-r", source, files->target, NULL };
+        char *const arguments[] = { "cp", "-r", files->source, files->target, NULL };
         work(files, arguments, "Copying...");
     }
 }
@@ -600,15 +608,15 @@ static bool is_inside(const char *path, const char *directory)
 static void paste(struct window *window)
 {
     struct files *files = (struct files *)window;
-    if (!clipboard[0])
+    if (!get_clipboard(files->source, &files->source_is_cut))
         return;
-    if (is_inside(files->path, clipboard)) {
+    if (is_inside(files->path, files->source)) {
         dialog_error(window, "A folder cannot be put into itself.");
         return;
     }
-    const char *name = base_name(clipboard);
+    const char *name = base_name(files->source);
     struct file_status source, target, directory;
-    int error = stat(clipboard, &source);
+    int error = stat(files->source, &source);
     if (!error)
         error = stat(files->path, &directory);
     if (!error && !join_path(files->target, files->path, name))
@@ -620,14 +628,14 @@ static void paste(struct window *window)
     if (stat(files->target, &target) != 0) {
         paste_to_target(window, NULL);
     } else if (target.id == source.id) {
-        if (clipboard_is_cut)
+        if (files->source_is_cut)
             return; /* it is there already */
         if (find_free_name(files, name))
             paste_to_target(window, NULL);
         else
             report(files, name, -ENAMETOOLONG);
     } else if (target.type != source.type ||
-               (target.type == INODE_DIRECTORY && clipboard_is_cut)) {
+               (target.type == INODE_DIRECTORY && files->source_is_cut)) {
         report(files, name, -EEXIST); /* moving cannot combine folders */
     } else {
         /* cp puts things into a directory that exists, so it gets the one above. */
@@ -645,34 +653,29 @@ static void paste(struct window *window)
 
 /* --- Tool bar and menus ---------------------------------------------------- */
 
-static bool can_go_back(const struct files *files)
+static bool can_go_back(const struct window *window)
 {
-    return files->back_count > 0;
+    return ((const struct files *)window)->back_count > 0;
 }
 
-static bool can_go_up(const struct files *files)
+static bool can_go_up(const struct window *window)
 {
-    return strcmp(files->path, "/") != 0;
+    return strcmp(((const struct files *)window)->path, "/") != 0;
 }
 
-static bool has_selection(const struct files *files)
+static bool has_selection(const struct window *window)
 {
-    return files->selected >= 0;
+    return ((const struct files *)window)->selected >= 0;
 }
 
-static bool can_paste(const struct files *files)
+static bool can_paste(const struct window *window)
 {
-    (void)files;
-    return clipboard[0];
+    (void)window;
+    size_t length;
+    return clipboard_get(CLIPBOARD_FILE, &length);
 }
 
-static const struct button {
-    enum icon_name icon;
-    const char *help;
-    void (*action)(struct window *window);
-    bool (*is_enabled)(const struct files *files); /* or NULL if it always is */
-    bool starts_group;
-} buttons[] = {
+static const struct tool tools[] = {
     { ICON_BACK, "Go back to the last folder", go_back, can_go_back, false },
     { ICON_UP, "Go to the folder that this one is in", go_up, can_go_up, false },
     { ICON_HOME, "Go to the top folder, /", go_home, can_go_up, false },
@@ -685,71 +688,28 @@ static const struct button {
     { ICON_DELETE, "Delete the selected item", ask_to_delete, has_selection, true },
 };
 
-#define BUTTON_COUNT ((int)(sizeof(buttons) / sizeof(buttons[0])))
-
-static bool is_enabled(const struct files *files, int button)
-{
-    return !buttons[button].is_enabled || buttons[button].is_enabled(files);
-}
-
-static struct area button_area(int button)
-{
-    struct area area = { 4, 3, BUTTON_SIZE, BUTTON_SIZE };
-    for (int i = 1; i <= button; i++)
-        area.x += BUTTON_SIZE + (buttons[i].starts_group ? BUTTON_GAP : 0);
-    return area;
-}
-
-static int button_at(int x, int y)
-{
-    for (int i = 0; i < BUTTON_COUNT; i++) {
-        if (area_contains(button_area(i), x, y))
-            return i;
-    }
-    return -1;
-}
-
 static void open_menu(struct files *files, int x, int y)
 {
-    struct area content = window_content(&files->window);
-    x += content.x;
-    y += content.y;
-    if (has_selection(files)) {
+    if (has_selection(&files->window)) {
         const struct menu_item items[] = {
             { "Open", ICON_OPEN, open_selected, false, false },
             { "Cut", ICON_CUT, cut_selected, false, true },
             { "Copy", ICON_COPY, copy_selected, false, false },
-            { "Rename", ICON_RENAME, ask_for_name, false, true },
+            { "Rename", ICON_EDIT, ask_for_name, false, true },
             { "Delete", ICON_DELETE, ask_to_delete, false, false },
         };
-        menu_open(x, y, items, 5, &files->window);
+        window_menu(&files->window, x, y, items, 5);
     } else {
         const struct menu_item items[] = {
             { "New Folder", ICON_NEW_FOLDER, ask_for_directory, false, false },
-            { "Paste", ICON_PASTE, paste, !can_paste(files), false },
+            { "Paste", ICON_PASTE, paste, !can_paste(&files->window), false },
             { "Open Terminal Here", ICON_TERMINAL, open_terminal, false, true },
         };
-        menu_open(x, y, items, 3, &files->window);
+        window_menu(&files->window, x, y, items, 3);
     }
 }
 
 /* --- Drawing --------------------------------------------------------------- */
-
-static void draw_toolbar(const struct files *files)
-{
-    for (int i = 0; i < BUTTON_COUNT; i++) {
-        struct area area = button_area(i);
-        bool enabled = is_enabled(files, i), pressed = enabled && i == files->pressed;
-        if (pressed)
-            draw_sunken(area.x, area.y, area.width, area.height);
-        else if (enabled && i == files->hovered)
-            draw_raised(area.x, area.y, area.width, area.height);
-        draw_icon(buttons[i].icon, ICON_MEDIUM, area.x + 3 + pressed, area.y + 3 + pressed,
-                  enabled);
-        if (buttons[i].starts_group)
-            draw_sunken(area.x - BUTTON_GAP / 2 - 1, area.y + 2, 2, area.height - 4);
-    }
-}
 
 static void draw_location(const struct files *files)
 {
@@ -790,8 +750,9 @@ static void draw_status(const struct files *files)
 {
     struct area area = status_area(files);
     char text[NAME_MAX + 64];
-    if (files->hovered >= 0) {
-        snprintf(text, sizeof(text), "%s", buttons[files->hovered].help);
+    const char *help = toolbar_help(&files->toolbar);
+    if (help) {
+        snprintf(text, sizeof(text), "%s", help);
     } else if (files->working) {
         snprintf(text, sizeof(text), "%s", files->working);
     } else if (files->selected >= 0) {
@@ -814,7 +775,7 @@ static void draw(struct window *window, int width, int height)
 {
     struct files *files = (struct files *)window;
     fill(0, 0, width, height, COLOUR_FACE);
-    draw_toolbar(files);
+    toolbar_draw(&files->toolbar, window);
     draw_location(files);
     draw_status(files);
     scrollbar_draw(&files->bar, bar_area(files));
@@ -863,34 +824,11 @@ static void handle_key(struct window *window, const struct key *key)
     }
 }
 
-/* Let the buttons of the tool bar react to the pointer. Returns whether it is about them. */
-static bool use_toolbar(struct files *files, const struct pointer *pointer)
-{
-    int button = pointer->action == POINTER_LEFT ? -1 : button_at(pointer->x, pointer->y);
-    bool is_left = pointer->button == BUTTON_LEFT;
-    if (pointer->action == POINTER_PRESSED && is_left)
-        files->used = button;
-    int pressed = pointer->held & BUTTON_LEFT && button == files->used ? button : -1;
-    if (button != files->hovered || pressed != files->pressed) {
-        window_area_changed(&files->window, (struct area){ 0, 0, files->width, TOOLBAR_HEIGHT });
-        window_area_changed(&files->window, status_area(files));
-    }
-    files->hovered = button;
-    files->pressed = pressed;
-    if (pointer->action == POINTER_RELEASED && is_left && files->used >= 0) {
-        int used = files->used;
-        files->used = -1;
-        if (used == button && is_enabled(files, button))
-            buttons[button].action(&files->window);
-        return true;
-    }
-    return button >= 0 || files->used >= 0;
-}
-
 static void handle_pointer(struct window *window, const struct pointer *pointer)
 {
     struct files *files = (struct files *)window;
-    if (use_toolbar(files, pointer) || pointer->action == POINTER_LEFT)
+    if (toolbar_pointer(&files->toolbar, window, pointer, status_area(files)) ||
+        pointer->action == POINTER_LEFT)
         return;
     int before = files->bar.position;
     if (scrollbar_pointer(&files->bar, bar_area(files), pointer)) {
@@ -924,10 +862,7 @@ static void resized(struct window *window, int width, int height)
 static void closed(struct window *window)
 {
     struct files *files = (struct files *)window;
-    struct files **link = &all_files;
-    while (*link != files)
-        link = &(*link)->next;
-    *link = files->next;
+    files_window = NULL;
     free(files->items);
     free(files);
 }
@@ -942,34 +877,59 @@ static const struct window_type type = {
     .min_height = TOOLBAR_HEIGHT + LOCATION_HEIGHT + CELL_HEIGHT + 8 + STATUS_HEIGHT,
 };
 
-void files_open(const char *path)
+static void open_window(const char *path)
 {
     struct files *files = malloc(sizeof(*files));
     if (!files) {
-        dialog_error(NULL, "There is not enough memory for another window.");
+        dialog_error(NULL, "There is not enough memory for the window.");
         return;
     }
     memset(files, 0, sizeof(*files));
-    files->next = all_files;
-    all_files = files;
+    files_window = files;
     snprintf(files->path, sizeof(files->path), "%s", path);
-    files->selected = files->hovered = files->used = files->pressed = -1;
+    files->selected = -1;
+    toolbar_init(&files->toolbar, tools, sizeof(tools) / sizeof(tools[0]));
     files->width = 6 * CELL_WIDTH + 4 + SCROLLBAR_WIDTH;
     files->height = TOOLBAR_HEIGHT + LOCATION_HEIGHT + 4 * CELL_HEIGHT + 8 + STATUS_HEIGHT;
     window_open(&files->window, &type, files->width, files->height, "Files", NULL);
     reload(files, NULL);
 }
 
-void files_update(void)
+/* Look for changes made by others. */
+static void look_at_directory(void)
 {
-    static struct files current; /* just to read a directory without touching the window */
-    for (struct files *files = all_files; files; files = files->next) {
-        strcpy(current.path, files->path);
-        current.items = NULL;
-        current.count = current.room = 0;
-        int error = read_items(&current);
-        free(current.items);
-        if (error || current.checksum != files->checksum)
-            reload(files, NULL);
+    static struct files current; /* just to read the directory without touching the window */
+    struct files *files = files_window;
+    if (!files)
+        return;
+    strcpy(current.path, files->path);
+    current.items = NULL;
+    current.count = current.room = 0;
+    int error = read_items(&current);
+    free(current.items);
+    if (error || current.checksum != files->checksum)
+        reload(files, NULL);
+}
+
+int main(int argc, char **argv)
+{
+    char path[PATH_MAX] = "/";
+    if (argc > 2) {
+        fdprintf(STDERR, "usage: files [DIRECTORY]\n");
+        return 2;
     }
+    if (argc == 2) {
+        int error = chdir(argv[1]);
+        if (!error)
+            error = getcwd(path, sizeof(path));
+        if (error < 0) {
+            complain("files", argv[1], error);
+            return 1;
+        }
+        chdir("/"); /* so that the disk can be unmounted */
+    }
+    gui_start("files");
+    open_window(path);
+    gui_run(&(struct application){ .update = look_at_directory });
+    return 0;
 }

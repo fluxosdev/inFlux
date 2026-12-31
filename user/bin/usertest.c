@@ -162,6 +162,8 @@ static void test_pointers(void)
             CHECK(mount(bad[i], "/", 0) == -EFAULT && mount("none", bad[i], 0) == -EFAULT);
             CHECK(format_disk(bad[i], "", 0) == -EFAULT);
             CHECK(format_disk("none", bad[i], 0) == -EFAULT);
+            CHECK(create_partition(bad[i], 1 << 20, 1 << 20, 0) == -EFAULT);
+            CHECK(delete_partition(bad[i]) == -EFAULT);
         }
     }
     CHECK(read(fd, page, 10) == 0); /* nothing was written */
@@ -378,7 +380,7 @@ static void test_files(void)
     int opened = 0;
     while ((fd = open("out", O_RDONLY)) >= 0)
         opened++;
-    CHECK(fd == -EMFILE && opened == 13);
+    CHECK(fd == -EMFILE && opened == 61);
     for (fd = 3; fd < 3 + opened; fd++)
         CHECK(close(fd) == 0);
 
@@ -515,6 +517,24 @@ static void create(const char *path, const char *contents)
 {
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC);
     CHECK(fd >= 0 && write_all(fd, contents, strlen(contents)) == 0 && close(fd) == 0);
+}
+
+/* The version of a file tells whether to look at it again. */
+static void test_versions(void)
+{
+    struct file_status before, after;
+    create("/v", "one");
+    CHECK(stat("/v", &before) == 0 && file_contains("/v", "one"));
+    CHECK(stat("/v", &after) == 0 && after.version == before.version);
+    int fd = open("/v", O_WRONLY); /* neither the size nor the id changes */
+    CHECK(fd >= 0 && write_all(fd, "two", 3) == 0 && close(fd) == 0);
+    CHECK(stat("/v", &after) == 0 && after.id == before.id && after.size == before.size);
+    CHECK(after.version != before.version);
+    fd = open("/v", O_WRONLY | O_TRUNC);
+    CHECK(fd >= 0 && close(fd) == 0);
+    CHECK(stat("/v", &before) == 0 && before.version != after.version);
+    CHECK(remove("/v") == 0);
+    printf("usertest: versions ok\n");
 }
 
 static void test_rename(void)
@@ -692,6 +712,69 @@ static void test_directory_in_use(void)
 }
 
 /* --- Process groups ------------------------------------------------------ */
+
+/* Find a process among all of them, which have to be in the order of their ids. */
+static bool find_process(int pid, struct process_info *result)
+{
+    struct process_info info;
+    bool found = false;
+    int last = 0, status;
+    while ((status = process_info(last, &info)) == 1) {
+        CHECK(info.id > last);
+        last = info.id;
+        if (info.id == pid) {
+            memcpy(result, &info, sizeof(info));
+            found = true;
+        }
+    }
+    CHECK(status == 0);
+    return found;
+}
+
+static void test_process_info(void)
+{
+    struct process_info self, info;
+    struct system_info before, after;
+    CHECK(system_info(&before) == 0);
+    CHECK(find_process(getpid(), &self) && self.state == PROCESS_RUNNING);
+    CHECK(strcmp(self.name, "usertest") == 0);
+
+    int waiting = start_in_group("busy", "sleep", GROUP_NEW);
+    int running = start_in_group("busy", "loop", waiting);
+    sleep(200);
+    CHECK(find_process(waiting, &info) && info.state == PROCESS_WAITING);
+    CHECK(info.group == waiting && info.parent == getpid() && !info.is_essential);
+    CHECK(find_process(running, &info) && info.state == PROCESS_RUNNING);
+    CHECK(info.group == waiting && info.cpu_time > 0 && info.memory > 0);
+    uint64_t cpu_time = info.cpu_time;
+    sleep(50);
+    CHECK(find_process(running, &info) && info.cpu_time > cpu_time);
+
+    CHECK(system_info(&after) == 0 && after.uptime >= before.uptime + 250);
+    CHECK(after.idle_time >= before.idle_time);
+    CHECK(after.idle_time - before.idle_time < after.uptime - before.uptime);
+    CHECK(after.total_memory == before.total_memory && after.free_memory < after.total_memory);
+
+    /* Only one of the group is killed. */
+    CHECK(kill_process(running) == 0 && finish(running) == STATUS_KILLED);
+    CHECK(!find_process(running, &info) && find_process(waiting, &info));
+    CHECK(kill_process(running) == -ESRCH);
+    CHECK(kill_process(waiting) == 0 && finish(waiting) == STATUS_KILLED);
+    /* The first one is what the kernel has started, which can be us. */
+    CHECK(process_info(0, &info) == 1 && info.is_essential && kill_process(info.id) == -EPERM);
+    CHECK(kill_process(0) == -ESRCH && kill_process(-1) == -ESRCH);
+
+    /* What a program allocates counts. */
+    CHECK(find_process(getpid(), &self));
+    void *memory = malloc(1 << 20);
+    CHECK(memory && find_process(getpid(), &info));
+    CHECK(info.memory >= self.memory && info.memory <= self.memory + (2 << 20));
+    free(memory);
+
+    CHECK(system_call(SYS_PROCESS_INFO, 0, 0, 0, 0) == -EFAULT);
+    CHECK(system_call(SYS_SYSTEM_INFO, 0, 0, 0, 0) == -EFAULT);
+    printf("usertest: process info ok\n");
+}
 
 static void test_groups(void)
 {
@@ -896,9 +979,9 @@ static void test_pipes(void)
     int count = 0;
     while (pipe(fds) == 0)
         count++;
-    CHECK(count == 6 && pipe(fds) == -EMFILE);
-    CHECK(open("/", O_RDONLY) == 15 && pipe(fds) == -EMFILE);
-    for (int fd = 3; fd <= 15; fd++)
+    CHECK(count == 30 && pipe(fds) == -EMFILE);
+    CHECK(open("/", O_RDONLY) == 63 && pipe(fds) == -EMFILE);
+    for (int fd = 3; fd <= 63; fd++)
         CHECK(close(fd) == 0);
 
     CHECK(pipe(fds) == 0);
@@ -1172,6 +1255,34 @@ static void test_terminal_end(void)
     CHECK(write(fds[1], "text", 4) == 4 && close(fds[1]) == 0);
 }
 
+static void test_wait_files(void)
+{
+    int fds[4];
+    uint64_t ready;
+    struct terminal_state state;
+    struct terminal_cell cells[TERMINAL_MAX_COLUMNS];
+    CHECK(pipe(fds) == 0 && terminal_open(30, 4, fds + 2) == 0);
+    int both[2] = { fds[0], fds[2] };
+    uint64_t before = uptime();
+    CHECK(wait_files(both, 2, &ready, 20) == 0 && ready == 0 && uptime() - before >= 20);
+    int writer = start_there("exit-after", "20", fds[3], GROUP_FOREGROUND);
+    CHECK(close(fds[3]) == 0);
+    CHECK(wait_files(both, 2, &ready, 5000) == 1 && ready == 2);
+    CHECK(terminal_read(fds[2], 0, 1, cells, &state) == 0 && !state.in_use);
+    CHECK(wait_files(both, 2, &ready, 0) == 0 && finish(writer) == 20);
+    CHECK(write(fds[1], "x", 1) == 1 && wait_files(both, 2, &ready, -1) == 1 && ready == 1);
+    char c;
+    CHECK(read(fds[0], &c, 1) == 1 && wait_files(both, 1, &ready, 0) == 0);
+    CHECK(terminal_resize(fds[2], 20, 4) == 0 && close(fds[1]) == 0);
+    CHECK(wait_files(both, 2, &ready, -1) == 2 && ready == 3);
+    int file = open("/etc/motd", O_RDONLY);
+    CHECK(wait_files(&file, 1, &ready, -1) == 1 && close(file) == 0);
+    CHECK(wait_files(both, 65, &ready, 0) == -EINVAL && wait_files(&file, 1, &ready, 0) == -EBADF);
+    CHECK(wait_files(KERNEL_ADDRESS, 1, &ready, 0) == -EFAULT);
+    CHECK(wait_files(both, 1, KERNEL_ADDRESS, 0) == -EFAULT);
+    CHECK(close(fds[0]) == 0 && close(fds[2]) == 0);
+}
+
 static void test_terminals(void)
 {
     int fds[2];
@@ -1195,10 +1306,93 @@ static void test_terminals(void)
     test_terminal_input(fds[0], fds[1]);
     CHECK(close(fds[0]) == 0 && close(fds[1]) == 0);
     test_terminal_end();
+    test_wait_files();
     printf("usertest: terminals ok\n");
 }
 
 /* --- The display --------------------------------------------------------- */
+
+/* Large messages, until the other end is closed. The first bytes of each are its number. */
+static int send_messages(void)
+{
+    int fd = desktop_connect();
+    CHECK(fd >= 0);
+    for (int i = 0;; i++) {
+        memcpy(scratch, &i, sizeof(i));
+        int64_t written = write(fd, scratch, MAX_TRANSFER - (size_t)i % 100);
+        if (written == -EPIPE)
+            return 9;
+        CHECK(written == MAX_TRANSFER - i % 100);
+    }
+}
+
+static int answer_message(void)
+{
+    char text[8];
+    int fd = desktop_connect();
+    CHECK(fd >= 0 && write(fd, "question", 8) == 8);
+    CHECK(read(fd, text, 3) == -EINVAL && read(fd, text, sizeof(text)) == 6);
+    CHECK(memcmp(text, "answer", 6) == 0 && read(fd, text, sizeof(text)) == 0);
+    return 8;
+}
+
+static int accept_next(int display)
+{
+    for (;;) {
+        struct event event;
+        uint64_t ready;
+        CHECK(wait_files(&display, 1, &ready, 5000) == 1 && ready == 1);
+        int fd = desktop_accept(display);
+        if (fd != -EAGAIN)
+            return fd;
+        while (display_event(display, &event, 0) == 1)
+            ;
+    }
+}
+
+/* Channels between this process, which has the display, and others. */
+static void test_connections(int display)
+{
+    char text[8];
+    uint64_t ready;
+    CHECK(desktop_accept(display) == -EAGAIN && desktop_accept(STDOUT) == -EINVAL);
+    int child = start("answer-message", NULL);
+    int fd = accept_next(display);
+    CHECK(fd >= 0 && wait_files(&fd, 1, &ready, 5000) == 1);
+    CHECK(read(fd, KERNEL_ADDRESS, sizeof(text)) == -EFAULT && write(fd, text, 0) == -EINVAL);
+    CHECK(read(fd, text, sizeof(text)) == 8 && memcmp(text, "question", 8) == 0);
+    CHECK(read(fd, text, sizeof(text)) == -EAGAIN && wait_files(&fd, 1, &ready, 20) == 0);
+    CHECK(ready == 0 && write(fd, "answer", 6) == 6 && close(fd) == 0 && finish(child) == 8);
+
+    /* The writer has to wait when there are too many messages, but none gets lost. */
+    child = start("send-messages", NULL);
+    CHECK((fd = accept_next(display)) >= 0);
+    sleep(50);
+    for (int i = 0; i < 100; i++) {
+        int number;
+        CHECK(wait_files(&fd, 1, &ready, 5000) == 1);
+        CHECK(read(fd, scratch, MAX_TRANSFER) == MAX_TRANSFER - i % 100);
+        memcpy(&number, scratch, sizeof(number));
+        CHECK(number == i);
+    }
+    CHECK(close(fd) == 0 && finish(child) == 9);
+
+    /* The side of the display never waits, also when nobody reads. */
+    int own = desktop_connect();
+    CHECK(own >= 0 && (fd = accept_next(display)) >= 0);
+    int64_t result;
+    int count = 0;
+    while ((result = write(fd, scratch, MAX_TRANSFER)) == MAX_TRANSFER)
+        count++;
+    CHECK(result == -EAGAIN && count >= 2 && read(own, scratch, MAX_TRANSFER) == MAX_TRANSFER);
+    CHECK(write(fd, scratch, MAX_TRANSFER) == MAX_TRANSFER && close(own) == 0);
+    CHECK(write(fd, scratch, 1) == -EPIPE && wait_files(&fd, 1, &ready, 0) == 1);
+    CHECK(read(fd, scratch, 1) == 0 && close(fd) == 0);
+
+    /* Those that have not been accepted yet are closed too. */
+    CHECK((own = desktop_connect()) >= 0 && close(display) == 0);
+    CHECK(read(own, scratch, 1) == 0 && close(own) == 0 && desktop_connect() == -ENODEV);
+}
 
 static void test_display(void)
 {
@@ -1222,27 +1416,20 @@ static void test_display(void)
     CHECK(display_draw(fd, colours, &wrong) == -EINVAL);
     wrong = (struct display_area){ 0, INT32_MAX, 1, INT32_MAX };
     CHECK(display_draw(fd, colours, &wrong) == -EINVAL);
-    CHECK(display_draw(STDOUT, colours, &all) == -EINVAL && display_draw(99, colours, &all) == -EBADF);
+    CHECK(display_draw(STDOUT, colours, &all) == -EINVAL);
+    CHECK(display_draw(99, colours, &all) == -EBADF);
     free(colours);
 
     /* Somebody might be using the mouse, so there can be other events. */
     struct event event;
-    int fds[2];
     CHECK(display_event(fd, KERNEL_ADDRESS, 0) == -EFAULT && read(fd, &event, 1) == -EINVAL);
-    CHECK(terminal_open(80, 25, fds) == 0);
-    int writer = start_there("exit-after", "20", fds[1], GROUP_FOREGROUND);
-    CHECK(close(fds[1]) == 0);
-    do {
-        CHECK(display_event(fd, &event, 5000) == 1);
-    } while (event.type != EVENT_TERMINAL);
-    CHECK(event.terminal == fds[0] && !state_of(fds[0]).in_use && finish(writer) == 20);
-    CHECK(close(fds[0]) == 0);
     while (display_event(fd, &event, 0) == 1)
         ;
     uint64_t before = uptime();
     CHECK(display_event(fd, &event, 20) == 1 || uptime() - before >= 20);
 
-    CHECK(close(fd) == 0 && power(77) == -EINVAL);
+    test_connections(fd);
+    CHECK(power(77) == -EINVAL);
     printf("usertest: display ok\n");
 }
 
@@ -1754,6 +1941,10 @@ int main(int argc, char **argv)
             for (int i = 1;; i++)
                 printf("line %d\n", i);
         }
+        if (strcmp(mode, "answer-message") == 0)
+            return answer_message();
+        if (strcmp(mode, "send-messages") == 0)
+            return send_messages();
         if (strcmp(mode, "take-console") == 0)
             return try_to_take_console();
         if (strcmp(mode, "pass-on") == 0)
@@ -1785,10 +1976,12 @@ int main(int argc, char **argv)
     test_files();
     test_bad_programs();
     test_wait();
+    test_versions();
     test_rename();
     test_kill();
     test_directory_in_use();
     test_groups();
+    test_process_info();
     test_pipes();
     test_memory();
     test_console();

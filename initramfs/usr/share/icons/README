@@ -4,7 +4,7 @@ domain. They come from the collection at
     https://commons.wikimedia.org/wiki/Tango_icons
 
 where their names start with a capital letter. "go-home" is Go-home-2.svg there, and "edit-delete"
-is Edit-delete-2.svg. Only "influx-logo" is not from there: it is the logo of inFlux itself.
+is Edit-delete-2.svg, and "media-optical" is Media-cdrom.svg. Only "influx-logo" is not from there: it is the logo of inFlux itself.
 
 They were made smaller to 16, 24, 32 and 48 pixels, which are the names of the directories, and are
 in the format PAM: some lines of text, and then red, green, blue and opacity of each pixel. Many

@@ -4,13 +4,14 @@
 #include "arch/x86_64/timer.h"
 #include "drivers/input.h"
 #include "drivers/screen.h"
+#include "fs/channel.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
-#include "proc/process.h"
 #include "proc/spinlock.h"
 #include "proc/thread.h"
 
-#define MAX_EVENTS 256
+#define MAX_EVENTS      256
+#define MAX_CONNECTIONS 16
 
 static struct spinlock lock; /* protects everything below */
 static bool in_use;
@@ -20,11 +21,9 @@ static struct wait_queue event_arrived;
 static struct event events[MAX_EVENTS];
 static size_t read_index, write_index;
 
-/* The terminals that have changed, one bit for each. However much a terminal prints, this is just
- * one event until the program has asked for it. */
-static uint64_t changed_terminals;
-
-_Static_assert(MAX_OPEN_FILES <= 64, "there must be a bit for every terminal");
+/* The ends of channels for programs that want to have windows, and are still to be accepted. */
+static struct file *connections[MAX_CONNECTIONS];
+static int connection_count;
 
 /* --- Events ---------------------------------------------------------------- */
 
@@ -40,6 +39,7 @@ static void add_event(const struct event *event)
     if (write_index - read_index < MAX_EVENTS)
         events[write_index++ % MAX_EVENTS] = *event;
     wait_queue_wake_all(&event_arrived);
+    vfs_ready_changed();
 }
 
 bool display_typed(const char *text, size_t length)
@@ -82,14 +82,6 @@ void display_pointer(int x, int y, unsigned buttons, int wheel)
     spin_unlock(&lock, flags);
 }
 
-void display_terminal_changed(int id)
-{
-    uint64_t flags = spin_lock(&lock);
-    changed_terminals |= 1ul << id;
-    wait_queue_wake_all(&event_arrived);
-    spin_unlock(&lock, flags);
-}
-
 int display_get_event(struct event *event, uint64_t tick)
 {
     int result = -1;
@@ -97,12 +89,6 @@ int display_get_event(struct event *event, uint64_t tick)
     while (result == -1) {
         if (read_index != write_index) {
             *event = events[read_index++ % MAX_EVENTS];
-            result = 1;
-        } else if (changed_terminals) {
-            int id = __builtin_ctzll(changed_terminals);
-            changed_terminals &= ~(1ul << id);
-            *event = (struct event){ .type = EVENT_TERMINAL, .terminal = id };
-            event->time = milliseconds();
             result = 1;
         } else if (timer_ticks() >= tick) {
             result = 0;
@@ -121,8 +107,21 @@ static void display_release(struct inode *inode)
     (void)inode;
     screen_give_back();
     uint64_t flags = spin_lock(&lock);
-    in_use = false;
+    in_use = false; /* so there are no new connections */
+    int count = connection_count;
+    connection_count = 0;
     spin_unlock(&lock, flags);
+    for (int i = 0; i < count; i++)
+        vfs_close(connections[i]);
+}
+
+static bool display_is_ready(struct inode *inode)
+{
+    (void)inode;
+    uint64_t flags = spin_lock(&lock);
+    bool ready = read_index != write_index || connection_count > 0;
+    spin_unlock(&lock, flags);
+    return ready;
 }
 
 /* Events are more than bytes, so there is an own system call for them. */
@@ -138,6 +137,7 @@ static int64_t display_read(struct inode *inode, void *buffer, size_t count, uin
 static const struct inode_operations operations = {
     .release = display_release,
     .read = display_read,
+    .is_ready = display_is_ready,
 };
 
 static struct inode display;
@@ -149,10 +149,8 @@ int display_open(struct file **result)
     uint64_t flags = spin_lock(&lock);
     bool busy = in_use;
     in_use = true;
-    if (!busy) {
+    if (!busy)
         read_index = write_index;
-        changed_terminals = 0;
-    }
     spin_unlock(&lock, flags);
     if (busy)
         return -EBUSY;
@@ -166,4 +164,41 @@ int display_open(struct file **result)
 bool display_is(const struct file *file)
 {
     return file->inode == &display;
+}
+
+/* --- Programs with windows ------------------------------------------------- */
+
+int display_connect(struct file **result)
+{
+    struct file *server;
+    int error = channel_open(&server, result);
+    if (error)
+        return error;
+    uint64_t flags = spin_lock(&lock);
+    if (!in_use)
+        error = -ENODEV;
+    else if (connection_count == MAX_CONNECTIONS)
+        error = -EBUSY;
+    else
+        connections[connection_count++] = server;
+    vfs_ready_changed();
+    spin_unlock(&lock, flags);
+    if (error) {
+        vfs_close(server);
+        vfs_close(*result);
+    }
+    return error;
+}
+
+int display_accept(struct file **result)
+{
+    uint64_t flags = spin_lock(&lock);
+    int error = connection_count > 0 ? 0 : -EAGAIN;
+    if (!error) {
+        *result = connections[0];
+        connection_count--;
+        memmove(connections, connections + 1, (size_t)connection_count * sizeof(connections[0]));
+    }
+    spin_unlock(&lock, flags);
+    return error;
 }

@@ -6,6 +6,7 @@
 #include "abi/disk.h"
 #include "abi/display.h"
 #include "abi/errno.h"
+#include "abi/process.h"
 #include "abi/syscall.h"
 #include "abi/terminal.h"
 #include "abi/time.h"
@@ -23,6 +24,8 @@
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "mm/heap.h"
+#include "mm/memory.h"
+#include "mm/pmm.h"
 #include "mm/usercopy.h"
 #include "proc/process.h"
 #include "proc/thread.h"
@@ -186,6 +189,35 @@ static int64_t sys_write(uint64_t fd, uint64_t user_buffer, uint64_t count)
     if (copy_from_user(buffer, user_buffer, count))
         result = vfs_write(file, buffer, count);
     kfree(buffer);
+    return result;
+}
+
+/* The timer tick at which a timeout is over, which is never if it is negative. */
+static uint64_t tick_after(int64_t timeout)
+{
+    return timeout == 0 ? 0
+         : timeout < 0 || timeout > (int64_t)MAX_SLEEP ? UINT64_MAX
+         : timer_ticks_after((uint64_t)timeout);
+}
+
+static int64_t sys_wait_files(uint64_t user_fds, uint64_t count, uint64_t user_ready,
+                              uint64_t timeout)
+{
+    int fds[MAX_WAIT_FILES];
+    struct file *files[MAX_WAIT_FILES];
+    if (count > MAX_WAIT_FILES)
+        return -EINVAL;
+    if (!copy_from_user(fds, user_fds, count * sizeof(fds[0])))
+        return -EFAULT;
+    for (uint64_t i = 0; i < count; i++) {
+        files[i] = get_file((uint64_t)fds[i]);
+        if (!files[i])
+            return -EBADF;
+    }
+    uint64_t ready;
+    int result = vfs_wait(files, (int)count, tick_after((int64_t)timeout), &ready);
+    if (result >= 0 && !copy_to_user(user_ready, &ready, sizeof(ready)))
+        return -EFAULT;
     return result;
 }
 
@@ -367,6 +399,21 @@ static int64_t sys_format(uint64_t user_disk, uint64_t user_label, uint64_t flag
     return format_disk(disk, label, (int)flags);
 }
 
+static int64_t sys_partition_create(uint64_t user_disk, uint64_t start, uint64_t size,
+                                    uint64_t flags)
+{
+    char disk[DISK_NAME_SIZE];
+    int error = get_disk_name(user_disk, disk);
+    return error ? error : create_partition(disk, start, size, (int)flags);
+}
+
+static int64_t sys_partition_delete(uint64_t user_partition)
+{
+    char partition[DISK_NAME_SIZE];
+    int error = get_disk_name(user_partition, partition);
+    return error ? error : delete_partition(partition);
+}
+
 /* --- Consoles -------------------------------------------------------------- */
 
 /* Returns 0 if the file is a console. */
@@ -439,8 +486,7 @@ static int64_t sys_terminal_open(uint64_t columns, uint64_t rows, uint64_t user_
         return fds[1];
 
     struct file *window, *console;
-    int error = console_create((int)columns, (int)rows, display_terminal_changed, fds[0], &window,
-                               &console);
+    int error = console_create((int)columns, (int)rows, &window, &console);
     if (error)
         return error;
     if (!copy_to_user(user_fds, fds, sizeof(fds))) {
@@ -482,7 +528,7 @@ static int64_t sys_terminal_read(uint64_t fd, uint64_t first_row, uint64_t row_c
         return error;
     if (row_count < 1 || row_count > TERMINAL_MAX_ROWS)
         return -EINVAL;
-    /* If something changes in between, there is another event for that. */
+    console_start_reading(console); /* so what changes in between counts as new */
     struct terminal_state state;
     memset(&state, 0, sizeof(state)); /* the program gets to see all of it */
     for (int row = 0; row < (int)row_count; row++) {
@@ -551,7 +597,7 @@ static int64_t sys_display_draw(uint64_t fd, uint64_t user_colours, uint64_t use
     return error;
 }
 
-static int64_t sys_display_event(uint64_t fd, uint64_t user_event, uint64_t user_timeout)
+static int64_t sys_display_event(uint64_t fd, uint64_t user_event, uint64_t timeout)
 {
     int error = check_display(fd);
     if (error)
@@ -561,14 +607,38 @@ static int64_t sys_display_event(uint64_t fd, uint64_t user_event, uint64_t user
     if (!user_range_valid(user_event, sizeof(event), true))
         return -EFAULT;
     memset(&event, 0, sizeof(event)); /* the program gets to see all of it */
-    int64_t timeout = (int64_t)user_timeout;
-    uint64_t tick = timeout == 0 ? 0
-                  : timeout < 0 || timeout > (int64_t)MAX_SLEEP ? UINT64_MAX
-                  : timer_ticks_after((uint64_t)timeout);
-    int result = display_get_event(&event, tick);
+    int result = display_get_event(&event, tick_after((int64_t)timeout));
     if (result == 1 && !copy_to_user(user_event, &event, sizeof(event)))
         return -EFAULT;
     return result;
+}
+
+static int64_t sys_desktop_connect(void)
+{
+    int fd = find_free_fd(0);
+    if (fd < 0)
+        return fd;
+    int error = display_connect(&process_current()->files[fd]);
+    if (error)
+        process_current()->files[fd] = NULL;
+    return error ? error : fd;
+}
+
+static int64_t sys_desktop_accept(uint64_t display)
+{
+    int error = check_display(display);
+    if (error)
+        return error;
+    struct file *file;
+    error = display_accept(&file);
+    if (error)
+        return error;
+    int fd = find_free_fd(0);
+    if (fd < 0)
+        vfs_close(file); /* or it would have to wait, with nobody knowing for how long */
+    else
+        process_current()->files[fd] = file;
+    return fd;
 }
 
 /* --- The clock ------------------------------------------------------------- */
@@ -672,6 +742,25 @@ static int64_t sys_wait(uint64_t id, uint64_t user_status, uint64_t flags)
     return result;
 }
 
+static int64_t sys_process_info(uint64_t after, uint64_t user_info)
+{
+    struct process_info info;
+    memset(&info, 0, sizeof(info)); /* the program gets to see all of it */
+    int result = process_get_info((int)after, &info);
+    return result == 1 && !copy_to_user(user_info, &info, sizeof(info)) ? -EFAULT : result;
+}
+
+static int64_t sys_system_info(uint64_t user_info)
+{
+    struct system_info info = {
+        .uptime = timer_ticks() * 1000 / TIMER_HZ,
+        .idle_time = thread_idle_ticks() * 1000 / TIMER_HZ,
+        .total_memory = pmm_total_frames() * PAGE_SIZE,
+        .free_memory = pmm_free_frames() * PAGE_SIZE,
+    };
+    return copy_to_user(user_info, &info, sizeof(info)) ? 0 : -EFAULT;
+}
+
 static int64_t dispatch(uint64_t number, const uint64_t *arguments)
 {
     switch (number) {
@@ -751,6 +840,22 @@ static int64_t dispatch(uint64_t number, const uint64_t *arguments)
                                  arguments[4]);
     case SYS_TIME:
         return sys_time(arguments[0]);
+    case SYS_PARTITION_CREATE:
+        return sys_partition_create(arguments[0], arguments[1], arguments[2], arguments[3]);
+    case SYS_PARTITION_DELETE:
+        return sys_partition_delete(arguments[0]);
+    case SYS_PROCESS_INFO:
+        return sys_process_info(arguments[0], arguments[1]);
+    case SYS_PROCESS_KILL:
+        return process_kill((int)arguments[0]);
+    case SYS_SYSTEM_INFO:
+        return sys_system_info(arguments[0]);
+    case SYS_WAIT_FILES:
+        return sys_wait_files(arguments[0], arguments[1], arguments[2], arguments[3]);
+    case SYS_DESKTOP_CONNECT:
+        return sys_desktop_connect();
+    case SYS_DESKTOP_ACCEPT:
+        return sys_desktop_accept(arguments[0]);
     default:
         return -ENOSYS;
     }

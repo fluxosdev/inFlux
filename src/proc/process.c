@@ -5,6 +5,7 @@
 #include "abi/errno.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/idt.h"
+#include "arch/x86_64/timer.h"
 #include "arch/x86_64/usermode.h"
 #include "drivers/console.h"
 #include "fs/vfs.h"
@@ -376,6 +377,18 @@ int process_kill_group(int group)
     return result;
 }
 
+int process_kill(int id)
+{
+    int result = -ESRCH;
+    uint64_t flags = spin_lock(&lock);
+    for (struct process *process = running; process; process = process->next_running) {
+        if (process->id == id)
+            result = kill_process(process) ? 0 : -EPERM;
+    }
+    spin_unlock(&lock, flags);
+    return result;
+}
+
 void process_kill_all_on(const struct console *console)
 {
     uint64_t flags = spin_lock(&lock);
@@ -434,6 +447,40 @@ _Noreturn void process_fault(const struct interrupt_frame *frame)
 
     interrupts_enable(); /* this is now ordinary kernel code, on the thread's own stack */
     process_exit(STATUS_FAULT | (int)frame->vector);
+}
+
+/* --- Information ----------------------------------------------------------- */
+
+_Static_assert(PROCESS_NAME_SIZE == THREAD_NAME_SIZE, "names must fit");
+
+int process_get_info(int after, struct process_info *info)
+{
+    const struct process *found = NULL;
+    uint64_t flags = spin_lock(&lock);
+    for (const struct process *process = running; process; process = process->next_running) {
+        if (process->id > after && (!found || process->id < found->id))
+            found = process;
+    }
+    if (found) {
+        /* As it is on the list, its thread has not ended. */
+        const struct thread *thread = found->thread;
+        enum thread_state state =
+            thread ? __atomic_load_n(&thread->state, __ATOMIC_RELAXED) : THREAD_READY;
+        uint64_t ticks = thread ? __atomic_load_n(&thread->cpu_ticks, __ATOMIC_RELAXED) : 0;
+        *info = (struct process_info){
+            .id = found->id,
+            .group = found->group,
+            .parent = found->parent ? found->parent->id : 0,
+            .state = state == THREAD_READY || state == THREAD_RUNNING ? PROCESS_RUNNING
+                                                                      : PROCESS_WAITING,
+            .is_essential = found->parent == &kernel,
+            .memory = __atomic_load_n(&found->space.pages, __ATOMIC_RELAXED) * PAGE_SIZE,
+            .cpu_time = ticks * 1000 / TIMER_HZ,
+        };
+        memcpy(info->name, found->name, sizeof(info->name));
+    }
+    spin_unlock(&lock, flags);
+    return found ? 1 : 0;
 }
 
 /* --- Memory ---------------------------------------------------------------- */

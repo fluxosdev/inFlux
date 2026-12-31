@@ -54,6 +54,7 @@ static void put(struct pipe *pipe, const char *buffer, size_t count)
     memcpy(pipe->data + start, buffer, first);
     memcpy(pipe->data, buffer + first, count - first);
     pipe->write_index += count;
+    vfs_ready_changed();
 }
 
 static int64_t pipe_read(struct inode *inode, void *buffer, size_t count, uint64_t *offset)
@@ -111,6 +112,15 @@ static int64_t pipe_write(struct inode *inode, const void *buffer, size_t count,
     return done > 0 ? (int64_t)done : error; /* the next attempt gets the error */
 }
 
+static bool pipe_is_ready(struct inode *inode)
+{
+    struct pipe *pipe = pipe_of_read_end(inode);
+    uint64_t flags = spin_lock(&pipe->lock);
+    bool ready = pipe->read_index != pipe->write_index || pipe->write_closed;
+    spin_unlock(&pipe->lock, flags);
+    return ready;
+}
+
 /* --- Creation and closing -------------------------------------------------- */
 
 /* Close one end. The pipe itself goes away with the second one. */
@@ -121,6 +131,7 @@ static void close_end(struct pipe *pipe, bool *closed)
     bool unused = pipe->read_closed && pipe->write_closed;
     wait_queue_wake_all(&pipe->readable);
     wait_queue_wake_all(&pipe->writable);
+    vfs_ready_changed();
     spin_unlock(&pipe->lock, flags);
     if (unused)
         kfree(pipe);
@@ -140,6 +151,7 @@ static void close_write_end(struct inode *inode)
 
 static const struct inode_operations read_operations = {
     .read = pipe_read,
+    .is_ready = pipe_is_ready,
     .release = close_read_end,
 };
 

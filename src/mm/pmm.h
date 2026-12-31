@@ -22,3 +22,6 @@ uint64_t pmm_alloc(void);
 void pmm_free(uint64_t phys);
 
 size_t pmm_free_frames(void);
+
+/* All frames that there are, including those with the kernel itself. */
+size_t pmm_total_frames(void);

@@ -49,8 +49,22 @@ static void handle_extended_key(struct keys *keys, uint8_t key, bool pressed)
 {
     if (key == SCANCODE_CTRL)
         keys->right_ctrl = pressed;
-    else if (pressed && extended_keys[key])
-        input_typed(extended_keys[key], strlen(extended_keys[key]));
+    if (!pressed || !extended_keys[key])
+        return;
+    char text[8];
+    size_t length = strlen(extended_keys[key]);
+    memcpy(text, extended_keys[key], length);
+    int modifiers = (keys->left_shift || keys->right_shift ? 1 : 0) +
+                    (keys->left_ctrl || keys->right_ctrl ? 4 : 0);
+    if (modifiers && text[0] == '\e') { /* put them before the last character */
+        char last = text[--length];
+        if (last != '~')
+            text[length++] = '1';
+        text[length++] = ';';
+        text[length++] = (char)('1' + modifiers);
+        text[length++] = last;
+    }
+    input_typed(text, length);
 }
 
 static void handle_key(struct keys *keys, uint8_t key, bool pressed)

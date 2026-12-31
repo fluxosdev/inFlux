@@ -11,12 +11,13 @@
 #define ENOEXEC       8 /* not a program that can be run */
 #define EBADF         9 /* not an open file, or not open for this operation */
 #define ECHILD       10 /* no such child process */
+#define EAGAIN       11 /* this would have to wait */
 #define ENOMEM       12 /* out of memory */
 #define EFAULT       14 /* invalid memory address */
 #define EBUSY        16 /* in use */
 #define EEXIST       17 /* already exists */
 #define EXDEV        18 /* on another file system */
-#define ENODEV       19 /* no such disk */
+#define ENODEV       19 /* no such disk, or no desktop */
 #define ENOTDIR      20 /* not a directory */
 #define EISDIR       21 /* is a directory */
 #define EINVAL       22 /* invalid argument */

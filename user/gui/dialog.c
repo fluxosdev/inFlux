@@ -1,6 +1,6 @@
-#include "desktop.h"
+#include <gui.h>
 
-/* Small windows with a message, one or two buttons, and sometimes a field to type something. */
+/* Small windows with a message, up to three buttons, and sometimes a field to type something. */
 
 #define MARGIN        16
 #define MESSAGE_X     (MARGIN + 32 + 16)
@@ -12,17 +12,19 @@
 #define FIELD_HEIGHT  24
 #define WIDTH         (MESSAGE_X + MESSAGE_WIDTH + MARGIN)
 
-enum { BUTTON_ACCEPT, BUTTON_CANCEL, NO_BUTTON };
+enum { BUTTON_CANCEL, BUTTON_DECLINE, BUTTON_ACCEPT, NO_BUTTON }; /* from the right */
 
 struct dialog {
     struct window window;
     enum icon_name icon;
     char message[400];
+    const char *buttons[NO_BUTTON]; /* what is on them, or NULL for those that are not there */
     char accept[16];
-    bool can_cancel, has_field;
+    bool has_field;
     struct text_field field;
     int used, pressed; /* the button on which the mouse button went down, and whether it is there */
     void (*accepted)(struct window *owner, const char *input);
+    void (*answered)(struct window *owner, bool save); /* for the question whether to do that */
 };
 
 /* Calls `draw` for every line of the message, unless it is NULL, and returns how many there are. */
@@ -62,7 +64,9 @@ static int content_height(const struct dialog *dialog)
 
 static struct area button_of(const struct dialog *dialog, int button)
 {
-    int from_right = button == BUTTON_ACCEPT && dialog->can_cancel ? 2 : 1;
+    int from_right = 1;
+    for (int i = 0; i < button; i++)
+        from_right += dialog->buttons[i] != NULL;
     return (struct area){ WIDTH - MARGIN - from_right * BUTTON_WIDTH - (from_right - 1) * 8,
                           content_height(dialog) - 12 - BUTTON_HEIGHT, BUTTON_WIDTH,
                           BUTTON_HEIGHT };
@@ -80,18 +84,20 @@ static void draw(struct window *window, int width, int height)
     draw_icon(dialog->icon, ICON_LARGE, MARGIN, MARGIN - 2, true);
     for_each_line(dialog->message, draw_line);
     if (dialog->has_field)
-        field_draw(&dialog->field, field_of(dialog));
-    button_draw(button_of(dialog, BUTTON_ACCEPT), dialog->accept, true,
-                dialog->pressed == BUTTON_ACCEPT);
-    if (dialog->can_cancel)
-        button_draw(button_of(dialog, BUTTON_CANCEL), "Cancel", false,
-                    dialog->pressed == BUTTON_CANCEL);
+        field_draw(&dialog->field, field_of(dialog), true);
+    for (int i = 0; i < NO_BUTTON; i++) {
+        if (dialog->buttons[i])
+            button_draw(button_of(dialog, i), dialog->buttons[i], i == BUTTON_ACCEPT,
+                        dialog->pressed == i, true);
+    }
 }
 
-static void finish(struct dialog *dialog, bool accept)
+static void finish(struct dialog *dialog, int button)
 {
+    bool accept = button == BUTTON_ACCEPT;
     /* The function may open another dialog, so this one has to be gone by then. */
     void (*accepted)(struct window *, const char *) = accept ? dialog->accepted : NULL;
+    void (*answered)(struct window *, bool) = button != BUTTON_CANCEL ? dialog->answered : NULL;
     struct window *owner = dialog->window.owner;
     struct text_field field = dialog->field;
     if (accept && dialog->has_field && field.length == 0)
@@ -99,15 +105,17 @@ static void finish(struct dialog *dialog, bool accept)
     window_close(&dialog->window);
     if (accepted)
         accepted(owner, field.text);
+    if (answered)
+        answered(owner, accept);
 }
 
 static void handle_key(struct window *window, const struct key *key)
 {
     struct dialog *dialog = (struct dialog *)window;
     if (key->code == KEY_ENTER) {
-        finish(dialog, true);
+        finish(dialog, BUTTON_ACCEPT);
     } else if (key->code == KEY_ESCAPE) {
-        finish(dialog, false);
+        finish(dialog, BUTTON_CANCEL);
     } else if (dialog->has_field) {
         field_key(&dialog->field, key);
         window_area_changed(window, field_of(dialog));
@@ -124,8 +132,8 @@ static void handle_pointer(struct window *window, const struct pointer *pointer)
     }
 
     int button = NO_BUTTON;
-    for (int i = BUTTON_ACCEPT; i <= (dialog->can_cancel ? BUTTON_CANCEL : BUTTON_ACCEPT); i++) {
-        if (area_contains(button_of(dialog, i), pointer->x, pointer->y))
+    for (int i = 0; i < NO_BUTTON; i++) {
+        if (dialog->buttons[i] && area_contains(button_of(dialog, i), pointer->x, pointer->y))
             button = i;
     }
     if (pointer->action == POINTER_PRESSED && pointer->button == BUTTON_LEFT)
@@ -138,7 +146,7 @@ static void handle_pointer(struct window *window, const struct pointer *pointer)
         int used = dialog->used;
         dialog->used = NO_BUTTON;
         if (used != NO_BUTTON && used == button)
-            finish(dialog, button == BUTTON_ACCEPT);
+            finish(dialog, button);
     }
 }
 
@@ -164,21 +172,34 @@ static struct dialog *create(enum icon_name icon, const char *message, const cha
     dialog->used = dialog->pressed = NO_BUTTON;
     snprintf(dialog->message, sizeof(dialog->message), "%s", message);
     snprintf(dialog->accept, sizeof(dialog->accept), "%s", accept);
+    dialog->buttons[BUTTON_ACCEPT] = dialog->accept;
     return dialog;
 }
 
 void dialog_ask(struct window *owner, const char *title, const char *message, const char *input,
                 const char *accept, void (*accepted)(struct window *owner, const char *input))
 {
-    struct dialog *dialog = create(input ? ICON_RENAME : ICON_WARNING, message, accept);
+    struct dialog *dialog = create(input ? ICON_EDIT : ICON_WARNING, message, accept);
     if (!dialog)
         return;
-    dialog->can_cancel = true;
+    dialog->buttons[BUTTON_CANCEL] = "Cancel";
     dialog->accepted = accepted;
     dialog->has_field = input;
     if (input)
         field_set(&dialog->field, input);
     window_open(&dialog->window, &type, WIDTH, content_height(dialog), title, owner);
+}
+
+void dialog_ask_to_save(struct window *owner, const char *message,
+                        void (*answered)(struct window *owner, bool save))
+{
+    struct dialog *dialog = create(ICON_WARNING, message, "Save");
+    if (!dialog)
+        return;
+    dialog->buttons[BUTTON_CANCEL] = "Cancel";
+    dialog->buttons[BUTTON_DECLINE] = "Don't Save";
+    dialog->answered = answered;
+    window_open(&dialog->window, &type, WIDTH, content_height(dialog), "Save Changes", owner);
 }
 
 void dialog_error(struct window *owner, const char *message)

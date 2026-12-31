@@ -40,6 +40,7 @@ struct block_device {
     uint32_t sector_size; /* in bytes, a power of two */
     uint64_t sectors;
     bool read_only;
+    enum partition_table table; /* only for a whole disk */
 
     /* Only for a partition. */
     struct block_device *disk; /* the one it is on */
@@ -62,6 +63,9 @@ void block_remove(struct block_device *disk);
 /* Forget the partitions of a disk that the caller has opened, before it gets a different
  * content. */
 void block_remove_partitions(struct block_device *disk);
+
+/* Look for partitions again on a disk that the caller has opened. */
+void block_find_partitions(struct block_device *disk);
 
 /* For the code that looks for partitions: add one to the disk. */
 void block_add_partition(struct block_device *disk, unsigned number, uint64_t first_sector,

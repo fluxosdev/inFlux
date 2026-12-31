@@ -1,6 +1,7 @@
 #include "fs/vfs.h"
 
 #include "abi/errno.h"
+#include "arch/x86_64/timer.h"
 #include "fs/mount.h"
 #include "lib/string.h"
 #include "mm/heap.h"
@@ -16,6 +17,12 @@ void inode_put(struct inode *inode)
 {
     if (__atomic_sub_fetch(&inode->references, 1, __ATOMIC_ACQ_REL) == 0)
         inode->operations->release(inode);
+}
+
+uint64_t vfs_new_version(void)
+{
+    static uint64_t last;
+    return __atomic_add_fetch(&last, 1, __ATOMIC_RELAXED);
 }
 
 void vfs_mount_root(struct inode *inode)
@@ -258,6 +265,58 @@ int64_t vfs_write(struct file *file, const void *buffer, size_t count)
     unlock_offset(file);
     return result;
 }
+
+/* --- Waiting for any of several files -------------------------------------- */
+
+/* All who wait look at their files again whenever there is something new in any file. There are
+ * only a few of them, and this way the files do not have to know who waits. */
+static struct spinlock ready_lock;
+static uint64_t ready_changes; /* how often that has happened */
+static struct wait_queue ready_changed;
+
+void vfs_ready_changed(void)
+{
+    uint64_t flags = spin_lock(&ready_lock);
+    ready_changes++;
+    wait_queue_wake_all(&ready_changed);
+    spin_unlock(&ready_lock, flags);
+}
+
+static int find_ready(struct file *const files[], int count, uint64_t *ready)
+{
+    int found = 0;
+    *ready = 0;
+    for (int i = 0; i < count; i++) {
+        struct inode *inode = files[i]->inode;
+        if (inode->operations->is_ready && !inode->operations->is_ready(inode))
+            continue;
+        *ready |= 1ul << i;
+        found++;
+    }
+    return found;
+}
+
+int vfs_wait(struct file *const files[], int count, uint64_t tick, uint64_t *ready)
+{
+    for (;;) {
+        uint64_t before = __atomic_load_n(&ready_changes, __ATOMIC_ACQUIRE);
+        int found = find_ready(files, count, ready);
+        if (found > 0)
+            return found;
+        bool killed = false;
+        uint64_t flags = spin_lock(&ready_lock);
+        while (ready_changes == before && timer_ticks() < tick && !killed)
+            killed = !wait_queue_sleep_until_interruptible(&ready_changed, &ready_lock, tick);
+        bool changed = ready_changes != before;
+        spin_unlock(&ready_lock, flags);
+        if (killed)
+            return -EINTR;
+        if (!changed)
+            return 0;
+    }
+}
+
+/* --- References ------------------------------------------------------------ */
 
 void vfs_share(struct file *file)
 {

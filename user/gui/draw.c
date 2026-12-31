@@ -1,14 +1,9 @@
-#include "desktop.h"
+#include <gui.h>
 
 #include "drivers/font.h"
 #include "lib/unicode.h"
 
-int screen_width, screen_height;
-int display;
-
-static uint32_t *picture; /* of the screen, row by row */
-
-/* --- Areas and the picture ------------------------------------------------- */
+/* --- Areas ----------------------------------------------------------------- */
 
 bool area_contains(struct area area, int x, int y)
 {
@@ -34,44 +29,13 @@ static struct area join(struct area a, struct area b)
     return (struct area){ left, top, right - left, bottom - top };
 }
 
-static uint32_t *pixels_at(int x, int y)
-{
-    return picture + (size_t)y * (size_t)screen_width + x;
-}
-
-void picture_save(struct area area, uint32_t *pixels)
-{
-    area = area_intersect(area, (struct area){ 0, 0, screen_width, screen_height });
-    for (int row = 0; row < area.height; row++, pixels += area.width)
-        memcpy(pixels, pixels_at(area.x, area.y + row), (size_t)area.width * sizeof(*pixels));
-}
-
-void picture_restore(struct area area, const uint32_t *pixels)
-{
-    area = area_intersect(area, (struct area){ 0, 0, screen_width, screen_height });
-    for (int row = 0; row < area.height; row++, pixels += area.width)
-        memcpy(pixels_at(area.x, area.y + row), pixels, (size_t)area.width * sizeof(*pixels));
-}
-
-/* --- What has changed ------------------------------------------------------ */
-
-#define MAX_AREAS 24
-
-struct area_list {
-    struct area areas[MAX_AREAS];
-    int count;
-};
-
-static struct area_list to_draw, to_show;
-
 static int64_t size_of(struct area area)
 {
     return (int64_t)area.width * area.height;
 }
 
-static void add_area(struct area_list *list, struct area area)
+void areas_add(struct area_list *list, struct area area)
 {
-    area = area_intersect(area, (struct area){ 0, 0, screen_width, screen_height });
     if (area.width == 0)
         return;
     /* Join it with others if that is not more to draw than both. */
@@ -88,56 +52,29 @@ static void add_area(struct area_list *list, struct area area)
     list->areas[list->count++] = area;
 }
 
-void draw_later(struct area area)
-{
-    add_area(&to_draw, area);
-}
-
-void show_later(struct area area)
-{
-    add_area(&to_show, area);
-}
-
-void draw_now(void (*draw)(struct area area), void (*cover)(void), void (*uncover)(void))
-{
-    for (int i = 0; i < to_draw.count; i++) {
-        draw(to_draw.areas[i]);
-        show_later(to_draw.areas[i]);
-    }
-    to_draw.count = 0;
-    if (to_show.count == 0)
-        return;
-
-    cover();
-    for (int i = 0; i < to_show.count; i++) {
-        struct area area = to_show.areas[i];
-        display_draw(display, picture,
-                     &(struct display_area){ area.x, area.y, area.width, area.height });
-    }
-    uncover();
-    to_show.count = 0;
-}
-
-int draw_init(void)
-{
-    struct display_info info;
-    display = display_open(&info);
-    if (display < 0)
-        return display;
-    screen_width = info.width;
-    screen_height = info.height;
-    picture = malloc((size_t)screen_width * (size_t)screen_height * sizeof(*picture));
-    return picture ? 0 : -ENOMEM;
-}
-
 /* --- Shapes ---------------------------------------------------------------- */
 
-static struct area limits; /* on the screen, and always within it */
+static uint32_t *picture; /* what is drawn on, row by row */
+static int picture_width, picture_height;
+static struct area limits; /* in the picture, and always within it */
 static int origin_x, origin_y;
+
+static uint32_t *pixels_at(int x, int y)
+{
+    return picture + (size_t)y * (size_t)picture_width + x;
+}
+
+void draw_on(uint32_t *pixels, int width, int height)
+{
+    picture = pixels;
+    picture_width = width;
+    picture_height = height;
+    draw_within((struct area){ 0, 0, width, height }, 0, 0);
+}
 
 void draw_within(struct area area, int x, int y)
 {
-    limits = area_intersect(area, (struct area){ 0, 0, screen_width, screen_height });
+    limits = area_intersect(area, (struct area){ 0, 0, picture_width, picture_height });
     origin_x = x;
     origin_y = y;
 }
@@ -152,6 +89,11 @@ void draw_only(struct area area)
 struct area drawn_area(void)
 {
     return (struct area){ limits.x - origin_x, limits.y - origin_y, limits.width, limits.height };
+}
+
+void set_drawn_area(struct area area)
+{
+    limits = (struct area){ area.x + origin_x, area.y + origin_y, area.width, area.height };
 }
 
 void fill(int x, int y, int width, int height, uint32_t colour)
@@ -172,7 +114,7 @@ void fill_dotted(int x, int y, int width, int height, uint32_t colour, uint32_t 
     for (int row = area.y; row < area.y + area.height; row++) {
         uint32_t *pixels = pixels_at(area.x, row);
         for (int i = 0; i < area.width; i++)
-            pixels[i] = (area.x + i + row) & 1 ? colour : other;
+            pixels[i] = (area.x - origin_x + i + row - origin_y) & 1 ? colour : other;
     }
 }
 
@@ -237,6 +179,15 @@ void draw_image(const uint8_t *image, int size, int x, int y, bool enabled)
                             mix(pixels[i], colour, opacity, 8) | mix(pixels[i], colour, opacity, 0);
         }
     }
+}
+
+void draw_pixels(const uint32_t *pixels, int width, int height)
+{
+    struct area area = area_intersect(limits, (struct area){ origin_x, origin_y, width, height });
+    for (int row = area.y; row < area.y + area.height; row++)
+        memcpy(pixels_at(area.x, row),
+               pixels + (size_t)(row - origin_y) * (size_t)width + area.x - origin_x,
+               (size_t)area.width * sizeof(*pixels));
 }
 
 /* --- Text ------------------------------------------------------------------ */

@@ -22,6 +22,7 @@ struct node {
 
     /* Files. */
     uint64_t size;
+    uint64_t version;     /* see struct file_status */
     uint64_t *frames;     /* physical address of each page; 0 for one full of zeros */
     size_t frame_entries; /* length of that array */
 
@@ -64,6 +65,7 @@ static struct node *allocate_node(const char *name, enum inode_type type)
         .inode = { .operations = &operations, .type = type, .references = 1 },
         .name = name_copy,
         .id = __atomic_add_fetch(&last_id, 1, __ATOMIC_RELAXED),
+        .version = vfs_new_version(),
     };
     return node;
 }
@@ -183,6 +185,7 @@ static int64_t tmpfs_write(struct inode *inode, const void *buffer, size_t count
     }
     if (done > 0) {
         *offset = position;
+        file->version = vfs_new_version();
         if (position > file->size)
             file->size = position;
     }
@@ -193,8 +196,10 @@ static int64_t tmpfs_write(struct inode *inode, const void *buffer, size_t count
 
 static int tmpfs_truncate(struct inode *inode)
 {
+    struct node *file = to_node(inode);
     mutex_lock(&lock);
-    free_contents(to_node(inode));
+    free_contents(file);
+    file->version = vfs_new_version();
     mutex_unlock(&lock);
     return 0;
 }
@@ -400,7 +405,12 @@ static void tmpfs_status(struct inode *inode, struct file_status *status)
 {
     const struct node *node = to_node(inode);
     mutex_lock(&lock);
-    *status = (struct file_status){ .type = inode->type, .size = node->size, .id = node->id };
+    *status = (struct file_status){
+        .type = inode->type,
+        .size = node->size,
+        .id = node->id,
+        .version = node->version,
+    };
     mutex_unlock(&lock);
 }
 

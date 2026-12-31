@@ -96,6 +96,15 @@ void block_remove_partitions(struct block_device *disk)
     } while (partition);
 }
 
+void block_find_partitions(struct block_device *disk)
+{
+    block_remove_partitions(disk);
+    partitions_find(disk);
+    /* If it has been unplugged meanwhile, block_remove() may have come too early for these. */
+    if (block_is_removed(disk))
+        block_remove_partitions(disk);
+}
+
 void block_remove(struct block_device *disk)
 {
     mutex_lock(&lock);

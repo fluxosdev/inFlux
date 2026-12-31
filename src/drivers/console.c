@@ -52,9 +52,8 @@ struct console {
 
     /* The rest is not used by the main console, whose output goes to the screen. */
     struct inode window; /* what the program that shows it has open */
-    void (*changed)(int id);
-    int id;
     struct spinlock terminal_lock; /* protects the rest */
+    bool changed; /* since the window has looked at it */
     struct terminal terminal;
     bool closed, unused; /* nobody has the window, or the device, open any more */
     unsigned sides;      /* how many of these two still need this structure; not protected */
@@ -70,6 +69,14 @@ static bool is_main(const struct console *console)
 /* Printing disables interrupts, so long output is split up. */
 #define PRINT_CHUNK 128
 
+/* Tell the window that there is something new. Needs the lock of the terminal. */
+static void set_changed(struct console *console)
+{
+    if (!console->changed)
+        vfs_ready_changed();
+    console->changed = true;
+}
+
 static void print(struct console *console, const char *text, size_t length)
 {
     if (is_main(console)) {
@@ -79,7 +86,7 @@ static void print(struct console *console, const char *text, size_t length)
     uint64_t flags = spin_lock(&console->terminal_lock);
     if (!console->closed) {
         terminal_write(&console->terminal, text, length);
-        console->changed(console->id);
+        set_changed(console);
     }
     spin_unlock(&console->terminal_lock, flags);
 }
@@ -123,6 +130,7 @@ void console_input(struct console *console, const char *text, size_t length)
     for (size_t i = 0; i < length; i++)
         type_character(console, text[i]);
     wait_queue_wake_all(&console->input_arrived);
+    vfs_ready_changed();
 }
 
 /* Why a process has to stop reading, apart from -EINTR if it is being killed. */
@@ -299,6 +307,18 @@ static int64_t console_write(struct inode *inode, const void *buffer, size_t cou
     return (int64_t)count;
 }
 
+/* In line mode, this just means that the user has started to type. */
+static bool console_is_ready(struct inode *inode)
+{
+    struct console *console = console_of_device(inode);
+    uint64_t flags = spin_lock(&console->lock);
+    bool ready = in_foreground(console, process_current()->group) &&
+                 (console->read_index != console->write_index ||
+                  (console->line_used < console->line_length && !console->drop_line));
+    spin_unlock(&console->lock, flags);
+    return ready;
+}
+
 static void console_status(struct inode *inode, struct file_status *status)
 {
     (void)inode;
@@ -320,7 +340,7 @@ static void release_device(struct inode *inode)
     uint64_t flags = spin_lock(&console->terminal_lock);
     console->unused = true;
     if (!console->closed)
-        console->changed(console->id); /* the window can be closed now */
+        set_changed(console); /* the window can be closed now */
     spin_unlock(&console->terminal_lock, flags);
     release_side(console);
 }
@@ -329,6 +349,7 @@ static const struct inode_operations operations = {
     .read = console_read,
     .write = console_write,
     .status = console_status,
+    .is_ready = console_is_ready,
     .release = release_device,
 };
 
@@ -394,7 +415,17 @@ static void release_window(struct inode *inode)
     release_side(console);
 }
 
+static bool window_is_ready(struct inode *inode)
+{
+    struct console *console = console_of_window(inode);
+    uint64_t flags = spin_lock(&console->terminal_lock);
+    bool ready = console->changed;
+    spin_unlock(&console->terminal_lock, flags);
+    return ready;
+}
+
 static const struct inode_operations window_operations = {
+    .is_ready = window_is_ready,
     .write = window_write,
     .release = release_window,
 };
@@ -411,8 +442,7 @@ static struct terminal_cell *allocate_cells(int columns, int rows)
     return kmalloc((size_t)columns * (size_t)(rows + HISTORY) * sizeof(struct terminal_cell));
 }
 
-int console_create(int columns, int rows, void (*changed)(int id), int id, struct file **window,
-                   struct file **result)
+int console_create(int columns, int rows, struct file **window, struct file **result)
 {
     struct console *console = kmalloc(sizeof(*console));
     struct terminal_cell *cells = allocate_cells(columns, rows);
@@ -424,8 +454,6 @@ int console_create(int columns, int rows, void (*changed)(int id), int id, struc
     memset(console, 0, sizeof(*console));
     console->device = (struct inode){ &operations, INODE_DEVICE, 1 };
     console->window = (struct inode){ &window_operations, INODE_DEVICE, 1 };
-    console->changed = changed;
-    console->id = id;
     console->sides = 2;
     terminal_init(&console->terminal, cells, (unsigned)columns, (unsigned)rows,
                   (unsigned)rows + HISTORY);
@@ -451,10 +479,17 @@ int console_resize(struct console *console, int columns, int rows)
     struct terminal_cell *old_cells = console->terminal.cells;
     terminal_resize(&console->terminal, cells, (unsigned)columns, (unsigned)rows,
                     (unsigned)rows + HISTORY);
-    console->changed(console->id);
+    set_changed(console);
     spin_unlock(&console->terminal_lock, flags);
     kfree(old_cells);
     return 0;
+}
+
+void console_start_reading(struct console *console)
+{
+    uint64_t flags = spin_lock(&console->terminal_lock);
+    console->changed = false;
+    spin_unlock(&console->terminal_lock, flags);
 }
 
 void console_read_screen(struct console *console, int row, struct terminal_cell *cells,
@@ -545,6 +580,7 @@ int console_set_foreground(struct console *console, int by, int group, enum cons
         console->input_mode = mode;
         wait_queue_wake_all(&console->turns);
         wait_queue_wake_all(&console->input_arrived);
+        vfs_ready_changed();
     }
     spin_unlock(&console->lock, flags);
     return error;

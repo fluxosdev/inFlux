@@ -2,16 +2,35 @@
 
 /* What the menus and the dock have in common. */
 
+static void start(struct window *window, const char *program)
+{
+    char *const arguments[] = { (char *)program, NULL };
+    launch(window, arguments);
+}
+
 void action_files(struct window *window)
 {
-    (void)window;
-    files_open("/");
+    start(window, "files");
 }
 
 void action_terminal(struct window *window)
 {
-    (void)window;
-    terminal_open_shell("/");
+    start(window, "terminal");
+}
+
+void action_editor(struct window *window)
+{
+    start(window, "editor");
+}
+
+void action_disks(struct window *window)
+{
+    start(window, "disks");
+}
+
+void action_processes(struct window *window)
+{
+    start(window, "taskmanager");
 }
 
 static void use_power(enum power_action action)
@@ -23,14 +42,32 @@ static void use_power(enum power_action action)
     dialog_error(NULL, message);
 }
 
+static void shut_down(struct window *window, const char *input)
+{
+    (void)window, (void)input;
+    use_power(POWER_OFF);
+}
+
+static void restart(struct window *window, const char *input)
+{
+    (void)window, (void)input;
+    use_power(POWER_RESTART);
+}
+
 void action_shut_down(struct window *window)
 {
-    (void)window;
-    use_power(POWER_OFF);
+    if (programs_are_modified())
+        dialog_ask(NULL, "Shut Down", "There are changes that have not been saved. "
+                   "Shut down anyway?", NULL, "Shut Down", shut_down);
+    else
+        shut_down(window, NULL);
 }
 
 void action_restart(struct window *window)
 {
-    (void)window;
-    use_power(POWER_RESTART);
+    if (programs_are_modified())
+        dialog_ask(NULL, "Restart", "There are changes that have not been saved. "
+                   "Restart anyway?", NULL, "Restart", restart);
+    else
+        restart(window, NULL);
 }

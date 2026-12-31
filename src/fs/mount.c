@@ -248,6 +248,8 @@ int mount_get_disk(unsigned index, struct disk_info *info)
     strcpy(info->model, device->model);
     info->type = device->type;
     info->size = block_size(device);
+    info->table = device->table;
+    info->start = device->first_sector * device->sector_size;
 
     mutex_lock(&changing);
     for (const struct mount *mount = mounts; mount; mount = mount->next) {

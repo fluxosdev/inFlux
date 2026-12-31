@@ -52,6 +52,10 @@ static int read_key(void)
     int number = 0;
     while ((c = read_character()) >= '0' && c <= '9')
         number = (number * 10 + c - '0') % 100;
+    if (c == ';') { /* Shift or Ctrl, which make no difference here */
+        while ((c = read_character()) >= '0' && c <= '9')
+            continue;
+    }
     switch (c) {
     case KEY_ERROR: return KEY_ERROR;
     case 'A': return KEY_UP;

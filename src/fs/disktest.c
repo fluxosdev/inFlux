@@ -179,6 +179,50 @@ static void test_large_directory(void)
     kprintf("disktest: large directory ok\n");
 }
 
+static uint64_t version_of(const char *path)
+{
+    struct file_status status;
+    CHECK(vfs_stat(path, &status) == 0);
+    return status.version;
+}
+
+/* A file has another version after each change, although nobody uses it in between. */
+static void test_versions(void)
+{
+    store("/t/one", "1");
+    store("/t/two", "2");
+    uint64_t one = version_of("/t/one"), two = version_of("/t/two");
+    store("/t/two", "3");
+    CHECK(version_of("/t/one") == one && version_of("/t/two") != two);
+    two = version_of("/t/two");
+    CHECK(vfs_rename("/t/one", "/t/two") == 0 && version_of("/t/two") != two);
+
+    /* Too many changes to remember them all. */
+    for (int round = 0; round < 3; round++) {
+        two = version_of("/t/two");
+        store("/t/two", "4");
+        CHECK(version_of("/t/two") != two);
+        two = version_of("/t/two");
+        for (int i = 0; i < 100; i++) {
+            char path[] = "/t/many00";
+            path[7] = (char)('0' + i / 10);
+            path[8] = (char)('0' + i % 10);
+            uint64_t before = round > 0 ? version_of(path) : 0;
+            store(path, "5");
+            CHECK(version_of(path) != before);
+        }
+        CHECK(version_of("/t/two") >= two);
+    }
+    for (int i = 0; i < 100; i++) {
+        char path[] = "/t/many00";
+        path[7] = (char)('0' + i / 10);
+        path[8] = (char)('0' + i % 10);
+        CHECK(vfs_remove(path) == 0);
+    }
+    CHECK(vfs_remove("/t/two") == 0);
+    kprintf("disktest: versions ok\n");
+}
+
 /* What has been written must be there after the disk has been unmounted. */
 static void test_persistence(const char *disk)
 {
@@ -531,6 +575,7 @@ static void test_removal(void)
     CHECK(sparse_write(&disk->device, 0, sector, 1) == 0);
     block_remove(&disk->device);
     block_register(&disk->device);
+    CHECK(get_info("ram")->start == 0 && get_info("ram1")->start == FIRST_SECTOR * 512);
     CHECK(vfs_mkdir("/ram") == 0);
     CHECK(format_disk("ram1", "", 0) == 0 && mount_disk("ram1", "/ram", 0) == 0);
     store("/ram/file", "text");
@@ -557,6 +602,152 @@ static void test_removal(void)
     destroy_sparse_disk(disk);
     CHECK(vfs_remove("/ram") == 0);
     kprintf("disktest: removal ok\n");
+}
+
+/* --- Partitions ------------------------------------------------------------ */
+
+#define MIB (1ul << 20)
+
+static bool is_known(const char *disk)
+{
+    static struct disk_info info;
+    bool found = false;
+    for (unsigned i = 0; !found && mount_get_disk(i, &info) == 1; i++)
+        found = strcmp(info.name, disk) == 0;
+    return found;
+}
+
+static bool has_partition(const char *name, uint64_t start, uint64_t size)
+{
+    const struct disk_info *info = get_info(name);
+    return info->type == DISK_PARTITION && info->start == start && info->size == size;
+}
+
+static void test_gpt(uint32_t sector_size)
+{
+    struct sparse_disk *disk = create_sparse_disk(1000 * MIB, sector_size);
+    struct block_device *device = &disk->device;
+    static uint8_t sector[4096];
+    CHECK(create_partition("ram", 0, 100 * MIB, 0) == -ENOSPC);
+    CHECK(create_partition("ram", MIB, 999 * MIB, 0) == -ENOSPC);
+    CHECK(create_partition("ram", MIB, 0, 0) == -EINVAL);
+    CHECK(create_partition("ram", MIB + 1, MIB, 0) == -EINVAL);
+    CHECK(create_partition("ram", MIB, MIB, 2) == -EINVAL && disk->count == 0);
+    CHECK(get_info("ram")->table == TABLE_NONE);
+    CHECK(create_partition("ram", MIB, 400 * MIB, 0) == 0);
+    CHECK(get_info("ram")->table == TABLE_GPT && has_partition("ram1", MIB, 400 * MIB));
+    CHECK(create_partition("ram", 400 * MIB, 10 * MIB, 0) == -EEXIST);
+    CHECK(create_partition("ram", UINT64_MAX - sector_size + 1, MIB, 0) == -ENOSPC);
+    CHECK(create_partition("ram", 500 * MIB, 499 * MIB, 0) == 0);
+    CHECK(create_partition("ram", 401 * MIB, 99 * MIB, 0) == 0);
+    CHECK(has_partition("ram2", 500 * MIB, 499 * MIB));
+    CHECK(has_partition("ram3", 401 * MIB, 99 * MIB));
+    CHECK(create_partition("ram1", MIB, MIB, 0) == -EINVAL);
+    CHECK(create_partition("rom", MIB, MIB, 0) == -ENODEV);
+
+    /* The contents stay when others come and go, but nothing changes while one is in use. */
+    CHECK(format_disk("ram1", "", 0) == 0 && mount_disk("ram1", "/ram", 0) == 0);
+    store("/ram/file", "text");
+    CHECK(delete_partition("ram2") == -EBUSY && delete_partition("ram1") == -EBUSY);
+    CHECK(unmount("/ram") == 0);
+    CHECK(delete_partition("ram") == -EINVAL && delete_partition("ram4") == -ENODEV);
+    CHECK(delete_partition("ram0") == -ENODEV && delete_partition("ram02") == -ENODEV);
+    CHECK(delete_partition("ram2") == 0 && delete_partition("ram2") == -ENODEV);
+    CHECK(!is_known("ram2") && has_partition("ram3", 401 * MIB, 99 * MIB));
+    CHECK(mount_disk("ram1", "/ram", 0) == 0 && contains("/ram/file", "text"));
+    CHECK(unmount("/ram") == 0);
+
+    /* Either table is enough, and the next change repairs the other one. */
+    const uint64_t headers[] = { 1, device->sectors - 1 };
+    for (int i = 0; i < 2; i++) {
+        CHECK(sparse_read(device, headers[i], sector, 1) == 0);
+        sector[60] ^= 1;
+        CHECK(sparse_write(device, headers[i], sector, 1) == 0);
+        block_remove(device);
+        block_register(device);
+        CHECK(has_partition("ram1", MIB, 400 * MIB) && has_partition("ram3", 401 * MIB, 99 * MIB));
+        CHECK(create_partition("ram", 500 * MIB, 10 * MIB, 0) == 0);
+        CHECK(delete_partition("ram2") == 0);
+    }
+    /* If both are damaged, there is no table, and what is there has to be erased. */
+    for (int i = 0; i < 2; i++) {
+        CHECK(sparse_read(device, headers[i], sector, 1) == 0);
+        sector[60] ^= 1;
+        CHECK(sparse_write(device, headers[i], sector, 1) == 0);
+    }
+    block_remove(device);
+    block_register(device);
+    CHECK(!is_known("ram1") && get_info("ram")->table == TABLE_NONE);
+    CHECK(create_partition("ram", MIB, 10 * MIB, 0) == -ENOTEMPTY);
+    CHECK(create_partition("ram", MIB, 10 * MIB, FORMAT_ERASE) == 0);
+    CHECK(has_partition("ram1", MIB, 10 * MIB) && !is_known("ram3"));
+    CHECK(delete_partition("ram1") == 0 && get_info("ram")->table == TABLE_GPT);
+
+    /* The table has room for 128. */
+    for (unsigned i = 0; i < 128; i++)
+        CHECK(create_partition("ram", (i + 1) * MIB, MIB, 0) == 0);
+    CHECK(has_partition("ram128", 128 * MIB, MIB));
+    CHECK(create_partition("ram", 200 * MIB, MIB, 0) == -ENOSPC);
+    destroy_sparse_disk(disk);
+}
+
+static void write_mbr(struct sparse_disk *disk, uint64_t number, const uint32_t entries[4][4])
+{
+    uint8_t sector[512] = { [510] = 0x55, [511] = 0xAA };
+    memcpy(sector + 446, entries, 64);
+    CHECK(sparse_write(&disk->device, number, sector, 1) == 0);
+}
+
+static void test_mbr(void)
+{
+    enum { M = 2048 }; /* sectors */
+    static const uint32_t none[4][4];
+    static const uint32_t first[4][4] = { { 0, 0x0C, M, 10 * M }, { 0, 0x05, 100 * M, 100 * M } };
+    static const uint32_t chain[3][4][4] = {
+        { { 0, 0x0C, M, 9 * M }, { 0, 0x05, 10 * M, 10 * M } },
+        { { 0, 0x0C, M, 9 * M }, { 0, 0x05, 20 * M, 10 * M } },
+        { { 0, 0x0C, M, 9 * M } },
+    };
+    struct sparse_disk *disk = create_sparse_disk(500 * MIB, 512);
+    write_mbr(disk, 0, first);
+    for (unsigned i = 0; i < 3; i++)
+        write_mbr(disk, (100 + 10 * i) * M, chain[i]);
+    block_remove(&disk->device);
+    block_register(&disk->device);
+    CHECK(get_info("ram")->table == TABLE_MBR && has_partition("ram7", 121 * MIB, 9 * MIB));
+    CHECK(create_partition("ram", 150 * MIB, MIB, 0) == -EEXIST); /* the extended partition */
+    CHECK(create_partition("ram", 11 * MIB, 89 * MIB, 0) == 0);
+    CHECK(has_partition("ram3", 11 * MIB, 89 * MIB));
+    CHECK(create_partition("ram", 200 * MIB, 100 * MIB, 0) == 0);
+    CHECK(create_partition("ram", 300 * MIB, 100 * MIB, 0) == -ENOSPC); /* there are only four */
+    CHECK(delete_partition("ram2") == -ENODEV && delete_partition("ram8") == -ENODEV);
+
+    /* The first and those in the middle leave the others as they are, except for their numbers. */
+    CHECK(delete_partition("ram6") == 0 && !is_known("ram7"));
+    CHECK(has_partition("ram5", 101 * MIB, 9 * MIB) && has_partition("ram6", 121 * MIB, 9 * MIB));
+    CHECK(delete_partition("ram5") == 0 && has_partition("ram5", 121 * MIB, 9 * MIB));
+    CHECK(delete_partition("ram5") == 0 && !is_known("ram5"));
+    CHECK(create_partition("ram", 100 * MIB, 100 * MIB, 0) == 0); /* all of it is free now */
+    CHECK(has_partition("ram2", 100 * MIB, 100 * MIB));
+    CHECK(has_partition("ram1", MIB, 10 * MIB) && has_partition("ram4", 200 * MIB, 100 * MIB));
+
+    /* Without entries it does not count as a table. */
+    write_mbr(disk, 0, none);
+    block_remove(&disk->device);
+    block_register(&disk->device);
+    CHECK(get_info("ram")->table == TABLE_NONE);
+    CHECK(create_partition("ram", MIB, MIB, 0) == -ENOTEMPTY);
+    destroy_sparse_disk(disk);
+}
+
+static void test_partitions(void)
+{
+    CHECK(vfs_mkdir("/ram") == 0);
+    test_gpt(512);
+    test_gpt(4096);
+    test_mbr();
+    CHECK(vfs_remove("/ram") == 0);
+    kprintf("disktest: partitions ok\n");
 }
 
 /* --- ISO 9660 -------------------------------------------------------------- */
@@ -613,6 +804,7 @@ static void test_disk(const char *disk)
     fstest_run_general();
     test_names();
     test_large_directory();
+    test_versions();
     test_persistence(disk);
     test_read_only(disk);
     test_mounting(disk);
@@ -639,6 +831,7 @@ void disktest_run(const char *cmdline)
         struct block_device *device;
         test_format();
         test_removal();
+        test_partitions();
         CHECK(vfs_mkdir("/disk") == 0);
         for (unsigned i = 0; (device = block_get(i)) != NULL; i++) {
             if (device->type == DISK_OPTICAL && !cd_found &&

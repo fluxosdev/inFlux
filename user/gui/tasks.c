@@ -1,9 +1,9 @@
-#include "desktop.h"
+#include <gui.h>
 
 /*
- * Programs that work in the background, such as cp for the file manager. This way the desktop does
- * not stand still while files are copied. Their errors go to a file, because a pipe would have to
- * be read all the time.
+ * Starting other programs. Tasks work in the background, such as cp for the file manager. This way
+ * its window does not stand still while files are copied. Their errors go to a file, because a pipe
+ * would have to be read all the time.
  */
 
 #define DIRECTORY "/tmp"
@@ -27,7 +27,7 @@ int task_start(char *const arguments[], struct window *window,
         return -ENOMEM;
     *task = (struct task){ .window = window, .finished = finished };
     mkdir(DIRECTORY); /* most likely it exists */
-    snprintf(task->file, sizeof(task->file), DIRECTORY "/desktop-%u", ++number);
+    snprintf(task->file, sizeof(task->file), DIRECTORY "/task-%d-%u", getpid(), ++number);
     int fd = open(task->file, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND);
     if (fd < 0) {
         free(task);
@@ -74,7 +74,7 @@ static void finish(struct task *task, int status)
 bool tasks_update(void)
 {
     int pid, status;
-    while ((pid = try_wait(-1, &status)) > 0) { /* it can also be the shell of a terminal */
+    while ((pid = try_wait(-1, &status)) > 0) { /* it can also be from launch() */
         struct task **link = &tasks;
         while (*link && (*link)->pid != pid)
             link = &(*link)->next;
@@ -93,4 +93,15 @@ void tasks_forget(const struct window *window)
         if (task->window == window)
             task->window = NULL;
     }
+}
+
+void launch(struct window *owner, char *const arguments[])
+{
+    char path[PATH_MAX], message[PATH_MAX + 64];
+    snprintf(path, sizeof(path), "/bin/%s", arguments[0]);
+    int pid = spawn_in_group(path, arguments, NULL, GROUP_NEW);
+    if (pid >= 0)
+        return;
+    snprintf(message, sizeof(message), "%s cannot be started: %s.", path, error_text(pid));
+    dialog_error(owner, message);
 }

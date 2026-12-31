@@ -1,4 +1,4 @@
-#include "desktop.h"
+#include <gui.h>
 
 /*
  * The fonts of the desktop: ASCII and Latin-1 from the 12 pixel sizes of "Helvetica" and "Helvetica

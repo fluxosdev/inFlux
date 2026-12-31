@@ -22,11 +22,20 @@ enum disk_type {
     DISK_PARTITION,
 };
 
+/* How a disk is divided into partitions. */
+enum partition_table {
+    TABLE_NONE, /* it is not, or this is not known */
+    TABLE_MBR,  /* the one of the original PC */
+    TABLE_GPT,
+};
+
 struct disk_info {
     char name[DISK_NAME_SIZE];
     char model[DISK_MODEL_SIZE]; /* empty for a partition */
     enum disk_type type;
     uint64_t size; /* in bytes; 0 if there is no disc in the drive, or it has been unplugged */
+    uint64_t start; /* where a partition starts on its disk, in bytes */
+    enum partition_table table; /* only for a whole disk */
 
     /* Where it is mounted. If it is not, the path is empty and the rest has no meaning. */
     char path[PATH_MAX];
@@ -41,5 +50,5 @@ struct disk_info {
 /* For SYS_FORMAT: a disk can get a name with at most this many characters. */
 #define DISK_LABEL_MAX 11
 
-/* For SYS_FORMAT: erase the disk even if there is something on it. */
+/* For SYS_FORMAT and SYS_PARTITION_CREATE: erase the disk even if there is something on it. */
 #define FORMAT_ERASE 1
