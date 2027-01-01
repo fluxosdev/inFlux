@@ -419,9 +419,9 @@ card, and inFlux keeps that as it is. If the card hangs, inFlux resets it, and p
 the processor. After three times it is not used any more until the next restart.
 
 > [!NOTE]
-> The driver for these cards has not run on a real one yet. It has been tested in QEMU with a model
-> of the chip, which was written for that. Mesa, which Linux uses to draw with these cards, draws
-> correctly with the model as well, apart from some things that the model does not have.
+> On a real HD 4850, 20 of the 22 pictures of `gltest` were right. The other two use textures with
+> several sizes, which were in the wrong places in the memory of the card. That has been corrected,
+> but only been tested in QEMU so far, with a model of the chip that was written for this driver.
 
 These commands show whether it works:
 

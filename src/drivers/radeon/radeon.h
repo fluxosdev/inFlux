@@ -49,6 +49,7 @@ struct radeon {
     } state;
     unsigned starts; /* what is from before the last one is lost */
     unsigned hangs;
+    uint32_t group_size; /* of bytes that are next to each other in the memory, 256 or 512 */
 
     /* memory.c */
     uint64_t memory_start, memory_size;

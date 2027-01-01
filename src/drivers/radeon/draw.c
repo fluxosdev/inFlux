@@ -13,9 +13,6 @@
  * image in tiles, as the card cannot do that in another way. Programs never get to see those.
  */
 
-/* Rows start at multiples of this many pixels. */
-#define ROW_ALIGNMENT 64
-
 /* Rows of tiles. */
 #define TILE_SIZE 8
 
@@ -39,9 +36,11 @@ static bool is_alive(const struct gpu_context *context)
     return context->card->state == RADEON_RUNNING && context->card->starts == context->starts;
 }
 
-static uint32_t row_size(uint32_t width) /* in pixels */
+/* Every row starts with a new group. This has to be exactly so for the smaller levels of a texture,
+ * as the card is only told where the first of them is, and works out the rest by itself. */
+static uint32_t row_size(const struct radeon *card, uint32_t width) /* in pixels */
 {
-    return (uint32_t)align_up(width, ROW_ALIGNMENT);
+    return (uint32_t)align_up(width, card->group_size / sizeof(uint32_t));
 }
 
 /* --- What always stays the same -------------------------------------------- */
@@ -177,7 +176,8 @@ static int resize(struct gpu_context *context, unsigned width, unsigned height)
     if (!is_alive(context))
         return -EIO;
     /* Both need the same amount. */
-    uint64_t size = (uint64_t)row_size(width) * align_up(height, TILE_SIZE) * sizeof(uint32_t);
+    uint64_t size = (uint64_t)row_size(context->card, width) * align_up(height, TILE_SIZE) *
+                    sizeof(uint32_t);
     context->width = width;
     context->height = height;
     context->colours = radeon_allocate(context->card, size);
@@ -192,7 +192,7 @@ static int resize(struct gpu_context *context, unsigned width, unsigned height)
 static void emit_image(struct radeon *card, const struct gpu_context *context)
 {
     uint32_t rows = (uint32_t)align_up(context->height, TILE_SIZE) / TILE_SIZE;
-    uint32_t columns = row_size(context->width) / TILE_SIZE;
+    uint32_t columns = row_size(card, context->width) / TILE_SIZE;
     uint32_t size = PITCH_TILE_MAX(columns - 1) | SLICE_TILE_MAX(rows * columns - 1);
     uint32_t colours = (uint32_t)(context->colours >> 8);
     RADEON_SET(card, CB_COLOR0_INFO,
@@ -218,7 +218,7 @@ static int read_image(struct gpu_context *context, uint64_t user_colours)
     struct radeon *card = context->card;
     if (!is_alive(context))
         return -EIO;
-    const uint32_t row = row_size(context->width) * sizeof(uint32_t);
+    const uint32_t row = row_size(card, context->width) * sizeof(uint32_t);
     const uint32_t user_row = context->width * sizeof(uint32_t);
     const uint32_t rows_at_once = card->staging.size / row;
     for (uint32_t y = 0; y < context->height; y += rows_at_once) {
@@ -266,7 +266,7 @@ static int upload_level(struct upload *upload, uint64_t user_colours, uint32_t w
                         uint32_t height)
 {
     struct radeon *card = upload->card;
-    const uint32_t row = row_size(width) * sizeof(uint32_t);
+    const uint32_t row = row_size(card, width) * sizeof(uint32_t);
     for (uint32_t y = 0; y < height; y++) {
         if (upload->size + row > card->staging.size && !finish_piece(upload))
             return -EIO;
@@ -306,8 +306,8 @@ static int set_texture(struct gpu_context *context, unsigned number,
     /* The levels follow each other directly. */
     uint64_t size = 0, first_size = 0;
     for (uint32_t i = 0; i < source->level_count; i++) {
-        size += (uint64_t)row_size(level_size(source->width, i)) * level_size(source->height, i) *
-                sizeof(uint32_t);
+        size += (uint64_t)row_size(context->card, level_size(source->width, i)) *
+                level_size(source->height, i) * sizeof(uint32_t);
         if (i == 0)
             first_size = size;
     }
@@ -353,7 +353,7 @@ static void emit_texture(struct radeon *card, const struct texture *texture,
     uint32_t last_level = texture->level_count - 1;
     RADEON_SET(card, SQ_TEX_RESOURCE_PS,
                TEX_DIM_2D | TEX_ARRAY_MODE(ARRAY_LINEAR_ALIGNED) |
-               TEX_PITCH(row_size(texture->width) / 8 - 1) | TEX_WIDTH(texture->width - 1),
+               TEX_PITCH(row_size(card, texture->width) / 8 - 1) | TEX_WIDTH(texture->width - 1),
                TEX_HEIGHT(texture->height - 1) | TEX_FORMAT(FORMAT_8_8_8_8),
                (uint32_t)(texture->address >> 8), (uint32_t)(texture->others >> 8),
                TEX_REQUEST_SIZE(1) | TEX_SELECT(2, 1, 0, 3), /* the lowest byte is blue */

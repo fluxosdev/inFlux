@@ -144,8 +144,10 @@ static void set_up_tiling(struct radeon *card)
 {
     uint32_t memory = radeon_read(card, MC_ARB_RAMCFG);
     uint32_t rows = RAMCFG_ROWS(memory) > 3 ? 3 : RAMCFG_ROWS(memory);
-    uint32_t tiling = PIPE_TILING(3) | BANK_TILING(1) | GROUP_SIZE(RAMCFG_BURST_LENGTH(memory)) |
-                      ROW_TILING(rows) | SAMPLE_SPLIT(rows) | BANK_SWAPS(1);
+    uint32_t group = RAMCFG_BURST_LENGTH(memory);
+    uint32_t tiling = PIPE_TILING(3) | BANK_TILING(1) | GROUP_SIZE(group) | ROW_TILING(rows) |
+                      SAMPLE_SPLIT(rows) | BANK_SWAPS(1);
+    card->group_size = 256u << group;
     radeon_write(card, GB_TILING_CONFIG, tiling | BACKEND_MAP(assign_backends(card)));
     /* Everything else that accesses memory has to know as well. */
     radeon_write(card, DCP_TILING_CONFIG, tiling);
@@ -304,7 +306,7 @@ bool radeon_start(struct radeon *card)
         card->state = RADEON_BROKEN;
         return false;
     }
-    kprintf("radeon: started\n");
+    kprintf("radeon: started, with groups of %u bytes\n", card->group_size);
     return true;
 }
 
