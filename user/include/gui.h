@@ -470,6 +470,26 @@ void dialog_ask_to_keep(struct window *owner, const char *title, const char *mes
 /* Tell the user that something went wrong. The owner can be NULL. */
 void dialog_error(struct window *owner, const char *message);
 
+/* --- loader.c -------------------------------------------------------------- */
+
+/* A PNG or JPEG file that another process is reading, so that the window does not stand still. */
+struct picture_loader {
+    int file; /* to wait for, or -1 if nothing more comes */
+    int process;
+    int width, height;
+    size_t received; /* in bytes */
+    uint32_t *pixels; /* once it is done, or NULL if that did not work */
+};
+
+/* Start to load a picture. It is made to fill this size, and what does not fit is cut off. */
+void picture_load(struct picture_loader *loader, const char *path, int width, int height);
+
+/* Read what there is, without waiting. Returns whether it is done. */
+bool picture_load_read(struct picture_loader *loader);
+
+/* Do not wait for the rest, and free the pixels. */
+void picture_load_stop(struct picture_loader *loader);
+
 /* --- tasks.c --------------------------------------------------------------- */
 
 /* Run a program that does not need a window. When it is done, the function is called with what it

@@ -219,8 +219,8 @@ bool show_window(const char *identity)
 
 int desktop_configure(const struct display_preferences *preferences)
 {
-    struct message message = { .type = MESSAGE_CONFIGURE, .preferences = *preferences };
-    return ask(&message, NULL, 0);
+    struct message message = { .type = MESSAGE_CONFIGURE };
+    return ask(&message, preferences, sizeof(*preferences));
 }
 
 void window_menu(struct window *window, int x, int y, const struct menu_item items[], int count)

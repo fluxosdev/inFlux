@@ -136,7 +136,7 @@ int screen_configure(const struct display_preferences *preferences)
     int new_scale = usable_scale(new_mode, preferences->scale);
     if (is_same_mode(new_mode, mode) && new_scale == scale) {
         background = preferences->background & 0xFFFFFF;
-        wallpaper_configure(preferences->has_wallpaper);
+        wallpaper_configure(preferences->has_wallpaper ? preferences->wallpaper : NULL);
         draw_later((struct area){ 0, 0, screen_width, screen_height });
         return 0;
     }
@@ -165,7 +165,7 @@ int screen_configure(const struct display_preferences *preferences)
     screen_width = width;
     screen_height = height;
     draw_on_screen();
-    wallpaper_configure(preferences->has_wallpaper);
+    wallpaper_configure(preferences->has_wallpaper ? preferences->wallpaper : NULL);
     to_draw.count = to_show.count = 0; /* these can be beside the screen now */
     draw_later((struct area){ 0, 0, screen_width, screen_height });
     return 0;

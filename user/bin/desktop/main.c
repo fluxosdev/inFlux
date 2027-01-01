@@ -298,8 +298,8 @@ static int handle_events(void)
 
 int main(int argc, char **argv)
 {
-    if (argc == 4 && strcmp(argv[1], "--wallpaper") == 0)
-        return wallpaper_send(argv[2], argv[3]);
+    if (argc == 5 && strcmp(argv[1], "--picture") == 0)
+        return picture_send(argv[2], argv[3], argv[4]);
     int error = screen_init();
     if (error) {
         fdprintf(STDERR, "desktop: the screen cannot be used: %s\n",

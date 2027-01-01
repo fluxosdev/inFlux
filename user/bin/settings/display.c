@@ -20,7 +20,8 @@
 #define SWATCH_WIDTH  24
 #define SWATCH_HEIGHT 20
 #define SWATCH_STEP   30
-#define CHECKBOX_HEIGHT 18
+#define APPLY_BUTTON   0
+#define CHOOSE_BUTTON  1
 #define TIME_TO_KEEP  15 /* seconds */
 
 static const char *const scale_names[MAX_DISPLAY_SCALE] = { "Normal", "Double", "Triple" };
@@ -60,13 +61,6 @@ static struct area bar_area(void)
     return (struct area){ list.x + list.width, list.y, SCROLLBAR_WIDTH, list.height };
 }
 
-static struct area button_area(int button)
-{
-    (void)button;
-    return (struct area){ PAGE_WIDTH - MARGIN - BUTTON_WIDTH, list_area().y, BUTTON_WIDTH,
-                          BUTTON_HEIGHT };
-}
-
 static int note_y(void)
 {
     struct area list = list_area();
@@ -90,12 +84,19 @@ static struct area swatch_area(int index)
 static struct area wallpaper_area(void)
 {
     return (struct area){ CONTROL_X, swatch_area(0).y + SWATCH_HEIGHT + MARGIN,
-                          PAGE_WIDTH - CONTROL_X - MARGIN, CHECKBOX_HEIGHT };
+                          PAGE_WIDTH - CONTROL_X - 2 * MARGIN - BUTTON_WIDTH, BUTTON_HEIGHT };
+}
+
+static struct area button_area(int button)
+{
+    return (struct area){ PAGE_WIDTH - MARGIN - BUTTON_WIDTH,
+                          button == APPLY_BUTTON ? list_area().y : wallpaper_area().y,
+                          BUTTON_WIDTH, BUTTON_HEIGHT };
 }
 
 static int page_height(void)
 {
-    return wallpaper_area().y + CHECKBOX_HEIGHT + MARGIN;
+    return wallpaper_area().y + BUTTON_HEIGHT + MARGIN;
 }
 
 /* --- The settings ---------------------------------------------------------- */
@@ -219,9 +220,8 @@ static void change_boot_mode(struct display_mode mode)
     select_chosen();
 }
 
-static void apply(int button)
+static void apply(void)
 {
-    (void)button;
     if (!screen.can_change || !is_changed())
         return;
     struct display_mode mode = screen.modes[screen.selected];
@@ -230,14 +230,6 @@ static void apply(int button)
     else
         change_boot_mode(mode);
 }
-
-static struct buttons buttons = {
-    .count = 1,
-    .area = button_area,
-    .clicked = apply,
-    .used = -1,
-    .pressed = -1,
-};
 
 static bool is_possible(int scale)
 {
@@ -265,6 +257,33 @@ static void set_background(uint32_t colour, bool has_wallpaper)
     screen.preferences.has_wallpaper = has_wallpaper;
     save();
 }
+
+static void use_wallpaper(const char *path)
+{
+    struct display_preferences preferences = screen.preferences;
+    preferences.has_wallpaper = true;
+    snprintf(preferences.wallpaper, sizeof(preferences.wallpaper), "%s", path);
+    if (!use(&preferences))
+        return;
+    screen.preferences = preferences;
+    save();
+}
+
+static void click(int button)
+{
+    if (button == APPLY_BUTTON)
+        apply();
+    else
+        choose_wallpaper(screen.preferences.wallpaper, screen.status.now, use_wallpaper);
+}
+
+static struct buttons buttons = {
+    .count = 2,
+    .area = button_area,
+    .clicked = click,
+    .used = -1,
+    .pressed = -1,
+};
 
 /* --- After a restart ------------------------------------------------------- */
 
@@ -381,7 +400,8 @@ static void draw(void)
     draw_status();
     draw_label(list_area().y + 2, "Resolution:");
     draw_list();
-    button_draw(button_area(0), "Apply", true, can_apply && buttons.pressed == 0, can_apply);
+    button_draw(button_area(APPLY_BUTTON), "Apply", true,
+                can_apply && buttons.pressed == APPLY_BUTTON, can_apply);
     draw_note(note_y(), note(), PAGE_WIDTH - 2 * MARGIN, NOTE_LINES);
 
     draw_label(scale_area(1).y, "Size:");
@@ -398,8 +418,10 @@ static void draw(void)
         if (!screen.preferences.has_wallpaper && colours[i] == screen.preferences.background)
             draw_outline(area.x - 3, area.y - 3, area.width + 6, area.height + 6, COLOUR_OUTLINE);
     }
-    checkbox_draw(wallpaper_area().x, wallpaper_area().y, "Show the wallpaper",
+    checkbox_draw(wallpaper_area().x, wallpaper_area().y + 5, "Show the wallpaper",
                   screen.preferences.has_wallpaper, true);
+    button_draw(button_area(CHOOSE_BUTTON), "Choose...", false,
+                buttons.pressed == CHOOSE_BUTTON, true);
 }
 
 /* --- Input ----------------------------------------------------------------- */
@@ -425,7 +447,7 @@ static void handle_key(const struct key *key)
         select_chosen();
         break;
     case KEY_ENTER:
-        apply(0);
+        apply();
         break;
     }
 }
@@ -448,7 +470,7 @@ static void handle_pointer(const struct pointer *pointer)
     if (is_in_list && screen.can_change && row < screen.count) {
         select_row(row);
         if (pointer->twice)
-            apply(0);
+            apply();
         return;
     }
     for (int i = 1; i <= MAX_DISPLAY_SCALE; i++) {

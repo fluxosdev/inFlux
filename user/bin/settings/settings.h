@@ -35,10 +35,21 @@ extern const struct page display_page, network_page, sound_page;
  * whether to keep it, without opening the window. */
 void finish_trial(void);
 
+/* --- chooser.c ------------------------------------------------------------- */
+
+/* Open a window to choose a picture for a screen with this size, starting in the folder of `path`.
+ * The function is called unless the user cancels that. */
+void choose_wallpaper(const char *path, struct display_mode mode,
+                      void (*chosen)(const char *path));
+
 /* --- main.c ---------------------------------------------------------------- */
 
 /* For dialogs and tasks, or NULL if the window is not there any more. */
 struct window *settings_window(void);
+
+/* Call `ready` when there is something to read from a file. There can only be one. With -1, this
+ * ends. */
+void watch_file(int file, void (*ready)(void));
 
 /* The page has to be drawn again. */
 void page_changed(void);

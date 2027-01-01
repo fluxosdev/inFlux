@@ -159,10 +159,11 @@ go through them.
 *Display* changes the [resolution](#the-resolution) of the screen, the size in which everything is
 drawn, which is for screens with very small pixels, and the wallpaper or colour of the desktop.
 *Double* and *Triple* can only be chosen if windows still have enough room then, which takes
-1280 x 960 or 1920 x 1440 pixels. A click on a colour removes the wallpaper, and *Show the
-wallpaper* brings it back. To have another one, replace
-`initramfs/usr/share/wallpapers/bamboo.jpg` with a JPEG or PNG picture under the same name. It is
-made to fill the screen, and what does not fit is cut off.
+1280 x 960 or 1920 x 1440 pixels. *Choose...* shows the PNG and JPEG pictures in any folder, and
+what each looks like as a wallpaper. It is made to fill the screen, and what does not fit is cut
+off. A click on a colour removes the wallpaper, and *Show the wallpaper* brings it back. A picture
+on a disk that is not mounted cannot be shown, so after a restart there is just the colour, and it
+is better to copy it to `/home` first.
 
 *Network* shows the network cards and where they have their addresses from. That can be the network
 itself (DHCP), or you type them in, or switch the card off. Nothing changes before a click on

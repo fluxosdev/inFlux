@@ -20,9 +20,9 @@ enum message_type {
     MESSAGE_DRAW,     /* followed by the colours of the area */
     MESSAGE_MENU,     /* followed by a structure for each item */
 
-    /* These get an answer. The first one is followed by an identity. */
-    MESSAGE_SHOW,
-    MESSAGE_CONFIGURE,
+    /* These get an answer. */
+    MESSAGE_SHOW,      /* followed by an identity */
+    MESSAGE_CONFIGURE, /* followed by a struct display_preferences */
 
     /* From the desktop to a program */
     MESSAGE_HELLO, /* the first one */
@@ -67,7 +67,6 @@ struct message {
             char text[EVENT_TEXT_SIZE];
         } key;
         struct pointer pointer;
-        struct display_preferences preferences; /* MESSAGE_CONFIGURE */
         int process; /* MESSAGE_HELLO */
         int choice;
         int part;   /* MESSAGE_SHOW, where it is negative if that does not matter, and MESSAGE_ASKED */

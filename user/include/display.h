@@ -10,6 +10,8 @@
 #define MAX_DISPLAY_SCALE 3
 #define MAX_DISPLAY_SIZE  16384 /* the width and height */
 #define USUAL_BACKGROUND  0x005555
+#define WALLPAPERS        "/usr/share/wallpapers"
+#define USUAL_WALLPAPER   WALLPAPERS "/bamboo.jpg"
 
 struct display_preferences {
     struct display_mode mode; /* or 0 to keep what the computer starts with */
@@ -17,6 +19,7 @@ struct display_preferences {
     uint32_t background;      /* the colour of the desktop, where there is no wallpaper */
     struct display_mode trial; /* see below; 0 if there is none */
     bool has_wallpaper;
+    char wallpaper[PATH_MAX]; /* the file, also if it is not shown */
 };
 
 /* What is missing in the file, or makes no sense, gets its usual value. */

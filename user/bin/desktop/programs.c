@@ -326,6 +326,17 @@ static void announce_clipboard(const struct program *source)
     }
 }
 
+static bool use_preferences(const struct program *program, const char *data, size_t length)
+{
+    static struct display_preferences preferences;
+    if (length != sizeof(preferences))
+        return false;
+    memcpy(&preferences, data, sizeof(preferences));
+    preferences.wallpaper[sizeof(preferences.wallpaper) - 1] = '\0';
+    answer(program, configure(&preferences));
+    return true;
+}
+
 static bool handle_message(struct program *program, const struct message *message,
                            const char *data, size_t length)
 {
@@ -337,8 +348,7 @@ static bool handle_message(struct program *program, const struct message *messag
         show(program, data, message->part);
         return true;
     case MESSAGE_CONFIGURE:
-        answer(program, configure(&message->preferences));
-        return true;
+        return use_preferences(program, data, length);
     case MESSAGE_CLIPBOARD:
         announce_clipboard(program);
         return true;

@@ -50,9 +50,9 @@ void picture_restore(struct area area, const uint32_t *pixels);
 
 /* --- wallpaper.c ----------------------------------------------------------- */
 
-/* Start to load the wallpaper in the size of the screen, unless it is there already, or remove it.
- * The caller has to draw everything again. */
-void wallpaper_configure(bool wanted);
+/* Start to load this file in the size of the screen, unless it is there already. With NULL, there is
+ * no wallpaper. The caller has to draw everything again. */
+void wallpaper_configure(const char *path);
 
 /* The file from which the wallpaper is just coming, or -1, and read what there is. */
 int wallpaper_file(void);
@@ -61,8 +61,11 @@ void wallpaper_read(void);
 /* Draw what is behind all windows: the wallpaper or the colour. */
 void wallpaper_draw(struct area area);
 
-/* The main function of the process that loads it. It gets the size of the screen. */
-int wallpaper_send(const char *across, const char *down);
+/* --- picture.c ------------------------------------------------------------- */
+
+/* The main function of the process that loads pictures, see picture_load(). It gets the size that is
+ * wanted. */
+int picture_send(const char *path, const char *across, const char *down);
 
 /* --- main.c ---------------------------------------------------------------- */
 

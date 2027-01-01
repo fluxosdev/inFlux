@@ -34,6 +34,15 @@ struct window *settings_window(void)
     return settings.is_open ? &settings.window : NULL;
 }
 
+static struct application application;
+
+void watch_file(int file, void (*ready)(void))
+{
+    application.files[0] = file;
+    application.file_count = file >= 0 ? 1 : 0;
+    application.ready = ready;
+}
+
 static struct area page_area(void)
 {
     return (struct area){ PAGE_X, BORDER, PAGE_WIDTH, settings.page_height };
@@ -268,6 +277,7 @@ int main(int argc, char **argv)
     window_open(&settings.window, &type, WIDTH, settings.page_height + 2 * BORDER, "Settings",
                 NULL);
     window_set_identity(&settings.window, IDENTITY);
-    gui_run(&(struct application){ .update = update });
+    application.update = update;
+    gui_run(&application);
     return 0;
 }

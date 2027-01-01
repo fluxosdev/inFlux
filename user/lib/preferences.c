@@ -93,6 +93,18 @@ void take_preferred_mode(const char *text, const char *name, struct display_mode
         *mode = result;
 }
 
+void take_preferred_path(const char *text, const char *name, char path[PATH_MAX])
+{
+    const char *found = find(text, name);
+    size_t length = 0;
+    while (found && !is_end(found[length]))
+        length++;
+    if (length == 0 || length >= PATH_MAX || found[0] != '/')
+        return;
+    memcpy(path, found, length);
+    path[length] = '\0';
+}
+
 int save_preferences(const char *path, const char *text)
 {
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC);

@@ -11,13 +11,15 @@ void load_display_preferences(struct display_preferences *preferences)
 {
     char text[PREFERENCES_SIZE];
     uint32_t scale = 1, wallpaper = 1;
-    *preferences = (struct display_preferences){ .background = USUAL_BACKGROUND };
+    *preferences = (struct display_preferences){ .background = USUAL_BACKGROUND,
+                                                  .wallpaper = USUAL_WALLPAPER };
     load_preferences(PREFERENCES, text);
     take_preferred_mode(text, "resolution", &preferences->mode);
     take_preferred_mode(text, "trial", &preferences->trial);
     take_preferred_colour(text, "background", &preferences->background);
     take_preference(text, "scale", MAX_DISPLAY_SCALE, &scale);
     take_preference(text, "wallpaper", 1, &wallpaper);
+    take_preferred_path(text, "picture", preferences->wallpaper);
     preferences->has_wallpaper = wallpaper;
     preferences->scale = scale > 0 ? (int)scale : 1;
 }
@@ -34,8 +36,9 @@ static void add_mode(char text[PREFERENCES_SIZE], const char *name, struct displ
 int save_display_preferences(const struct display_preferences *preferences)
 {
     char text[PREFERENCES_SIZE];
-    snprintf(text, sizeof(text), "scale=%d\nbackground=%06x\nwallpaper=%d\n", preferences->scale,
-             preferences->background, preferences->has_wallpaper);
+    snprintf(text, sizeof(text), "scale=%d\nbackground=%06x\nwallpaper=%d\npicture=%s\n",
+             preferences->scale, preferences->background, preferences->has_wallpaper,
+             preferences->wallpaper);
     add_mode(text, "resolution", preferences->mode);
     add_mode(text, "trial", preferences->trial);
     return save_preferences(PREFERENCES, text);

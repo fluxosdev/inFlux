@@ -4,7 +4,7 @@
 
 /* Small text files in which settings are kept. Each line is one of them, such as volume=75. */
 
-#define PREFERENCES_SIZE 256
+#define PREFERENCES_SIZE (PATH_MAX + 256)
 
 /* Read such a file. The text is empty if there is none. */
 void load_preferences(const char *path, char text[PREFERENCES_SIZE]);
@@ -16,6 +16,9 @@ void take_preference(const char *text, const char *name, uint32_t max, uint32_t 
  * 1280x800. */
 void take_preferred_colour(const char *text, const char *name, uint32_t *colour);
 void take_preferred_mode(const char *text, const char *name, struct display_mode *mode);
+
+/* The same for the path of a file, which starts with a slash. */
+void take_preferred_path(const char *text, const char *name, char path[PATH_MAX]);
 
 /* Read a resolution, which ends at the first character that is not a part of it. Returns where that
  * is, or NULL if it is none. */
