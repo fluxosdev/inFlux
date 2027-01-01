@@ -78,6 +78,106 @@ registers_survive:
     pop rbx
     ret
 
+; bool fpu_survives(uint64_t seed, uint64_t iterations)
+;
+; The same for the registers for floating-point numbers, along with their control registers. The seed
+; must be less than 4 to fit into those, as the rounding mode.
+
+global fpu_survives
+fpu_survives:
+    push rbx
+    push rbp
+    mov rbp, rsp
+    mov rbx, rsi
+    sub rsp, 1024 + 32
+    and rsp, -16                ; [rsp]: the state as it should be; [rsp + 512]: as it is
+
+    fninit
+    mov eax, edi
+    shl eax, 10
+    or eax, 0x037F
+    mov [rsp + 1024], eax
+    fldcw [rsp + 1024]
+    mov eax, edi
+    shl eax, 13
+    or eax, 0x1F80
+    mov [rsp + 1024], eax
+    ldmxcsr [rsp + 1024]
+%assign number 0
+%rep 8
+    lea rax, [rdi + 10 * number]
+    mov [rsp + 1024], rax
+    fild qword [rsp + 1024]
+    %assign number number + 1
+%endrep
+%assign number 0
+%rep 16
+    lea rax, [rdi + 1000 * number]
+    movq xmm%+number, rax
+    punpcklqdq xmm%+number, xmm%+number
+    %assign number number + 1
+%endrep
+    cld
+    fxsave64 [rsp]
+.loop:
+    test rbx, 1023
+    jnz .skip
+    mov eax, SYS_YIELD
+    syscall
+    test rax, rax
+    jnz .changed
+    fxsave64 [rsp + 512]
+    mov rsi, rsp
+    lea rdi, [rsp + 512]
+    mov ecx, 416 / 8            ; the rest is reserved
+    repe cmpsq
+    jne .changed
+.skip:
+    dec rbx
+    jnz .loop
+    mov eax, 1
+    jmp .return
+.changed:
+    xor eax, eax
+.return:
+    fninit
+    mov dword [rsp + 1024], 0x1F80
+    ldmxcsr [rsp + 1024]
+    mov rsp, rbp
+    pop rbp
+    pop rbx
+    ret
+
+; bool fpu_is_clear(void)
+;
+; Whether the control registers have their usual contents, and there is nothing in the others. This
+; only works at the very start of a program.
+
+global fpu_is_clear
+fpu_is_clear:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 512
+    and rsp, -16
+    fxsave64 [rsp]
+    cmp word [rsp], 0x037F
+    jne .no
+    cmp dword [rsp + 24], 0x1F80
+    jne .no
+    cld
+    xor eax, eax
+    lea rdi, [rsp + 32]
+    mov ecx, 384 / 8
+    repe scasq
+    jne .no
+    mov eax, 1
+    leave
+    ret
+.no:
+    xor eax, eax
+    leave
+    ret
+
 ; bool flags_survive(uint64_t iterations)
 ;
 ; Run with the direction flag and others set that the kernel must neither trip over nor
@@ -134,14 +234,31 @@ use_io_port:
     out 0x80, al
     ret
 
-global use_x87
-use_x87:
+global fail_in_x87                      ; divide by zero, with the exception for that enabled
+fail_in_x87:
+    push 0x037B
+    fldcw [rsp]
     fld1
+    fldz
+    fdivp
+    fwait
+    pop rax
     ret
 
-global use_sse
-use_sse:
-    xorps xmm0, xmm0
+global fail_in_sse
+fail_in_sse:
+    push 0x1D80
+    ldmxcsr [rsp]
+    pop rax
+    mov eax, 1
+    cvtsi2ss xmm0, eax
+    xorps xmm1, xmm1
+    divss xmm0, xmm1
+    ret
+
+global use_avx                          ; whose registers would not survive a thread switch
+use_avx:
+    vxorps ymm0, ymm0, ymm0
     ret
 
 global return_to_non_canonical

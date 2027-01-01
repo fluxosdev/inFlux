@@ -142,6 +142,8 @@ enum icon_name {
     ICON_DISK,
     ICON_MONITOR,
     ICON_NETWORK,
+    ICON_SOUND,
+    ICON_GEARS,
     ICON_REMOVABLE,
     ICON_DISC,
     ICON_PROGRAM,
@@ -306,6 +308,10 @@ struct application {
     void (*ready)(void);
     int files[MAX_APPLICATION_FILES];
     int file_count;
+    /* For pictures that move: called every `frame_interval` milliseconds, or less often if there is
+     * too much to do. */
+    void (*frame)(void);
+    int frame_interval;
 };
 
 /* Connect to the desktop, which has to come first. If there is none, the program ends with an error
@@ -381,6 +387,24 @@ void button_draw(struct area area, const char *text, bool is_default, bool press
 
 /* One of several things to choose from, with a circle before the text. */
 void option_draw(int x, int y, const char *text, bool chosen, bool enabled);
+
+/* Something that can be switched on or off, with a box before the text. */
+void checkbox_draw(int x, int y, const char *text, bool checked, bool enabled);
+
+/* A horizontal slider for a number from 0 to `max`. */
+struct slider {
+    int max, value;
+    bool dragging;
+    int drag_x; /* where on the handle that started */
+};
+
+#define SLIDER_HEIGHT 22
+
+/* The area has this height. */
+void slider_draw(const struct slider *slider, struct area area, bool enabled);
+
+/* Handle the pointer. Returns whether it was meant for the slider. */
+bool slider_pointer(struct slider *slider, struct area area, const struct pointer *pointer);
 
 #define TOOLBAR_HEIGHT 36
 

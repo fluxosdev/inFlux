@@ -99,6 +99,20 @@ enum syscall_number {
 
     SYS_MESSAGES, /* (uint64_t *position, char *buffer, size_t size) -> count, for what the kernel
                    * has printed. The position is 0 for the oldest, and moves on. */
+
+    /* See sound.h. */
+    SYS_SOUND_OPEN,      /* (unsigned rate) -> fd */
+    SYS_SOUND_INFO,      /* (struct sound_info *info) */
+    SYS_SOUND_CONFIGURE, /* (const struct sound_settings *settings) */
+
+    /* See gpu.h. All but the first one need the file that it returns. */
+    SYS_GPU_OPEN,    /* (struct gpu_info *info) -> fd */
+    SYS_GPU_RESIZE,  /* (int fd, unsigned width, unsigned height) */
+    SYS_GPU_TEXTURE, /* (int fd, unsigned number, const struct gpu_texture *texture), where NULL
+                      * deletes it */
+    SYS_GPU_DRAW,    /* (int fd, const struct gpu_draw *draws, unsigned draw_count,
+                      *  const struct gpu_vertex *vertices, unsigned vertex_count) */
+    SYS_GPU_READ,    /* (int fd, uint32_t *colours), 0xAARRGGBB row by row from the top */
 };
 
 /* Enough for some keys. */

@@ -1,6 +1,7 @@
 #include "arch/x86_64/usermode.h"
 
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/fpu.h"
 #include "arch/x86_64/gdt.h"
 #include "lib/kprintf.h"
 
@@ -29,9 +30,7 @@ void usermode_init(void)
     wrmsr(MSR_SFMASK, RFLAGS_IF | RFLAGS_TF | RFLAGS_DF | RFLAGS_NT | RFLAGS_AC);
     wrmsr(MSR_EFER, rdmsr(MSR_EFER) | EFER_SCE);
 
-    /* Thread switches do not save x87 and SSE registers, so make using them fault instead
-     * of quietly mixing up the values of different programs. SSE is off by default. */
-    write_cr0(read_cr0() | CR0_EM);
+    fpu_init();
 
     /* The kernel only ever accesses user memory through the direct map (usercopy.h). If the
      * CPU can enforce that, let it, so that a mistake cannot go unnoticed. */

@@ -12,10 +12,12 @@
 #include "drivers/ahci.h"
 #include "drivers/block.h"
 #include "drivers/console.h"
+#include "drivers/hda/hda.h"
 #include "drivers/ide.h"
 #include "drivers/ne2000.h"
 #include "drivers/nvme.h"
 #include "drivers/ps2.h"
+#include "drivers/radeon/radeon.h"
 #include "drivers/rtl8111.h"
 #include "drivers/screen.h"
 #include "drivers/serial.h"
@@ -78,6 +80,8 @@ static void find_devices(void)
     net_init();
     ne2000_init();
     rtl8111_init();
+    hda_init();
+    radeon_init();
 }
 
 /* The files are on the partition that the kernel has been loaded from. */
@@ -140,7 +144,7 @@ _Noreturn void kmain(void)
     boot_info_init(&boot);
     screen_init(&boot);
 
-    kprintf("\ninFlux v0.1.1 kernel\n");
+    kprintf("\ninFlux v0.1.2 kernel\n");
     kprintf("gdt: loaded, TSS active\n");
     kprintf("idt: %d vectors installed\n", IDT_VECTORS);
     kprintf("boot: %s %s, command line \"%s\"\n",

@@ -8,9 +8,15 @@
 #define RFLAGS_NT (1ull << 14)
 #define RFLAGS_AC (1ull << 18)
 
-#define CR0_EM   (1ull << 2)  /* x87 instructions fault */
-#define CR4_SMEP (1ull << 20) /* the kernel cannot execute user pages */
-#define CR4_SMAP (1ull << 21) /* the kernel cannot access user pages */
+#define CR0_MP         (1ull << 1)  /* WAIT obeys CR0_TS, like all other x87 instructions */
+#define CR0_EM         (1ull << 2)  /* x87 instructions fault */
+#define CR0_TS         (1ull << 3)  /* x87 and SSE instructions fault */
+#define CR0_NE         (1ull << 5)  /* x87 errors cause exceptions, not interrupts */
+#define CR4_OSFXSR     (1ull << 9)  /* SSE instructions work */
+#define CR4_OSXMMEXCPT (1ull << 10) /* and their errors cause exceptions of their own */
+#define CR4_OSXSAVE    (1ull << 18) /* AVX instructions can work */
+#define CR4_SMEP       (1ull << 20) /* the kernel cannot execute user pages */
+#define CR4_SMAP       (1ull << 21) /* the kernel cannot access user pages */
 
 #define MSR_APIC_BASE 0x1Bu
 #define APIC_BASE_X2APIC (1ull << 10)
@@ -85,6 +91,19 @@ static inline void inl_repeated(uint16_t port, void *buffer, uint64_t count)
 static inline void memory_barrier(void)
 {
     __asm__ volatile("" : : : "memory");
+}
+
+#define CACHE_LINE 64
+
+/* Write what the caches have of some memory back to it, and forget it there. This is for devices
+ * that access memory without looking into the caches: before they read, and before we read what they
+ * have written. */
+static inline void cache_flush(const volatile void *data, uint64_t size)
+{
+    uint64_t end = (uint64_t)data + size;
+    for (uint64_t line = (uint64_t)data & ~(CACHE_LINE - 1ul); line < end; line += CACHE_LINE)
+        __asm__ volatile("clflush (%0)" : : "r"(line) : "memory");
+    __asm__ volatile("mfence" : : : "memory");
 }
 
 static inline void cpu_relax(void)

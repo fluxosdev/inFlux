@@ -1,3 +1,5 @@
+#include <sound.h>
+
 #include "desktop.h"
 
 /* What the menus and the dock have in common. */
@@ -39,14 +41,35 @@ void action_network(struct window *window)
     start(window, "network");
 }
 
+void action_sound(struct window *window)
+{
+    start(window, "sound");
+}
+
 void action_processes(struct window *window)
 {
     start(window, "taskmanager");
 }
 
+void action_gears(struct window *window)
+{
+    start(window, "gears");
+}
+
 void action_install(struct window *window)
 {
     start(window, "installer");
+}
+
+void play_startup_sound(void)
+{
+    struct sound_preferences preferences;
+    load_sound_preferences(&preferences);
+    if (!preferences.has_startup_sound)
+        return;
+    /* Without a sound card this ends with a message that nobody sees. */
+    char *const arguments[] = { "play", "/usr/share/sounds/startup.wav", NULL };
+    launch(NULL, arguments);
 }
 
 static void use_power(enum power_action action)

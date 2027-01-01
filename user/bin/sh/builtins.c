@@ -45,7 +45,7 @@ static int run_help(int argc, char *const argv[], const int files[3])
              "Text       grep [-v] text, head [-n lines], wc, echo [-n]\n"
              "Network    ifconfig, ping [-c count] host, wget [-O file] url, nc [-l] [-u] [host] port,\n"
              "           netstat\n"
-             "Other      sleep, clear, hello, sh [script]\n"
+             "Other      play file.wav, sleep, clear, hello, sh [script]\n"
              "Shell      cd, history, set, unset, exit, help\n"
              "Jobs       jobs, fg [%%job], kill %%job\n"
              "Syntax     a; b   'quotes' \"quotes\" \\   # comment\n"

@@ -1,5 +1,7 @@
+#include <abi/gpu.h>
 #include <http.h>
 #include <network.h>
+#include <sound.h>
 
 #include "../tls/certificate.h"
 
@@ -22,16 +24,20 @@
 /* usertest.asm */
 bool registers_survive(uint64_t seed, uint64_t iterations);
 bool flags_survive(uint64_t iterations);
+bool fpu_survives(uint64_t seed, uint64_t iterations);
+bool fpu_is_clear(void);
 void use_privileged_instruction(void);
 void use_io_port(void);
-void use_x87(void);
-void use_sse(void);
+void fail_in_x87(void);
+void fail_in_sse(void);
+void use_avx(void);
 void return_to_non_canonical(void);
 void use_bad_stack(void);
 void use_trap_flag(void);
 
 /* start.asm */
 int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
+int64_t system_call_5(uint64_t number, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
 
 /* Room for whichever test is running. There is only one such area because many of us have to fit
  * into memory at the same time. */
@@ -227,22 +233,23 @@ static int misbehave(const char *how)
     case 'l': use_privileged_instruction(); break;
     case 'm': use_io_port(); break;
     case 'n': return_to_non_canonical(); break;
-    case 'o': use_x87(); break;
-    case 'p': use_sse(); break;
+    case 'o': fail_in_x87(); break;
+    case 'p': fail_in_sse(); break;
     case 'q': use_bad_stack(); break;
     case 'r': use_trap_flag(); break;
     case 's': return *(volatile int *)0x7ffffffff000; /* just past the stack */
     case 't': __asm__ volatile("int $32"); break;     /* pretend to be the timer */
     case 'u': return use_shrunk_memory();
+    case 'v': use_avx(); break;
     }
     return 0;
 }
 
 static void test_faults(void)
 {
-    enum { DE = 0, DB = 1, UD = 6, NM = 7, GP = 13, PF = 14 };
+    enum { DE = 0, DB = 1, UD = 6, GP = 13, PF = 14, MF = 16, XM = 19 };
     static const uint8_t expected[] = {
-        PF, PF, PF, PF, PF, PF, PF, PF, PF, DE, UD, GP, GP, GP, NM, UD, PF, DB, PF, GP, PF,
+        PF, PF, PF, PF, PF, PF, PF, PF, PF, DE, UD, GP, GP, GP, MF, XM, PF, DB, PF, GP, PF, UD,
     };
     for (size_t i = 0; i < sizeof(expected); i++) {
         char how[] = { (char)('a' + i), '\0' };
@@ -280,6 +287,8 @@ static int check_isolation(const char *argument)
     }
     if (!registers_survive(own * 0x0101010101010101ul, 2000000))
         return 2;
+    if (!fpu_survives(own % 4, 2000000))
+        return 5;
     return flags_survive(2000000) ? 0 : 4;
 }
 
@@ -311,6 +320,7 @@ static void test_isolation(void)
         CHECK(fd >= 0);
     }
     CHECK(close(fd) == 0 && remove("/busy") == 0);
+    CHECK(finish(start("clear-fpu", NULL)) == 0);
     for (int i = 0; i < 4; i++)
         CHECK(finish(pids[i]) == 0);
     printf("usertest: isolation ok\n");
@@ -1516,6 +1526,340 @@ static void test_time(void)
     printf("usertest: time ok\n");
 }
 
+/* --- Sound --------------------------------------------------------------- */
+
+/* 100 ms of silence, which everything here plays. */
+#define SILENCE_SIZE (SOUND_RATE / 10 * SOUND_FRAME_SIZE)
+
+/* Write more than is stored in advance, until somebody ends this. */
+static int play_for_ever(void)
+{
+    static const uint8_t silence[SILENCE_SIZE];
+    int sound = sound_open(SOUND_RATE);
+    CHECK(sound >= 0);
+    while (write_all(sound, silence, sizeof(silence)) == 0)
+        ;
+    return 1;
+}
+
+/* The volume, while something is played, and the file in which it is kept. */
+static void test_sound_settings(void)
+{
+    static struct sound_info info;
+    struct sound_preferences before, preferences;
+    CHECK(sound_info(&info) == 0 && info.chip != 0);
+    CHECK(info.output_count > 0 && info.output_count <= SOUND_MAX_OUTPUTS);
+    CHECK(sound_info(UNMAPPED) == -EFAULT && sound_info(KERNEL_ADDRESS) == -EFAULT);
+    CHECK(configure_sound(UNMAPPED) == -EFAULT && configure_sound(KERNEL_ADDRESS) == -EFAULT);
+    struct sound_settings usual = info.settings;
+    CHECK(configure_sound(&(struct sound_settings){ .volume = -1 }) == -EINVAL);
+    CHECK(configure_sound(&(struct sound_settings){ .volume = SOUND_MAX_VOLUME + 1 }) == -EINVAL);
+    CHECK(sound_info(&info) == 0 && info.settings.volume == usual.volume);
+
+    int sound = sound_open(SOUND_RATE);
+    CHECK(sound >= 0 && write_all(sound, scratch, SILENCE_SIZE) == 0);
+    for (int volume = 0; volume <= SOUND_MAX_VOLUME; volume++) {
+        struct sound_settings settings = { .volume = volume, .is_muted = volume % 2 };
+        CHECK(configure_sound(&settings) == 0 && sound_info(&info) == 0);
+        CHECK(info.settings.volume == volume && info.settings.is_muted == volume % 2);
+    }
+    CHECK(close(sound) == 0);
+    CHECK(configure_sound(&usual) == 0);
+
+    load_sound_preferences(&before);
+    preferences = (struct sound_preferences){ { .volume = 7, .is_muted = 1 }, false };
+    CHECK(save_sound_preferences(&preferences) == 0);
+    load_sound_preferences(&preferences);
+    CHECK(preferences.settings.volume == 7 && preferences.settings.is_muted);
+    CHECK(!preferences.has_startup_sound);
+    int fd = open("/etc/sound.conf", O_WRONLY | O_TRUNC); /* only one line makes sense */
+    CHECK(fd >= 0 && write_all(fd, "volume=101\nnonsense\n\nmuted=1\nstartup=", 39) == 0);
+    CHECK(close(fd) == 0);
+    load_sound_preferences(&preferences);
+    CHECK(preferences.settings.volume == SOUND_USUAL_VOLUME && preferences.settings.is_muted);
+    CHECK(preferences.has_startup_sound);
+    CHECK(remove("/etc/sound.conf") == 0);
+    load_sound_preferences(&preferences);
+    CHECK(preferences.settings.volume == SOUND_USUAL_VOLUME && !preferences.settings.is_muted);
+    CHECK(save_sound_preferences(&before) == 0);
+}
+
+static void test_sound(void)
+{
+    CHECK(sound_open(0) < 0 && sound_open(1) < 0 && sound_open(UINT32_MAX) < 0);
+    int sound = sound_open(SOUND_RATE);
+    if (sound == -ENODEV) {
+        printf("usertest: sound left out, as there is no card\n");
+        return;
+    }
+    CHECK(sound >= 0 && sound_open(SOUND_RATE) == -EBUSY);
+    CHECK(read(sound, scratch, 4) == -EBADF);
+    CHECK(write(sound, UNMAPPED, 4) == -EFAULT && write(sound, KERNEL_ADDRESS, 4) == -EFAULT);
+    CHECK(close(sound) == 0); /* without having played anything */
+
+    /* Closing waits until it has been played, also if that does not end with a whole sample. */
+    memset(scratch, 0, sizeof(scratch));
+    sound = sound_open(SOUND_RATE);
+    CHECK(sound >= 0);
+    uint64_t start_time = uptime();
+    CHECK(write_all(sound, scratch, 2 * SILENCE_SIZE + 1) == 0);
+    CHECK(close(sound) == 0);
+    uint64_t time = uptime() - start_time;
+    CHECK(time >= 200 && time < 1000);
+
+    /* More than fits at once, with pauses in which it runs out. */
+    sound = sound_open(SOUND_RATE);
+    CHECK(sound >= 0);
+    start_time = uptime();
+    for (int i = 0; i < 2; i++) {
+        CHECK(write_all(sound, scratch, SILENCE_SIZE) == 0);
+        sleep(200);
+    }
+    CHECK(write_all(sound, scratch, sizeof(scratch)) == 0);
+    CHECK(close(sound) == 0);
+    CHECK(uptime() - start_time >= 400 + sizeof(scratch) * 100 / SILENCE_SIZE);
+
+    /* Killing a process does not wait. */
+    int pid = start_in_group("play", NULL, GROUP_NEW);
+    sleep(300);
+    CHECK(sound_open(SOUND_RATE) == -EBUSY);
+    start_time = uptime();
+    CHECK(kill(pid) == 0);
+    CHECK(finish(pid) == STATUS_KILLED);
+    CHECK(uptime() - start_time < 200);
+    sound = sound_open(SOUND_RATE);
+    CHECK(sound >= 0 && close(sound) == 0);
+    test_sound_settings();
+    printf("usertest: sound ok\n");
+}
+
+/* --- Graphics -------------------------------------------------------------- */
+
+#define IMAGE_SIZE 50 /* the card has to use more than that for each row */
+
+static int open_gpu(void)
+{
+    static struct gpu_info info;
+    return (int)system_call(SYS_GPU_OPEN, (uint64_t)&info, 0, 0, 0);
+}
+
+static int64_t resize_image(int gpu, uint64_t width, uint64_t height)
+{
+    return system_call(SYS_GPU_RESIZE, (uint64_t)gpu, width, height, 0);
+}
+
+static int64_t read_image(int gpu, void *colours)
+{
+    return system_call(SYS_GPU_READ, (uint64_t)gpu, (uint64_t)colours, 0, 0);
+}
+
+static int64_t set_texture(int gpu, uint64_t number, const void *texture)
+{
+    return system_call(SYS_GPU_TEXTURE, (uint64_t)gpu, number, (uint64_t)texture, 0);
+}
+
+static int64_t draw(int gpu, const void *draws, uint64_t draw_count, const void *vertices,
+                    uint64_t vertex_count)
+{
+    return system_call_5(SYS_GPU_DRAW, (uint64_t)gpu, (uint64_t)draws, draw_count,
+                         (uint64_t)vertices, vertex_count);
+}
+
+/* Two triangles that cover the image, in a colour that is 0xFFFF0033. */
+static struct gpu_vertex corners[6];
+static const struct gpu_draw whole_image = {
+    .count = 6,
+    .scale = { IMAGE_SIZE / 2, IMAGE_SIZE / 2, 1 },
+    .offset = { IMAGE_SIZE / 2, IMAGE_SIZE / 2, 0 },
+    .scissor_width = IMAGE_SIZE,
+    .scissor_height = IMAGE_SIZE,
+    .texture = -1,
+    .alpha_test = GPU_ALWAYS,
+    .depth_test = GPU_ALWAYS,
+    .source_factor = GPU_ONE,
+    .colour_mask = 0xF,
+};
+
+static void prepare_corners(void)
+{
+    for (int i = 0; i < 6; i++) {
+        float x = i == 1 || i == 3 || i == 4 ? 1 : -1, y = i == 2 || i == 4 || i == 5 ? 1 : -1;
+        corners[i] = (struct gpu_vertex){ .position = { x, y, 0, 1 }, .colour = { 1, 0, 0.2f, 1 },
+                                          .texture = { 0.5f, 0.5f, 1 }, .fog = 1 };
+    }
+}
+
+static bool image_is(int gpu, uint32_t colour)
+{
+    static uint32_t image[IMAGE_SIZE * IMAGE_SIZE];
+    memset(image, 0, sizeof(image));
+    CHECK(read_image(gpu, image) == 0);
+    for (int i = 0; i < IMAGE_SIZE * IMAGE_SIZE; i++)
+        if (image[i] != colour)
+            return false;
+    return true;
+}
+
+static int draw_for_ever(void)
+{
+    int gpu = open_gpu();
+    prepare_corners();
+    CHECK(gpu >= 0 && resize_image(gpu, IMAGE_SIZE, IMAGE_SIZE) == 0);
+    while (draw(gpu, &whole_image, 1, corners, 6) == 0 && image_is(gpu, 0xFFFF0033))
+        ;
+    return 1;
+}
+
+static void test_bad_draws(int gpu)
+{
+    CHECK(draw(gpu, UNMAPPED, 1, corners, 6) == -EFAULT);
+    CHECK(draw(gpu, KERNEL_ADDRESS, 1, corners, 6) == -EFAULT);
+    CHECK(draw(gpu, &whole_image, 1, UNMAPPED, 6) == -EFAULT);
+    CHECK(draw(gpu, &whole_image, 1, KERNEL_ADDRESS, 6) == -EFAULT);
+    CHECK(draw(gpu, &whole_image, GPU_MAX_DRAWS + 1, corners, 6) == -EINVAL);
+    CHECK(draw(gpu, &whole_image, UINT64_MAX, corners, 6) == -EINVAL);
+    CHECK(draw(gpu, &whole_image, 1, corners, GPU_MAX_VERTICES + 1) == -EINVAL);
+    CHECK(draw(gpu, &whole_image, 1, corners, 5) == -EINVAL);
+
+    /* One wrong number each, at the place of some member. */
+    static const struct {
+        size_t place;
+        uint32_t value;
+    } mistakes[] = {
+        { offsetof(struct gpu_draw, first), 1 },
+        { offsetof(struct gpu_draw, first), UINT32_MAX - 5 },
+        { offsetof(struct gpu_draw, count), 5 },
+        { offsetof(struct gpu_draw, count), UINT32_MAX },
+        { offsetof(struct gpu_draw, scissor_x), 1 },
+        { offsetof(struct gpu_draw, scissor_y), UINT32_MAX - IMAGE_SIZE + 1 },
+        { offsetof(struct gpu_draw, scissor_width), IMAGE_SIZE + 1 },
+        { offsetof(struct gpu_draw, scissor_height), UINT32_MAX },
+        { offsetof(struct gpu_draw, texture), 5 }, /* there is none with this number */
+        { offsetof(struct gpu_draw, texture), GPU_MAX_TEXTURES },
+        { offsetof(struct gpu_draw, texture), (uint32_t)-2 },
+        { offsetof(struct gpu_draw, min_filter), GPU_FILTERS },
+        { offsetof(struct gpu_draw, mag_filter), GPU_NEAREST_IN_NEAREST_LEVEL },
+        { offsetof(struct gpu_draw, wrap_s), GPU_WRAPS },
+        { offsetof(struct gpu_draw, wrap_t), UINT32_MAX },
+        { offsetof(struct gpu_draw, combine_colour), GPU_COMBINATIONS },
+        { offsetof(struct gpu_draw, combine_alpha), GPU_DECAL },
+        { offsetof(struct gpu_draw, alpha_test), GPU_COMPARISONS },
+        { offsetof(struct gpu_draw, depth_test), GPU_COMPARISONS },
+        { offsetof(struct gpu_draw, source_factor), GPU_FACTORS },
+        { offsetof(struct gpu_draw, target_factor), GPU_FACTORS },
+        { offsetof(struct gpu_draw, colour_mask), 0x10 },
+    };
+    for (size_t i = 0; i < sizeof(mistakes) / sizeof(mistakes[0]); i++) {
+        struct gpu_draw draws[2] = { whole_image, whole_image };
+        memcpy((uint8_t *)&draws[1] + mistakes[i].place, &mistakes[i].value, sizeof(uint32_t));
+        if (draw(gpu, draws, 2, corners, 6) != -EINVAL) {
+            printf("usertest: mistake %lu in a draw has not been noticed\n", i);
+            exit(1);
+        }
+    }
+}
+
+static void test_textures(int gpu)
+{
+    static const uint32_t colours[4] = { 0xFF112233, 0xFF112233, 0xFF112233, 0xFF112233 };
+    struct gpu_texture texture = { 2, 2, 2, 0, { colours, colours } };
+    CHECK(set_texture(gpu, 5, &texture) == 0);
+    CHECK(set_texture(gpu, GPU_MAX_TEXTURES, &texture) == -EINVAL);
+    CHECK(set_texture(gpu, 5, UNMAPPED) == -EFAULT);
+    CHECK(set_texture(gpu, 5, KERNEL_ADDRESS) == -EFAULT);
+    struct gpu_draw textured = whole_image;
+    textured.texture = 5;
+    textured.combine_colour = textured.combine_alpha = GPU_TEXTURE;
+    CHECK(draw(gpu, &textured, 1, corners, 6) == 0 && image_is(gpu, 0xFF112233));
+
+    static const struct gpu_texture bad[] = {
+        { 0, 2, 1, 0, { colours } }, { 2, 3, 1, 0, { colours } },
+        { 2, 2, 0, 0, { colours } }, { 2, 2, 3, 0, { colours, colours, colours } },
+        { 2 * GPU_MAX_TEXTURE_SIZE, 1, 1, 0, { colours } },
+        { 2, 2, UINT32_MAX, 0, { colours } },
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(set_texture(gpu, 5, &bad[i]) == -EINVAL);
+    texture.levels[1] = KERNEL_ADDRESS;
+    CHECK(set_texture(gpu, 5, &texture) == -EFAULT);
+    CHECK(draw(gpu, &textured, 1, corners, 6) == -EINVAL); /* it is not there any more */
+    CHECK(set_texture(gpu, 5, NULL) == 0 && set_texture(gpu, 5, NULL) == 0);
+}
+
+/* Use up the memory of the card. */
+static void test_large_images(void)
+{
+    int gpus[64], count = 0;
+    int64_t error = 0;
+    while (error == 0) {
+        int gpu = open_gpu();
+        error = gpu < 0 ? gpu : resize_image(gpu, GPU_MAX_SIZE, GPU_MAX_SIZE);
+        if (gpu >= 0)
+            gpus[count++] = gpu;
+    }
+    CHECK(count > 1 && (error == -ENOMEM || error == -EMFILE));
+    while (count > 0)
+        CHECK(close(gpus[--count]) == 0);
+}
+
+static void test_graphics_card(int gpu)
+{
+    CHECK(system_call(SYS_GPU_OPEN, (uint64_t)UNMAPPED, 0, 0, 0) == -EFAULT);
+    CHECK(system_call(SYS_GPU_OPEN, (uint64_t)KERNEL_ADDRESS, 0, 0, 0) == -EFAULT);
+    CHECK(read(gpu, scratch, 4) == -EINVAL);
+    prepare_corners();
+    CHECK(draw(gpu, &whole_image, 1, corners, 6) == -EINVAL); /* there is no image yet */
+    CHECK(read_image(gpu, scratch) == -EINVAL);
+    CHECK(resize_image(gpu, 0, 1) == -EINVAL && resize_image(gpu, 1, 0) == -EINVAL);
+    CHECK(resize_image(gpu, GPU_MAX_SIZE + 1, 1) == -EINVAL);
+    CHECK(resize_image(gpu, 1, UINT64_MAX) == -EINVAL);
+    CHECK(resize_image(gpu, IMAGE_SIZE, IMAGE_SIZE) == 0);
+    CHECK(read_image(gpu, UNMAPPED) == -EFAULT && read_image(gpu, KERNEL_ADDRESS) == -EFAULT);
+    test_bad_draws(gpu);
+    test_textures(gpu);
+    test_large_images();
+    CHECK(draw(gpu, NULL, 0, NULL, 0) == 0);
+    CHECK(draw(gpu, &whole_image, 1, corners, 6) == 0 && image_is(gpu, 0xFFFF0033));
+    CHECK(close(gpu) == 0);
+}
+
+/* gltest draws some pictures and checks them. */
+static void test_pictures(void)
+{
+    int output = open("/output", O_WRONLY | O_CREAT);
+    CHECK(output >= 0);
+    char *const argv[] = { "gltest", NULL };
+    const int fds[3] = { STDIN, output, output };
+    int status = finish(spawn("/bin/gltest", argv, fds));
+    close(output);
+    if (status != 0) {
+        output = open("/output", O_RDONLY);
+        int64_t length = read(output, scratch, sizeof(scratch) - 1);
+        printf("usertest: gltest has failed:\n%.*s", (int)(length > 0 ? length : 0), scratch);
+        exit(1);
+    }
+    CHECK(remove("/output") == 0);
+}
+
+static void test_graphics(void)
+{
+    CHECK(resize_image(STDIN, 1, 1) == -EINVAL && read_image(1000, scratch) == -EBADF);
+    CHECK(set_texture(1000, 0, NULL) == -EBADF && draw(STDIN, NULL, 0, NULL, 0) == -EINVAL);
+    int gpu = open_gpu();
+    if (gpu == -ENODEV) {
+        printf("usertest: only the processor draws, as there is no graphics card for that\n");
+        test_pictures();
+    } else {
+        CHECK(gpu >= 0);
+        test_graphics_card(gpu);
+        /* Two programs at the same time must not get in each other's way. */
+        int pid = start_in_group("draw", NULL, GROUP_NEW);
+        test_pictures();
+        CHECK(kill(pid) == 0 && finish(pid) == STATUS_KILLED);
+    }
+    printf("usertest: graphics ok\n");
+}
+
 /* --- The shell and the commands ------------------------------------------ */
 
 static const char script[] =
@@ -1695,7 +2039,7 @@ static const char expected_output[] =
     "usage: cp [-r] source... target\nusage: cp [-r] source... target\n"
     "cp: none: not a directory\n"
     "usage: mkfs [-f] [-n name] disk\nThis erases the disk. lsblk lists the disks.\n"
-    "mkfs: none: no such disk\n"
+    "mkfs: none: no such device\n"
     "usage: mkfs [-f] [-n name] disk\nThis erases the disk. lsblk lists the disks.\n"
     "ls: /s: no such file or directory\n"
     "[z a b a.b a.c b d e q*r qxr\n.h\nd/ e/ d/x.c e/x.c ./e/y /w/b /w/d /w/e\n"
@@ -2198,8 +2542,11 @@ static int read_number(const char *text)
 
 int main(int argc, char **argv)
 {
+    bool was_clear = fpu_is_clear();
     if (argc > 1) {
         const char *mode = argv[1], *argument = argc > 2 ? argv[2] : "";
+        if (strcmp(mode, "clear-fpu") == 0)
+            return was_clear ? 0 : 1;
         if (strcmp(mode, "arguments") == 0)
             return check_arguments(argc, argv);
         if (strcmp(mode, "full-arguments!") == 0)
@@ -2251,6 +2598,10 @@ int main(int argc, char **argv)
             sleep((uint64_t)read_number(argument));
             return read_number(argument);
         }
+        if (strcmp(mode, "play") == 0)
+            return play_for_ever();
+        if (strcmp(mode, "draw") == 0)
+            return draw_for_ever();
         if (strcmp(mode, "accept-nobody") == 0)
             return accept_nobody();
         if (strcmp(mode, "orphans") == 0) {
@@ -2286,6 +2637,8 @@ int main(int argc, char **argv)
     test_terminals();
     test_display();
     test_time();
+    test_sound();
+    test_graphics();
     test_network();
     test_encryption();
     test_shell();

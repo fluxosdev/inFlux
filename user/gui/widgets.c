@@ -271,6 +271,66 @@ void option_draw(int x, int y, const char *text, bool chosen, bool enabled)
     draw_text(&font_regular, x + 20, y, text, strlen(text), enabled ? COLOUR_TEXT : COLOUR_SHADE);
 }
 
+void checkbox_draw(int x, int y, const char *text, bool checked, bool enabled)
+{
+    static const char *const mark[] = {
+        "       #", "      ##", "#    ###", "##  ### ", "######  ", " ####   ", "  ##    ",
+    };
+    fill(x, y + 1, 14, 14, enabled ? COLOUR_PAPER : COLOUR_FACE);
+    draw_sunken(x, y + 1, 14, 14);
+    draw_outline(x + 1, y + 2, 12, 12, enabled ? COLOUR_OUTLINE : COLOUR_SHADE);
+    if (checked)
+        draw_pattern(x + 3, y + 5, mark, 7, enabled ? COLOUR_TEXT : COLOUR_SHADE);
+    draw_text(&font_regular, x + 20, y, text, strlen(text), enabled ? COLOUR_TEXT : COLOUR_SHADE);
+}
+
+/* --- Sliders --------------------------------------------------------------- */
+
+#define HANDLE_WIDTH  11
+#define GROOVE_HEIGHT 4
+
+/* Where the handle is, relative to the area. */
+static int handle_x(const struct slider *slider, struct area area)
+{
+    int range = area.width - HANDLE_WIDTH;
+    return (slider->value * range + slider->max / 2) / slider->max;
+}
+
+void slider_draw(const struct slider *slider, struct area area, bool enabled)
+{
+    int x = area.x + handle_x(slider, area), y = area.y + (area.height - GROOVE_HEIGHT) / 2;
+    fill(area.x, y, area.width, GROOVE_HEIGHT, COLOUR_PAPER);
+    if (enabled)
+        fill(area.x, y, x - area.x, GROOVE_HEIGHT, COLOUR_SELECTION);
+    draw_sunken(area.x, y, area.width, GROOVE_HEIGHT);
+    draw_box(x, area.y, HANDLE_WIDTH, area.height);
+    fill(x + HANDLE_WIDTH / 2, area.y + 6, 1, area.height - 12,
+         enabled ? COLOUR_TEXT : COLOUR_SHADE);
+}
+
+bool slider_pointer(struct slider *slider, struct area area, const struct pointer *pointer)
+{
+    int x = pointer->x - area.x;
+    if (!slider->dragging) {
+        if (pointer->action != POINTER_PRESSED || pointer->button != BUTTON_LEFT ||
+            !area_contains(area, pointer->x, pointer->y))
+            return false;
+        slider->dragging = true;
+        slider->drag_x = x - handle_x(slider, area);
+        if (slider->drag_x < 0 || slider->drag_x >= HANDLE_WIDTH) /* the handle jumps there */
+            slider->drag_x = HANDLE_WIDTH / 2;
+    }
+    if (pointer->action != POINTER_WHEEL && pointer->action != POINTER_LEFT) {
+        int range = area.width - HANDLE_WIDTH;
+        x -= slider->drag_x;
+        x = x < 0 ? 0 : x > range ? range : x;
+        slider->value = (x * slider->max + range / 2) / range;
+    }
+    if (pointer->action == POINTER_RELEASED && pointer->button == BUTTON_LEFT)
+        slider->dragging = false;
+    return true;
+}
+
 /* --- Tool bars ------------------------------------------------------------- */
 
 #define TOOL_SIZE 30

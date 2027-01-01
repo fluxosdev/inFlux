@@ -50,6 +50,7 @@ commands. The terminal that you started QEMU from only shows the messages of the
 | `make run NVME=nvme.img` | the same with an NVMe disk as well |
 | `make run USB=stick.img` | the same with a [USB stick](#usb) |
 | `make run NIC=none` | the same without a [network](#network) |
+| `make run SOUND=none` | the same without [sound](#sound) |
 | `make run-uefi` | boot it through UEFI (needs the package `ovmf`) |
 | `make run-disk`, `make run-disk-uefi` | start what has been [installed](#installing) on the disk, without the CD |
 | `make debug` | wait for GDB to connect before booting |
@@ -155,7 +156,13 @@ starts without the CD and keeps your files. See [below](#installing).
 **Network**, in the menu of the dock, shows the network cards and where they have their addresses
 from. That can be the network itself (DHCP), or you type them in, or switch the card off. Nothing
 changes before a click on *Apply*, and *Revert* goes back to what is used now. The network mask can
-also be a number of bits, such as 24. As with all settings, a restart starts from the beginning.
+also be a number of bits, such as 24. A restart brings back what it was at first.
+
+**Sound**, in the menu of the dock, changes the volume, also with the arrow keys and the mouse
+wheel, or M to mute it, and switches the sound at the start of the desktop on or off. You can hear a
+change at once in what is being played. It also lists the outputs of the sound card, and most cards
+can tell whether something is plugged in there. If inFlux is [installed](#installing), it keeps
+these settings, and otherwise they are only valid until the next restart.
 
 **The task manager**, in the menu of the dock, lists all processes, with the time of the processor
 and the memory that they use, and shows both for the whole computer. A click on the title of a
@@ -164,12 +171,16 @@ mouse button end the selected process, after a question. Every window belongs to
 own, so this also gets rid of a window whose program hangs. Changes in it that are not saved are
 lost. The desktop itself and `init`, which starts it, cannot be ended here.
 
+**Gears**, in the menu of the dock, shows three gears that turn each other, drawn with
+[OpenGL](#graphics). The mouse or the arrow keys turn the view, and the space bar stops them. The
+title has the number of images per second, and whether the graphics card draws them or the processor.
+
 In a terminal, `top` shows the same list. The keys `c`, `m`, `t`, `n` and `i` sort it by processor,
 memory, time, name and number, and `q` quits.
 
 The programs with windows are also commands: `files [directory]`, `editor [file]`, `browser [address
-or file]`, `disks`, `network`, `installer`, `terminal` and `taskmanager`. With `&` at the end, as in
-`editor notes &`, the shell does not wait for them.
+or file]`, `disks`, `network`, `sound`, `gears`, `installer`, `terminal` and `taskmanager`. With `&`
+at the end, as in `editor notes &`, the shell does not wait for them.
 
 To get just a shell on the whole screen, choose *inFlux (text mode)* in the boot menu. That also
 happens if there is no screen that the desktop can draw on. Then QEMU's terminal shows all output.
@@ -344,6 +355,54 @@ is no check whether one has been withdrawn before its time.
 > The encryption was written for this project and nobody has examined it, so don't trust it with
 > real secrets. Everything but `https://` is not encrypted at all, and there is no firewall.
 
+## Sound
+
+When the desktop starts, there is a short sound. `play` plays files:
+
+```
+influx / % play /usr/share/sounds/startup.wav
+```
+
+It can read WAV files that are not compressed. With several files, it plays one after the other, and
+without any, it plays what it gets from its input, as in `cat music.wav | play`. Only one program at
+a time can play something.
+
+In QEMU, you hear it on your own computer. A real computer needs Intel High Definition Audio, which
+most have, also those with processors from AMD. The sound comes out of the jacks for speakers and
+headphones, and out of built-in speakers unless headphones are plugged in, but not over HDMI,
+DisplayPort or USB. `dmesg | grep hda` shows what inFlux has found.
+
+The window [*Sound*](#desktop) has the volume, which is 75 % at first. Each percent is 0.4 dB,
+and 100 % leaves the sound as it is in the file. The settings are in `/etc/sound.conf`.
+
+To have another startup sound, replace `initramfs/usr/share/sounds/startup.wav`. If inFlux is
+[installed](#installing), you can do that in there, with the file `/usr/share/sounds/startup.wav`.
+
+## Graphics
+
+Programs can draw in three dimensions with OpenGL, as it was in version 1.1: triangles, lines and
+points, with light, textures, fog, transparency and a depth for every pixel. This works on every
+computer, as the processor can do all of it.
+
+With a Radeon HD 4850, or another card with the same chip (RV770), such as the HD 4830, 4870 and
+4890, the card draws the triangles. The firmware of the computer has to show its picture with this
+card, and inFlux keeps that as it is. If the card hangs, inFlux resets it, and programs go on with
+the processor. After three times it is not used any more until the next restart.
+
+> [!NOTE]
+> The driver for these cards has not run on a real one yet. It has been tested in QEMU with a model
+> of the chip, which was written for that. Mesa, which Linux uses to draw with these cards, draws
+> correctly with the model as well, apart from some things that the model does not have.
+
+These commands show whether it works:
+
+| Command | What it does |
+| --- | --- |
+| `dmesg \| grep radeon` | show what inFlux has found, and the state of the card if it has hung |
+| `gltest` | draw 22 pictures and check them. With a card, its pictures have to look like those of the processor |
+| `gltest -w` | show these pictures in a window, drawn by the processor on the left, and by the card on the right. The arrow keys go to the next one |
+| `gears -s` | let the processor draw the gears, even if there is a card |
+
 ## What it can do
 
 **Kernel**
@@ -356,7 +415,8 @@ is no check whether one has been withdrawn before its time.
 
 **Programs and files**
 - Programs are ELF files that run in ring 3, each in its own address space, and talk to the
-  kernel through 59 system calls
+  kernel through 67 system calls
+- Each has its own floating-point registers (x87 and SSE), which the kernel itself does not use
 - New processes are started with `spawn` instead of `fork` and `exec`
 - A virtual file system with files and directories in memory, filled from an archive at boot, or on
   the disk that inFlux has been installed on
@@ -367,7 +427,8 @@ is no check whether one has been withdrawn before its time.
 - Each window belongs to a process of its own, which draws the content and sends it to the desktop.
   If one crashes or hangs, the others go on
 - Windows that can be moved, resized and overlap, a dock, a clock, terminals, a file manager, a
-  window for disks, one for the network, a text editor, a web browser and a task manager
+  window for disks, others for the network and the sound, a text editor, a web browser and a task
+  manager
 - The kernel gives the desktop the screen, passes on keys and the mouse, carries the messages
   between it and the programs, and does the work of a terminal. Mice can be PS/2 or USB ones
 
@@ -395,6 +456,19 @@ is no check whether one has been withdrawn before its time.
   certificates are checked (RSA, and ECDSA with P-256 and P-384)
 - A random number generator for keys, which is fed by the CPU and by the times of interrupts
 
+**Sound**
+- Intel High Definition Audio, with a search for the way through the sound chip to each jack and
+  speaker, as every kind of chip is different
+- Sound with 16 bits at the rates that the card has, and conversion of files with others
+- A volume that works the same way on every card, as it is applied to the samples
+
+**Graphics**
+- A library with the functions of OpenGL 1.1, except for the stencil and accumulation buffers,
+  `glRenderMode`, evaluators, `glBitmap`, `glDrawPixels`, `glTexGen` and `glPushAttrib`
+- Drawing with the processor, with the same results
+- A driver for the Radeon HD 4850 and its relatives, which loads programs into the card for the
+  colours, textures and fog, and has it copy the finished image into the memory of the computer
+
 **Web browser**
 - Reads HTML the way the standard describes, also if tags are missing or in the wrong order
 - CSS with selectors, the cascade, variables, `calc()`, nesting and `@media`, and the attributes for
@@ -417,8 +491,9 @@ is no check whether one has been withdrawn before its time.
   matches, the command does not run, as in zsh
 - Line editing, history, quoting, scripts, and Ctrl-C to stop a program
 - Commands: `cat`, `clear`, `cp`, `dmesg`, `echo`, `grep`, `head`, `hello`, `ifconfig`, `install`,
-  `ls`, `lsblk`, `mkdir`, `mkfs`, `mount`, `mv`, `nc`, `netstat`, `ping`, `pwd`, `rm`, `rmdir`,
-  `sleep`, `top`, `touch`, `umount`, `wc`, `wget`. `cp -r`, `mv` and `rm -r` work on whole directories
+  `ls`, `lsblk`, `mkdir`, `mkfs`, `mount`, `mv`, `nc`, `netstat`, `ping`, `play`, `pwd`, `rm`,
+  `rmdir`, `sleep`, `top`, `touch`, `umount`, `wc`, `wget`. `cp -r`, `mv` and `rm -r` work on whole
+  directories
 
 **Not there (yet)**
 - More than one processor
@@ -429,6 +504,8 @@ is no check whether one has been withdrawn before its time.
 - Installing beside another system on the same disk, and updating an installed inFlux
 - FAT12 and FAT16, and creating extended and logical partitions
 - Selecting text in a terminal, and choosing several files at once in the file manager
+- Recording, several programs that play sound at once, and other sound cards
+- Other graphics cards, programs for the card (shaders), and changing the resolution of the screen
 - USB sound and so on, controllers older than USB 3 (EHCI, OHCI, UHCI), and noticing that a card is
   put into a card reader that is already plugged in
 - Showing when a file was changed
@@ -457,9 +534,14 @@ in `initramfs/` appear in the root directory of the running system.
 Programs that use the network need [network.h](user/include/network.h) as well. A small example is
 [nc.c](user/bin/nc.c). For encrypted connections there is [tls.h](user/include/tls.h), and to
 get files from web servers [http.h](user/include/http.h), which [wget.c](user/bin/wget.c) uses.
+Programs that play sound need [sound.h](user/include/sound.h), as [play.c](user/bin/play.c) does.
 
 Programs with a window use [gui.h](user/include/gui.h) as well, which has windows, buttons, text,
 icons and dialogs. A small example is the terminal, [terminal.c](user/bin/terminal.c).
+
+To draw with OpenGL, include [GL/gl.h](user/include/GL/gl.h), and
+[gl_context.h](user/include/gl_context.h), which tells how to get the image. An example is
+[gears.c](user/bin/gears.c). The mathematical functions are in [math.h](user/include/math.h).
 
 ## Testing
 
@@ -482,13 +564,16 @@ reports it.
 | `src/fs` | virtual and in-memory file system, mounting, ISO 9660, disk cache, pipes, messages |
 | `src/fs/fat32` | FAT32 |
 | `src/net` | network interfaces, ARP, IP, ICMP, UDP, TCP, DHCP and sockets |
-| `src/drivers` | serial port, screen, keyboard, mouse, consoles, clock, IDE, SATA, NVMe, partitions, NE2000, RTL8111 |
+| `src/drivers` | serial port, screen, keyboard, mouse, consoles, clock, IDE, SATA, NVMe, partitions, NE2000, RTL8111, sound, graphics |
+| `src/drivers/hda` | Intel High Definition Audio: the controller and the sound chips |
+| `src/drivers/radeon` | the Radeon HD 4850; `radeon.h` describes its parts |
 | `src/drivers/usb` | USB controllers, hubs, keyboards, mice and drives |
 | `src/kernel` | `kmain`, boot information, random numbers, panics |
 | `src/lib` | strings, Unicode, formatted output and the cipher ChaCha20 |
 | `src/abi` | what the kernel and programs share: system calls, error numbers, structures |
 | `user/lib`, `user/include` | the library for programs |
 | `user/gui` | the library for programs with windows |
+| `user/gl` | the library for OpenGL |
 | `user/tls` | the library for encrypted connections: ciphers, signatures, certificates and TLS |
 | `user/http` | the library for addresses and files on web servers |
 | `user/bin` | the programs, with the shell in `user/bin/sh` and the desktop in `user/bin/desktop` |
@@ -510,6 +595,10 @@ own licenses:
 - The icons in `initramfs/usr/share/icons`, except for the logo of inFlux, are from the Tango
   Desktop Project, which has released them into the
   [public domain](https://commons.wikimedia.org/wiki/Tango_icons).
+- The startup sound, `initramfs/usr/share/sounds/startup.wav`, is a modified and shortened version
+  of a sample from the Zero-G sample library, edited in Audacity.
+- The programs for the command processors of the Radeon HD 4850 in
+  `initramfs/usr/share/firmware/radeon` are by AMD, under the terms in the `README` there.
 - The list of trusted certificates in `initramfs/etc/ssl/certificates.pem` is the one of Mozilla, under
   the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/).
 - Limine is downloaded during the build and is part of the finished image. If you pass on

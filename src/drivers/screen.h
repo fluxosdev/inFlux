@@ -35,6 +35,10 @@ struct screen_info screen_get_info(void);
 unsigned screen_width(void);
 unsigned screen_height(void);
 
+/* Where in physical memory the picture is, whatever its format. The size in bytes is 0 if there is
+ * none. */
+void screen_find_memory(uint64_t *address, uint64_t *size);
+
 /* Stop showing the text, or show it again. */
 void screen_take(void);
 void screen_give_back(void);

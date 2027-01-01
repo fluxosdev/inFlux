@@ -410,7 +410,7 @@ const char *error_text(int error)
     case ENOENT:       return "no such file or directory";
     case ESRCH:        return "no such process";
     case EINTR:        return "interrupted";
-    case EIO:          return "disk error";
+    case EIO:          return "device error";
     case E2BIG:        return "argument list too long";
     case ENOEXEC:      return "not a program that can be run";
     case EBADF:        return "bad file descriptor";
@@ -421,7 +421,7 @@ const char *error_text(int error)
     case EBUSY:        return "in use";
     case EEXIST:       return "already exists";
     case EXDEV:        return "on another file system";
-    case ENODEV:       return "no such disk";
+    case ENODEV:       return "no such device";
     case ENOTDIR:      return "not a directory";
     case EISDIR:       return "is a directory";
     case EINVAL:       return "invalid argument";

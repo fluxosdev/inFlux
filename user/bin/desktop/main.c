@@ -294,6 +294,7 @@ int main(void)
     pointer_y = screen_height / 2;
     draw_later((struct area){ 0, 0, screen_width, screen_height });
     action_terminal(NULL);
+    play_startup_sound();
 
     uint64_t next_look = 0;
     for (;;) {

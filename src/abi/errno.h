@@ -17,7 +17,7 @@
 #define EBUSY        16 /* in use */
 #define EEXIST       17 /* already exists */
 #define EXDEV        18 /* on another file system */
-#define ENODEV       19 /* no such disk, or no desktop */
+#define ENODEV       19 /* no such disk, no desktop, no sound card, or no graphics card that can draw */
 #define ENOTDIR      20 /* not a directory */
 #define EISDIR       21 /* is a directory */
 #define EINVAL       22 /* invalid argument */

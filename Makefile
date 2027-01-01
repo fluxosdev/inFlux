@@ -12,6 +12,7 @@
 # Overridable: CROSS_COMPILE=x86_64-elf-  QEMU_EXTRA="-accel kvm"  OVMF=<path>  DISK=<path>
 #              MACHINE=q35 (SATA instead of IDE)  USB=<path> (a USB stick)
 #              NVME=<path> (an NVMe disk)  NIC=<what follows -nic in QEMU>, such as none
+#              SOUND=<what follows -audiodev in QEMU, but no id>, such as none
 
 .SUFFIXES:
 .DELETE_ON_ERROR:
@@ -34,6 +35,7 @@ MACHINE ?= pc
 USB     ?=
 NVME    ?=
 NIC     ?= user,model=ne2k_pci
+SOUND   ?=
 
 # --- Pinned dependencies -----------------------------------------------------
 # Fetched by commit hash, so the content is verified by git itself. The protocol
@@ -89,6 +91,13 @@ TLS_LIB  := $(USER_BUILD)/tls.a
 HTTP_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/http/*.c))
 HTTP_LIB  := $(USER_BUILD)/http.a
 
+# And for drawing with GL.
+GL_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/gl/*.c))
+GL_LIB  := $(USER_BUILD)/gl.a
+
+# In the order in which they need each other.
+USER_LIBS := $(GUI_LIB) $(GL_LIB) $(HTTP_LIB) $(TLS_LIB)
+
 USER_BINARIES := $(USER_PROGRAMS:%=$(USER_BUILD)/bin/%)
 
 # What is built from all files in a directory also depends on the directory itself, as its
@@ -105,11 +114,14 @@ COMMON_CFLAGS := \
 	-fno-stack-protector -fno-pic -fno-pie -fno-lto \
 	-fno-omit-frame-pointer -fno-optimize-sibling-calls \
 	-fno-asynchronous-unwind-tables -fcf-protection=none \
-	-m64 -march=x86-64 -mno-80387 -mno-mmx -mno-sse -mno-sse2
+	-m64 -march=x86-64
 
-CFLAGS      := $(COMMON_CFLAGS) -mcmodel=kernel -mno-red-zone
-# Web pages can ask for sizes whose sums are too large. With -fwrapv that has a defined result.
-USER_CFLAGS := $(COMMON_CFLAGS) -fwrapv
+# The kernel leaves the registers for floating-point numbers alone, as they belong to the programs.
+CFLAGS      := $(COMMON_CFLAGS) -mcmodel=kernel -mno-red-zone \
+	-mno-80387 -mno-mmx -mno-sse -mno-sse2
+# Web pages can ask for sizes whose sums are too large. With -fwrapv that has a defined result. There
+# is no errno that a square root could set.
+USER_CFLAGS := $(COMMON_CFLAGS) -fwrapv -fno-math-errno
 
 # -nostdinc drops the compiler's own freestanding headers (stdint.h, stdarg.h,
 # ...) too, so that directory alone is added back.
@@ -126,9 +138,15 @@ LDFLAGS   := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 --build-id=
 # has to show that. There always is a USB controller, so that devices can be added while it runs.
 # The tablet is a mouse that knows where it is, so the pointer can leave the window of QEMU. The
 # network card is an NE2000, behind a router that QEMU simulates, so no rights are needed for it.
+# There is a sound card as well, and unless told otherwise, QEMU finds out by itself how to play that.
 QEMUFLAGS := -M $(MACHINE) -m 256M -serial stdio \
 	-drive file=$(DISK),format=raw,if=ide,index=0,media=disk -rtc base=localtime \
-	-device qemu-xhci -device usb-tablet -nic $(NIC)
+	-device qemu-xhci -device usb-tablet -nic $(NIC) -device intel-hda
+ifeq ($(SOUND),)
+QEMUFLAGS += -device hda-output
+else
+QEMUFLAGS += -audiodev $(SOUND),id=sound -device hda-output,audiodev=sound
+endif
 ifneq ($(USB),)
 QEMUFLAGS += -drive file=$(USB),format=raw,if=none,id=stick \
 	-device usb-storage,drive=stick,id=stick,removable=on
@@ -176,13 +194,17 @@ $(USER_BUILD)/user/bin/install.c.o: USER_CFLAGS += -isystem $(LIMINE_DIR)
 $(USER_BINARIES): $(USER_BUILD)/bin/%: \
 		$$(addprefix $(USER_BUILD)/,$$(addsuffix .o,$$(wildcard \
 			user/bin/$$*.c user/bin/$$*.asm user/bin/$$*/*.c))) \
-		$(USER_LIB_OBJS) $(GUI_LIB) $(HTTP_LIB) $(TLS_LIB) user/linker.ld $(USER_DIRS)
+		$(USER_LIB_OBJS) $(USER_LIBS) user/linker.ld $(USER_DIRS)
 	@mkdir -p $(@D)
-	$(LD) $(LDFLAGS) -T user/linker.ld $(filter %.o,$^) $(GUI_LIB) $(HTTP_LIB) $(TLS_LIB) -o $@
+	$(LD) $(LDFLAGS) -T user/linker.ld $(filter %.o,$^) $(USER_LIBS) -o $@
 
 $(GUI_LIB): $(GUI_OBJS) user/gui
 	rm -f $@
 	$(AR) rcs $@ $(GUI_OBJS)
+
+$(GL_LIB): $(GL_OBJS) user/gl
+	rm -f $@
+	$(AR) rcs $@ $(GL_OBJS)
 
 $(TLS_LIB): $(TLS_OBJS) user/tls
 	rm -f $@
@@ -193,7 +215,7 @@ $(HTTP_LIB): $(HTTP_OBJS) user/http
 	$(AR) rcs $@ $(HTTP_OBJS)
 
 -include $(USER_BIN_OBJS:.o=.d) $(filter %.c.d,$(USER_LIB_OBJS:.o=.d)) \
-	$(GUI_OBJS:.o=.d) $(TLS_OBJS:.o=.d) $(HTTP_OBJS:.o=.d)
+	$(GUI_OBJS:.o=.d) $(GL_OBJS:.o=.d) $(TLS_OBJS:.o=.d) $(HTTP_OBJS:.o=.d)
 
 # --- Limine ------------------------------------------------------------------
 

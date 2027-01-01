@@ -395,13 +395,20 @@ void gui_start(const char *program)
 
 void gui_run(const struct application *application)
 {
-    uint64_t next_update = uptime() + UPDATE_INTERVAL;
+    uint64_t next_update = uptime() + UPDATE_INTERVAL, next_frame = 0;
     for (;;) {
         uint64_t now = uptime();
         if (now >= next_update) {
             if (application->update && windows)
                 application->update();
             next_update = now + UPDATE_INTERVAL;
+        }
+        if (application->frame && windows && now >= next_frame) {
+            /* Keep to the rhythm, but do not try to catch up. */
+            next_frame += (uint64_t)application->frame_interval;
+            if (next_frame <= now)
+                next_frame = now + (uint64_t)application->frame_interval;
+            application->frame();
         }
         bool has_tasks = tasks_update();
         if (!windows && !has_tasks)
@@ -413,6 +420,11 @@ void gui_run(const struct application *application)
         uint64_t ready;
         int64_t timeout = has_tasks ? TASKS_INTERVAL
                         : now < next_update ? (int64_t)(next_update - now) : 0;
+        if (application->frame) {
+            now = uptime();
+            int64_t left = now < next_frame ? (int64_t)(next_frame - now) : 0;
+            timeout = left < timeout ? left : timeout;
+        }
         if (queue)
             timeout = 0;
         if (wait_files(files, 1 + application->file_count, &ready, timeout) < 0)

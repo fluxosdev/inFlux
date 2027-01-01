@@ -18,9 +18,11 @@
 #include "drivers/block.h"
 #include "drivers/console.h"
 #include "drivers/display.h"
+#include "drivers/gpu.h"
 #include "drivers/nvme.h"
 #include "drivers/rtc.h"
 #include "drivers/screen.h"
+#include "drivers/sound.h"
 #include "fs/format.h"
 #include "fs/mount.h"
 #include "fs/pipe.h"
@@ -875,6 +877,94 @@ static int64_t sys_network_configure(uint64_t user_name, uint64_t user_settings)
     return error;
 }
 
+/* --- Sound ----------------------------------------------------------------- */
+
+static int64_t sys_sound_open(uint64_t rate)
+{
+    int fd = find_free_fd(0);
+    if (fd < 0)
+        return fd;
+    if (rate > UINT32_MAX)
+        return -EINVAL;
+    struct file *file;
+    int error = sound_open((unsigned)rate, &file);
+    if (error)
+        return error;
+    process_current()->files[fd] = file;
+    return fd;
+}
+
+static int64_t sys_sound_info(uint64_t user_info)
+{
+    struct sound_info info;
+    int error = sound_get_info(&info);
+    return !error && !copy_to_user(user_info, &info, sizeof(info)) ? -EFAULT : error;
+}
+
+static int64_t sys_sound_configure(uint64_t user_settings)
+{
+    struct sound_settings settings;
+    return copy_from_user(&settings, user_settings, sizeof(settings)) ? sound_configure(&settings)
+                                                                      : -EFAULT;
+}
+
+/* --- Graphics cards -------------------------------------------------------- */
+
+static int64_t sys_gpu_open(uint64_t user_info)
+{
+    int fd = find_free_fd(0);
+    if (fd < 0)
+        return fd;
+    struct gpu_info info;
+    struct file *file;
+    int error = gpu_open(&info, &file);
+    if (error)
+        return error;
+    if (!copy_to_user(user_info, &info, sizeof(info))) {
+        vfs_close(file);
+        return -EFAULT;
+    }
+    process_current()->files[fd] = file;
+    return fd;
+}
+
+static int get_gpu(uint64_t fd, struct file **result)
+{
+    *result = get_file(fd);
+    if (!*result)
+        return -EBADF;
+    return gpu_is(*result) ? 0 : -EINVAL;
+}
+
+static int64_t sys_gpu_resize(uint64_t fd, uint64_t width, uint64_t height)
+{
+    struct file *file;
+    int error = get_gpu(fd, &file);
+    return error ? error : gpu_resize(file, width, height);
+}
+
+static int64_t sys_gpu_texture(uint64_t fd, uint64_t number, uint64_t user_texture)
+{
+    struct file *file;
+    int error = get_gpu(fd, &file);
+    return error ? error : gpu_set_texture(file, number, user_texture);
+}
+
+static int64_t sys_gpu_draw(uint64_t fd, uint64_t user_draws, uint64_t draw_count,
+                            uint64_t user_vertices, uint64_t vertex_count)
+{
+    struct file *file;
+    int error = get_gpu(fd, &file);
+    return error ? error : gpu_draw(file, user_draws, draw_count, user_vertices, vertex_count);
+}
+
+static int64_t sys_gpu_read(uint64_t fd, uint64_t user_colours)
+{
+    struct file *file;
+    int error = get_gpu(fd, &file);
+    return error ? error : gpu_read(file, user_colours);
+}
+
 /* --- The clock ------------------------------------------------------------- */
 
 static int64_t sys_time(uint64_t user_now)
@@ -1152,6 +1242,23 @@ static int64_t dispatch(uint64_t number, const uint64_t *arguments)
         return sys_boot_code(arguments[0], arguments[1], arguments[2]);
     case SYS_MESSAGES:
         return sys_messages(arguments[0], arguments[1], arguments[2]);
+    case SYS_SOUND_OPEN:
+        return sys_sound_open(arguments[0]);
+    case SYS_SOUND_INFO:
+        return sys_sound_info(arguments[0]);
+    case SYS_SOUND_CONFIGURE:
+        return sys_sound_configure(arguments[0]);
+    case SYS_GPU_OPEN:
+        return sys_gpu_open(arguments[0]);
+    case SYS_GPU_RESIZE:
+        return sys_gpu_resize(arguments[0], arguments[1], arguments[2]);
+    case SYS_GPU_TEXTURE:
+        return sys_gpu_texture(arguments[0], arguments[1], arguments[2]);
+    case SYS_GPU_DRAW:
+        return sys_gpu_draw(arguments[0], arguments[1], arguments[2], arguments[3],
+                            arguments[4]);
+    case SYS_GPU_READ:
+        return sys_gpu_read(arguments[0], arguments[1]);
     default:
         return -ENOSYS;
     }

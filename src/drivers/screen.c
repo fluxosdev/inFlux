@@ -26,9 +26,10 @@ static bool changed; /* since the screen was last drawn */
 static struct mutex drawing_mutex;
 static bool taken;
 
-static uint8_t *framebuffer;   /* NULL if there is none */
+static uint8_t *framebuffer;   /* NULL if there is none that can be used */
 static unsigned width, height; /* in pixels */
 static uint64_t pitch;         /* bytes per row of pixels */
+static uint64_t memory_address, memory_size;
 static unsigned scale = 1;     /* pixels per pixel of the font, in both directions */
 static uint32_t palette[TERMINAL_COLOURS];
 static struct terminal_cell shown[TERMINAL_MAX_ROWS][TERMINAL_MAX_COLUMNS]; /* on the screen */
@@ -149,8 +150,12 @@ static void draw_in_background(void *argument)
 
 static void set_up_framebuffer(const struct boot_info *boot)
 {
-    if (!boot->framebuffer.address || boot->framebuffer.bpp != 32 ||
-        boot->framebuffer.width < FONT_WIDTH || boot->framebuffer.height < FONT_HEIGHT)
+    if (!boot->framebuffer.address)
+        return;
+    memory_address = boot->framebuffer.address - boot->hhdm_offset;
+    memory_size = boot->framebuffer.pitch * boot->framebuffer.height;
+    if (boot->framebuffer.bpp != 32 || boot->framebuffer.width < FONT_WIDTH ||
+        boot->framebuffer.height < FONT_HEIGHT)
         return;
     framebuffer = (uint8_t *)boot->framebuffer.address;
     width = (unsigned)boot->framebuffer.width;
@@ -231,6 +236,12 @@ unsigned screen_width(void)
 unsigned screen_height(void)
 {
     return height;
+}
+
+void screen_find_memory(uint64_t *address, uint64_t *size)
+{
+    *address = memory_address;
+    *size = memory_size;
 }
 
 void screen_take(void)

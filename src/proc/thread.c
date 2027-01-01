@@ -3,6 +3,7 @@
 #include <stddef.h>
 
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/fpu.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/timer.h"
 #include "arch/x86_64/usermode.h"
@@ -19,7 +20,8 @@
  * Every thread has its own kernel stack. An interrupt saves the general-purpose
  * registers there (isr.asm); if the scheduler then picks another thread,
  * context_switch() moves to that thread's stack, and returning from the interrupt
- * restores the registers saved on it.
+ * restores the registers saved on it. The kernel itself does not touch the registers for
+ * floating-point numbers, so those of programs only have to be exchanged at that point.
  *
  * sched_lock protects all scheduler state and is held across context_switch(): the
  * thread switched to releases it. That way nobody can touch, or free, a stack before
@@ -129,6 +131,7 @@ static void switch_to_next(void)
     }
     if (next->space != previous->space)
         paging_activate(next->space->root);
+    fpu_switch(previous->fpu, next->fpu);
     context_switch(&previous->rsp, next->rsp);
 }
 
@@ -345,6 +348,7 @@ static void reap_dead_threads(void)
         if (thread->stack) {
             vmm_free(&kernel_space, thread->stack, STACK_SIZE);
             release_stack_slot(thread->stack);
+            kfree(thread->fpu);
             kfree(thread);
         }
         __atomic_sub_fetch(&existing_threads, 1, __ATOMIC_RELAXED);
@@ -405,9 +409,19 @@ bool thread_create_in_process(const char *name, void (*entry)(void *argument), v
     /* Also done when idle, but a busy system may never be. */
     reap_dead_threads();
 
+    struct fpu_state *fpu = NULL;
+    if (process) {
+        fpu = kmalloc(sizeof(*fpu));
+        if (!fpu)
+            return false;
+        fpu_clear(fpu);
+    }
     struct thread *thread = allocate_thread(name, entry, argument);
-    if (!thread)
+    if (!thread) {
+        kfree(fpu);
         return false;
+    }
+    thread->fpu = fpu;
     thread->process = process;
     thread->space = space;
     uint64_t flags = spin_lock(&sched_lock);

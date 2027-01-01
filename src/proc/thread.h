@@ -6,6 +6,7 @@
 #include "proc/spinlock.h"
 
 struct address_space;
+struct fpu_state;
 struct process;
 
 #define THREAD_NAME_SIZE 32
@@ -30,6 +31,7 @@ struct thread {
     void *argument;
     struct address_space *space; /* the page tables it runs on */
     struct process *process;     /* NULL for kernel threads */
+    struct fpu_state *fpu;       /* saved while not running; NULL for kernel threads */
     struct thread *next; /* in whichever queue the thread is on */
     struct wait_queue *interruptible_wait; /* what it is blocked on, if that can be cut short */
     bool interrupted; /* by thread_interrupt(); stays set */

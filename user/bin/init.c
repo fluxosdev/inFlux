@@ -1,4 +1,4 @@
-#include <influx.h>
+#include <sound.h>
 
 /* The first program. The kernel starts it at boot, and it must never exit: it keeps the desktop
  * running, or a shell on the console if there is no screen for that. When the desktop ends, which
@@ -17,6 +17,14 @@ static void print_file(const char *path)
     for (int64_t count; (count = read(fd, buffer, sizeof(buffer))) > 0;)
         write_all(STDOUT, buffer, (size_t)count);
     close(fd);
+}
+
+/* Set the volume to what it was before the restart. Without a sound card this has no effect. */
+static void restore_volume(void)
+{
+    struct sound_preferences preferences;
+    load_sound_preferences(&preferences);
+    configure_sound(&preferences.settings);
 }
 
 /* Run a program in a directory until it ends. Returns false if that is not possible. */
@@ -38,6 +46,7 @@ int main(int argc, char **argv)
 {
     bool text_only = argc > 1 && strcmp(argv[1], "text") == 0;
     print_file("/etc/motd");
+    restore_volume();
     for (;;) {
         if (!text_only)
             run(DESKTOP, "/");

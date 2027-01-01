@@ -117,10 +117,15 @@ void action_browser(struct window *window);
 void action_editor(struct window *window);
 void action_disks(struct window *window);
 void action_network(struct window *window);
+void action_sound(struct window *window);
 void action_processes(struct window *window);
+void action_gears(struct window *window);
 void action_install(struct window *window);
 void action_shut_down(struct window *window);
 void action_restart(struct window *window);
+
+/* Play the sound for the start of the desktop, unless the user has switched that off. */
+void play_startup_sound(void);
 
 /* --- programs.c ------------------------------------------------------------ */
 
