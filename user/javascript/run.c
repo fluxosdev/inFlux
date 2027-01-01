@@ -524,7 +524,8 @@ static js_value start_generator(struct js_frame *frame, const js_value *top)
                                              js_is(prototype, JS_OBJECT) ? js_as_object(prototype)
                                                                          : js.generator_prototype);
     struct js_generator *generator = js_memory_get(sizeof(*generator));
-    *generator = (struct js_generator){ .state = GENERATOR_START, .promise = JS_UNDEFINED };
+    *generator = (struct js_generator){ .state = GENERATOR_START, .promise = JS_UNDEFINED,
+                                        .leaving = JS_UNDEFINED };
     object->generator = generator;
     frame->generator = object;
     save_frame(generator, frame, top);
@@ -579,8 +580,10 @@ js_value js_resume(struct js_object *object, enum js_resume how, js_value value,
     js.top = top;
     if (how == RESUME_THROW)
         js.thrown = value;
-    if (how == RESUME_RETURN)
+    if (how == RESUME_RETURN) {
         js.thrown = marker(MARK_LEAVING, 0);
+        generator->leaving = value;
+    }
 
     struct resumption resumption = { .frame = frame, .has_thrown = how != RESUME_NEXT };
     js_value error;
@@ -591,7 +594,7 @@ js_value js_resume(struct js_object *object, enum js_resume how, js_value value,
         end_generator(generator);
         if (js_is(error, JS_MARKER)) { /* it has been left as it should */
             *is_done = true;
-            return value;
+            return generator->leaving;
         }
         js_throw_value(error);
     }

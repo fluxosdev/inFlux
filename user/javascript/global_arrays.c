@@ -150,11 +150,15 @@ JS_FUNCTION(array_pop)
     return value;
 }
 
-/* Put `added` items in the place of `removed` ones. */
+/* Put `added` items in the place of `removed` ones. The array can be shorter than it was when the
+ * caller has found out where that is, as scripts may have run since then. */
 static void replace_items(struct js_object *object, uint32_t start, uint32_t removed,
                           const js_value items[], uint32_t added)
 {
-    uint32_t length = length_of(object), left = length - start - removed;
+    uint32_t length = length_of(object);
+    start = start < length ? start : length;
+    removed = removed < length - start ? removed : length - start;
+    uint32_t left = length - start - removed;
     if ((double)length + added - removed > NO_INDEX - 1.0)
         js_throw(JS_RANGE_ERROR, "the array is too large");
     if (object->class == CLASS_ARRAY && !object->is_closed && length <= object->item_room) {

@@ -383,6 +383,8 @@ static void read_word(struct lexer *lexer)
     lexer->token = is_hidden ? TOKEN_HIDDEN
                  : lexer->is_escaped ? TOKEN_NAME : find_word(start, length);
     lexer->string = js_atom_from(finish_string(lexer, &text, start));
+    if (is_hidden && !lexer->is_quick)
+        lexer->string = js_private_atom(lexer->string);
 }
 
 /* --- Operators ------------------------------------------------------------------------------- */

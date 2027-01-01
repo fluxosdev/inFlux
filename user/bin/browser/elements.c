@@ -1181,13 +1181,13 @@ JS_FUNCTION(get_cursor)
 JS_FUNCTION(set_cursor)
 {
     struct control *control = need_control(self)->control;
-    int length = control->field ? control->field->length : control->length;
     int position = js_to_int32(arguments[0]);
+    double end = count > 1 ? js_to_number(arguments[1]) : 0; /* this can change the text */
+    int length = control->field ? control->field->length : control->length;
     position = position < 0 ? 0 : position > length ? length : position;
     if (control->field) {
         control->field->cursor = position;
-        control->field->selected = count > 1 && position == 0 && length > 0 &&
-                                   js_to_number(arguments[1]) >= length;
+        control->field->selected = count > 1 && position == 0 && length > 0 && end >= length;
     } else {
         control->cursor = position;
     }

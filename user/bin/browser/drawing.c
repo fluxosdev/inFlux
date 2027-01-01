@@ -43,7 +43,8 @@ static bool is_inside(const struct node *node, const struct node *other)
 
 static void need_part(struct text name)
 {
-    const struct node *node = page_atom(drawing.page, name)->element;
+    const struct atom *id = page_atom(drawing.page, name);
+    const struct node *node = id->round == drawing.page->round ? id->element : NULL;
     if (!node || is_inside(node, drawing.root) || is_inside(drawing.root, node) ||
         drawing.part_count == MAX_PARTS)
         return;

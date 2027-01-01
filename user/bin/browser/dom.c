@@ -202,7 +202,9 @@ static void insert(struct node *parent, struct node *node, struct node *before)
     }
     if (before == node)
         before = node->next;
-    remove_from_tree(node);
+    while (node->parent) /* that can run a script, which can move all of them */
+        remove_from_tree(node);
+    check_parent(parent, node);
     if (before && before->parent != parent)
         before = NULL;
     if (!node_insert(script_page(), parent, node, before))
@@ -280,7 +282,9 @@ void change_attribute(struct node *node, const char *name, const char *value)
 
 /* --- Tags as text ----------------------------------------------------------------------------- */
 
-static struct output written; /* its memory is kept for the next time */
+#define MOST_KEPT 0x100000
+
+static struct output written; /* its memory is kept for the next time, unless it is that large */
 
 static bool is_raw(const struct node *node)
 {
@@ -360,17 +364,24 @@ static void put_node(const struct node *node)
     }
 }
 
+static void start_writing(void)
+{
+    if (written.room > MOST_KEPT) {
+        free(written.text);
+        written = (struct output){ 0 };
+    }
+    written.length = 0;
+    written.is_partial = false;
+}
+
 static js_value written_value(void)
 {
     if (written.is_partial)
         memory_leave();
-    return js_text(written.text ? written.text : "", written.length);
-}
-
-static void start_writing(void)
-{
-    written.length = 0;
-    written.is_partial = false;
+    js_value value = js_text(written.text ? written.text : "", written.length);
+    if (written.room > MOST_KEPT)
+        start_writing();
+    return value;
 }
 
 /* What a <template> has in it is elsewhere. */
@@ -1265,8 +1276,28 @@ JS_FUNCTION(get_by_tag)
     return list_object(top, has_name, name);
 }
 
+/* Write a class as a part of a selector, where only some characters stand for themselves. */
+static void put_class(struct output *output, struct text name)
+{
+    put_text(output, ".");
+    for (size_t i = 0; i < name.length; i++) {
+        char c = name.start[i], code[8];
+        if (is_digit(c) && (i == 0 || (i == 1 && name.start[0] == '-'))) {
+            snprintf(code, sizeof(code), "\\%x ", (unsigned)c);
+            put_text(output, code);
+            continue;
+        }
+        bool is_plain = is_letter(c) || is_digit(c) || c == '_' || (uint8_t)c >= 0x80 ||
+                        (c == '-' && name.length > 1);
+        if (!is_plain)
+            put_text(output, "\\");
+        put(output, &c, 1);
+    }
+}
+
 JS_FUNCTION(get_by_class)
 {
+    static struct output selector; /* its memory is kept for the next time */
     script_finish_writing();
     struct node *top = need_node(self);
     size_t length;
@@ -1276,15 +1307,13 @@ JS_FUNCTION(get_by_class)
     struct text rest = names, first = text_next(&rest, ' ');
     if (text_trim(rest).length == 0)
         return list_object(top, has_class, page_atom(script_page(), first));
-    char selector[256] = ""; /* several at once */
-    size_t used = 0;
-    for (struct text name; (name = text_next(&names, ' ')).length > 0;) {
-        if (name.length + 2 > sizeof(selector) - used)
-            break;
-        used += (size_t)snprintf(selector + used, sizeof(selector) - used, ".%.*s",
-                                 (int)name.length, name.start);
-    }
-    return query_selector(self, (js_value[]){ js_word(selector) }, 1, true);
+    selector.length = 0; /* there are several */
+    selector.is_partial = false;
+    for (struct text name; (name = text_next(&names, ' ')).length > 0;)
+        put_class(&selector, name);
+    if (selector.is_partial)
+        memory_leave();
+    return query_selector(self, (js_value[]){ js_text(selector.text, selector.length) }, 1, true);
 }
 
 static bool is_called(const struct node *node, const struct node *top, const struct atom *name)

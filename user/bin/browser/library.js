@@ -94,9 +94,11 @@ const decode = text => {
 };
 
 /* Names with values, as in an address or a form. */
+let refill; /* gives Pairs other ones without telling anybody */
 class Pairs {
     #pairs = [];
     #changed;
+    static { refill = (object, pairs) => { object.#pairs = pairs; }; }
     constructor(pairs, changed = nothing) { this.#pairs = pairs; this.#changed = changed; }
     #change(pairs) { this.#pairs = pairs; this.#changed(); }
     append(name, value) { this.#change([...this.#pairs, [String(name), String(value)]]); }
@@ -154,7 +156,10 @@ class URL {
         if (result === null) throw new TypeError('Invalid URL: ' + address);
         return result;
     }
-    #set(address) { this.#address = address; this.#params = undefined; }
+    #set(address) {
+        this.#address = address;
+        if (this.#params) refill(this.#params, readPairs(this.search));
+    }
     static canParse(address, base) {
         try { return !!URL.#resolve(address, base); } catch { return false; }
     }
@@ -377,13 +382,15 @@ class TextDecoder {
 const queries = new Set();
 class MediaQueryList extends Target {
     #last;
+    #handler = null;
     constructor(media) {
         super();
         this.media = media;
-        this.onchange = null;
         this.#last = this.matches;
     }
     get matches() { return native.fits(this.media); }
+    get onchange() { return this.#handler; }
+    set onchange(work) { queries.add(this); this.#handler = work; }
     addEventListener(...values) { queries.add(this); super.addEventListener(...values); }
     addListener(work) { this.addEventListener('change', work); }
     removeListener(work) { this.removeEventListener('change', work); }

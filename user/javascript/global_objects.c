@@ -50,6 +50,13 @@ static bool has_items(const struct js_object *object)
     return object->class == CLASS_ARRAY || object->class == CLASS_ARGUMENTS;
 }
 
+/* Whether it is a #name of a class, which can be changed even if the object is frozen. */
+static bool is_private(const struct js_property *property)
+{
+    const struct js_cell *cell = (const void *)(property->name & ~(uintptr_t)PROPERTY_FLAGS);
+    return cell && cell->kind == KIND_STRING && ((const struct js_string *)cell)->is_private;
+}
+
 JS_FUNCTION(object_close)
 {
     if (!js_is(arguments[0], JS_OBJECT))
@@ -59,7 +66,7 @@ JS_FUNCTION(object_close)
         js_put(object, js_from_symbol(js.has_instance), JS_TRUE, 0);
     for (uint32_t i = 0; option != CLOSE_ONLY && i < object->count; i++) {
         struct js_property *property = &object->properties[i];
-        if (!property->name)
+        if (!property->name || is_private(property))
             continue;
         property->name &= ~(uintptr_t)PROPERTY_CONFIGURABLE;
         if (option == CLOSE_FREEZE)
@@ -78,8 +85,9 @@ JS_FUNCTION(object_is_closed)
         return JS_FALSE;
     for (uint32_t i = 0; option != CLOSE_ONLY && i < object->count; i++) {
         uintptr_t name = object->properties[i].name;
-        if (name && (name & PROPERTY_CONFIGURABLE ||
-                     (option == CLOSE_FREEZE && name & PROPERTY_WRITABLE)))
+        if (name && !is_private(&object->properties[i]) &&
+            (name & PROPERTY_CONFIGURABLE ||
+             (option == CLOSE_FREEZE && name & PROPERTY_WRITABLE)))
             return JS_FALSE;
     }
     return js_boolean(option != CLOSE_FREEZE || !has_items(object) || object->length == 0 ||
@@ -512,7 +520,13 @@ JS_FUNCTION(function_name)
     }
     if (!js_is_class(self, CLASS_FUNCTION) || !js_as_object(self)->code->name)
         return js_from_string(js.names.empty);
-    return js_from_string(js_as_object(self)->code->name);
+    struct js_string *name = js_as_object(self)->code->name;
+    if (name->is_private) { /* scripts only get the text of it */
+        struct js_string *copy = js_string_new(name->length, name->is_wide);
+        memcpy(copy->bytes, name->bytes, (size_t)name->length << name->is_wide);
+        name = copy;
+    }
+    return js_from_string(name);
 }
 
 JS_FUNCTION(function_length)

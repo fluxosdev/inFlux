@@ -38,6 +38,7 @@ static struct {
 
     /* For document.write(). */
     struct output written;
+    struct output inserted; /* what is just being put into the page */
     struct node *write_after;
     bool is_writing;  /* what is found now comes from there */
     bool has_cleared; /* the page has been replaced by what is written */
@@ -160,7 +161,9 @@ void scripts_close(void)
     }
     world.page = NULL;
     world.depth = 0;
-    world.written.length = 0;
+    free(world.written.text); /* they can be very large */
+    free(world.inserted.text);
+    world.written = world.inserted = (struct output){ 0 };
 }
 
 /* They have been left in the middle of something, so there is no way to go on. */
@@ -217,20 +220,22 @@ bool script_call(void (*work)(void *context), void *context)
 
 static void insert_all_written(void *context)
 {
-    struct output *output = context;
-    world.write_after = insert_written(world.write_after, output->text, output->length);
+    (void)context;
+    world.write_after = insert_written(world.write_after, world.inserted.text,
+                                       world.inserted.length);
 }
 
 void script_finish_writing(void)
 {
     if (world.written.length == 0 || world.is_writing)
         return;
-    struct output written = world.written;
+    world.inserted = world.written;
     world.written = (struct output){ 0 };
     world.is_writing = true;
-    script_call(insert_all_written, &written);
+    script_call(insert_all_written, NULL);
     world.is_writing = false;
-    free(written.text);
+    free(world.inserted.text); /* it is gone already if the memory has run out */
+    world.inserted = (struct output){ 0 };
 }
 
 JS_FUNCTION(document_write)

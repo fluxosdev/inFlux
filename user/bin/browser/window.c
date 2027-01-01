@@ -288,8 +288,9 @@ static struct stored *store_find(const struct store *store, const char *name)
 static void store_set(struct store *store, const char *name, const char *value, size_t length)
 {
     size_t name_length = strlen(name);
-    store_remove(store, name);
-    if (length + name_length > MAX_STORED - store->used)
+    const struct stored *old = store_find(store, name);
+    size_t used = store->used - (old ? old->length + name_length : 0);
+    if (length + name_length > MAX_STORED - used)
         js_throw(JS_ERROR, "QuotaExceededError: there is no more room for this site");
     struct stored *stored = malloc(sizeof(*stored) + name_length + 1), **end = &store->first;
     char *copy = malloc(length + 1);
@@ -298,6 +299,7 @@ static void store_set(struct store *store, const char *name, const char *value, 
         free(copy);
         js_throw(JS_ERROR, "QuotaExceededError: there is no more memory");
     }
+    store_remove(store, name); /* not before, as it stays if there is no room */
     memcpy(copy, value, length);
     memcpy(stored->name, name, name_length + 1);
     stored->value = copy;
@@ -364,7 +366,8 @@ JS_FUNCTION(store_clear)
 JS_FUNCTION(store_key)
 {
     const struct stored *stored = need_store(self)->first;
-    for (int index = js_to_int32(arguments[0]); stored && index > 0; index--)
+    uint32_t index = (uint32_t)js_to_int32(arguments[0]);
+    for (; stored && index > 0; index--)
         stored = stored->next;
     return stored ? js_word(stored->name) : JS_NULL;
 }

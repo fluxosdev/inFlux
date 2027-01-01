@@ -82,12 +82,23 @@ static struct text unescape(struct arena *arena, struct text text)
     return (struct text){ result, used };
 }
 
+/* After the number of a character, there can be a space that only ends it. */
+static void skip_escape(struct scanner *scanner)
+{
+    size_t digits = 0;
+    scanner->at++;
+    while (digits < 6 && hex_value(peek(scanner, 0)) >= 0)
+        scanner->at++, digits++;
+    if (digits == 0 || is_blank(peek(scanner, 0)))
+        scanner->at++;
+}
+
 static struct text read_name(struct scanner *scanner)
 {
     struct text name = { scanner->at, 0 };
     while (scanner->at < scanner->end) {
         if (is_escape(scanner, 0))
-            scanner->at += 2;
+            skip_escape(scanner);
         else if (is_name_part(*scanner->at))
             scanner->at++;
         else

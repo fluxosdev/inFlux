@@ -208,8 +208,10 @@ static int shortest_digits(double number, char digits[32], int *exponent)
             scale_ratio(&ratio, 1);
             continue;
         }
-        if (is_high && (!is_low || big_compare_sum(&ratio.above, &ratio.above, &ratio.below) >= 0)
-            && round_up(digits, count))
+        /* If both are possible, take the closer one, or else the one that is even. */
+        int half = big_compare_sum(&ratio.above, &ratio.above, &ratio.below);
+        bool is_closer = half > 0 || (half == 0 && digit % 2 != 0);
+        if (is_high && (!is_low || is_closer) && round_up(digits, count))
             ++*exponent;
         while (count > 1 && digits[count - 1] == '0')
             count--;

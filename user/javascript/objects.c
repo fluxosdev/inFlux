@@ -218,6 +218,7 @@ void js_object_mark(const struct js_object *object)
     case CLASS_GENERATOR:
         if (object->generator) {
             js_mark(object->generator->promise);
+            js_mark(object->generator->leaving);
             js_mark_words(object->generator->saved,
                           object->generator->saved + object->generator->saved_count);
         }
@@ -796,8 +797,7 @@ struct js_object *js_list_names(struct js_object *object, int which)
                 continue;
             }
             struct js_string *atom = (struct js_string *)cell;
-            if (!(which & NAMES_STRINGS) || part != (atom->index == NO_INDEX) ||
-                (atom->length > 0 && js_unit(atom, 0) == '#' && !has_hidden))
+            if (!(which & NAMES_STRINGS) || part != (atom->index == NO_INDEX) || atom->is_private)
                 continue;
             js_array_push(names, js_from_string(atom));
             for (uint32_t j = names->length - 1;

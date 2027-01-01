@@ -345,6 +345,21 @@ struct js_string *js_atom_from(struct js_string *string)
     return atom ? atom : add_atom(string, hash);
 }
 
+struct js_string *js_private_atom(struct js_string *string)
+{
+    js_string_whole(string);
+    size_t size = (size_t)string->length << string->is_wide;
+    /* With another hash, it is never taken for the usual atom with the same text. */
+    uint32_t hash = ~hash_bytes(string->bytes, size);
+    struct js_string *atom = find_atom(string->bytes, string->length, string->is_wide, hash);
+    if (atom)
+        return atom;
+    atom = js_string_new(string->length, string->is_wide);
+    memcpy(atom->bytes, string->bytes, size);
+    atom->is_private = true;
+    return add_atom(atom, hash);
+}
+
 struct js_string *js_atom(const char *text, size_t length)
 {
     for (size_t i = 0; i < length; i++) {

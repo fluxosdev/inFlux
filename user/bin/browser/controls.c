@@ -137,8 +137,7 @@ struct text control_text(struct page *page, const struct node *node)
     const struct control *control = node->control;
     if (control->type == CONTROL_TEXT_AREA)
         return (struct text){ control->text, (size_t)control->length };
-    if (control->type != CONTROL_SELECT && control->type != CONTROL_HIDDEN &&
-        control->type != CONTROL_BUTTON && control->field)
+    if (control->type == CONTROL_FIELD || control->type == CONTROL_PASSWORD)
         return (struct text){ control->field->text, (size_t)control->field->length };
     if (control->type == CONTROL_SELECT) {
         if (!control->chosen)

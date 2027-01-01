@@ -569,10 +569,13 @@ static struct node *read_backslash(struct reader *reader)
             uint32_t number = read_number(reader);
             /* Whether there are so many groups is only known at the end. */
             size_t groups = 0;
+            bool is_in_set = false;
             for (size_t i = 0; i + 1 < reader->source->length; i++) {
                 uint32_t unit = js_unit(reader->source, i);
                 if (unit == '\\')
                     i++;
+                else if (is_in_set || unit == '[')
+                    is_in_set = unit != ']';
                 else if (unit == '(' && js_unit(reader->source, i + 1) != '?')
                     groups++;
                 else if (unit == '(' && i + 3 < reader->source->length &&
@@ -745,6 +748,7 @@ static void write_repeat(struct js_program *program, const struct node *node, bo
     bool has_groups = node->last_group > node->first_group;
     uint32_t groups[2] = { (uint32_t)node->first_group, (uint32_t)node->last_group };
     for (uint32_t i = 0; i < node->minimum; i++) {
+        js_check_time();
         if (has_groups && i > 0)
             add_step(program, STEP_FORGET, groups[0], groups[1]);
         write_node(program, inside, is_backward);

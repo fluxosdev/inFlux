@@ -2,8 +2,8 @@
 
 /*
  * Proxy: an object that stands for another one, its target. What is done with it goes to functions
- * of a handler if that has them, and otherwise to the target. Private names of classes, which start
- * with a '#', always go to the target.
+ * of a handler if that has them, and otherwise to the target. Private names of classes always go to
+ * the target.
  */
 
 /* The function of the handler for something, or undefined. */
@@ -22,8 +22,7 @@ static js_value trap_of(const struct js_object *proxy, const char *what)
 
 static js_value trap_for_name(const struct js_object *proxy, const char *what, js_value name)
 {
-    if (js_is(name, JS_STRING) && js_as_string(name)->length > 0 &&
-        js_unit(js_as_string(name), 0) == '#')
+    if (js_is(name, JS_STRING) && js_as_string(name)->is_private)
         return JS_UNDEFINED;
     return trap_of(proxy, what);
 }

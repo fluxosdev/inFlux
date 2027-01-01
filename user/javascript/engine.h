@@ -71,6 +71,7 @@ struct js_string {
     bool is_wide, is_atom;
     bool is_split;   /* `left` and `right` are what counts */
     bool is_outside; /* the characters are not in the cell itself */
+    bool is_private; /* an atom for a #name of a class, which is another one than that of the text */
     uint32_t length;
     uint32_t hash;  /* for atoms */
     uint32_t index; /* the number if this is one that arrays can have as an index, or NO_INDEX */
@@ -141,6 +142,8 @@ struct js_string *js_atom(const char *text, size_t length); /* UTF-8 */
 struct js_string *js_word_atom(const char *text);
 struct js_string *js_atom_from(struct js_string *string);
 struct js_string *js_atom_from_index(uint32_t index);
+/* The one for a #name of a class. Scripts must not get it as a value. */
+struct js_string *js_private_atom(struct js_string *string);
 
 bool js_is_space(uint32_t unit); /* a blank or the end of a line */
 bool js_is_name_start(uint32_t character);
@@ -435,6 +438,7 @@ struct js_generator {
     js_value *saved; /* its part of the stack */
     size_t saved_count, frame_offset;
     js_value promise; /* for an asynchronous function */
+    js_value leaving; /* what it gives back at the end if it has been told to return */
 };
 
 enum js_resume { RESUME_NEXT, RESUME_THROW, RESUME_RETURN };

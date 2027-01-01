@@ -81,6 +81,7 @@ static struct {
     int pointer_x, pointer_y; /* for the menu */
     int zoom;                 /* of all pages, in percent */
     int page_count, visit_number; /* the last numbers for struct visit */
+    int close_count;          /* how many pages have been closed */
     char home_of_links[URL_SIZE]; /* the page with the bookmarks */
     bool is_bookmarked;           /* the page that is shown */
 
@@ -493,6 +494,8 @@ static void restore_marks(int current)
 }
 
 static void stop_pictures(void);
+static void clear_files(void);
+static void prepare_wait(void);
 
 /* Nothing may use the page or its elements after this. */
 static void close_page(void)
@@ -503,18 +506,26 @@ static void close_page(void)
     browser.focus = browser.pressed = browser.over = browser.list.select = NULL;
     browser.held.code = 0;
     browser.news = 0;
+    browser.close_count++;
 }
 
 static void show_message(const char *title, const char *message)
 {
-    struct page *page = message_page(title, message,
-                                     browser.page ? browser.page->address : START_PAGE, "");
-    stop_pictures();
+    char address[URL_SIZE];
+    snprintf(address, sizeof(address), "%s", browser.page ? browser.page->address : START_PAGE);
+    if (browser.state == LOADING_REST) { /* all of that is for the page that is closed now */
+        clear_files();
+        browser.needs_look = true;
+        prepare_wait();
+    }
     select_nothing();
-    close_page();
-    browser.page = page;
-    if (page)
+    close_page(); /* before the message is made, as there may be no memory for both */
+    browser.page = message_page(title, message, address, "");
+    if (browser.page) {
+        browser.page->needs_sheets = true;
         with_memory(layout, NULL);
+    }
+    browser_title_changed();
 }
 
 static void scroll_to(int x, int y)
@@ -744,8 +755,6 @@ static void go_to_name(const char *name)
 }
 
 /* --- Loading --------------------------------------------------------------------------- */
-
-static void prepare_wait(void);
 
 static bool is_used(const struct loading *file)
 {
@@ -3129,9 +3138,12 @@ static void press(struct node *node, const struct pointer *pointer)
     browser.pressed = is_left ? node : NULL;
     browser.was_used = true;
     browser.move_count = 0;
+    int close_count = browser.close_count;
     bool goes_on = tell_pointer("pointerdown", node, pointer);
     goes_on &= tell_pointer("mousedown", node, pointer);
     update_layout();
+    if (browser.close_count != close_count) /* there was not enough memory for the layout */
+        return;
     if (pointer->button == BUTTON_RIGHT && tell_pointer("contextmenu", node, pointer)) {
         update_layout();
         open_menu(pointer->x, pointer->y);
@@ -3156,21 +3168,26 @@ static void press(struct node *node, const struct pointer *pointer)
 static void release(struct node *node, const struct pointer *pointer)
 {
     struct node *pressed = browser.pressed;
+    int close_count = browser.close_count;
     browser.pressed = NULL;
-    if (node) {
+    if (node && !browser.is_asking) {
         tell_pointer("pointerup", node, pointer);
         tell_pointer("mouseup", node, pointer);
     }
     if (!pressed || pressed != node || pointer->button != BUTTON_LEFT)
         return;
     click(node, pointer);
-    if (pointer->twice && browser.page)
+    if (pointer->twice && browser.close_count == close_count)
         tell_pointer("dblclick", node, pointer);
 }
 
 static void handle_pointer(struct window *window, const struct pointer *pointer)
 {
     update_layout();
+    if (browser.is_asking) { /* the button goes up, but must not do anything while a script waits */
+        browser.toolbar.used = -1;
+        browser.pressed = NULL;
+    }
     if (browser.list.select && !browser.bar.dragging) {
         list_pointer(pointer);
         return;
