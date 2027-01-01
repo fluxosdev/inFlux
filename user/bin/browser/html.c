@@ -330,6 +330,10 @@ static void read_tag(struct reader *reader)
     case TAG_NOFRAMES:
         read_raw(reader, name, false);
         break;
+    case TAG_NOSCRIPT:
+        if (reader->page->runs_scripts)
+            read_raw(reader, name, false);
+        break;
     case TAG_TITLE:
     case TAG_TEXTAREA:
         read_raw(reader, name, true);
@@ -346,12 +350,19 @@ static void read_tag(struct reader *reader)
 static void read_comment(struct reader *reader)
 {
     reader->at += strlen("<!--");
-    if (starts_with(reader, ">"))
+    const char *start = reader->at;
+    if (starts_with(reader, ">")) {
         reader->at++;
-    else if (starts_with(reader, "->"))
+    } else if (starts_with(reader, "->")) {
         reader->at += 2;
-    else
+    } else {
         skip_until(reader, "-->");
+        if (!reader->page->runs_scripts) /* nobody else looks at them */
+            return;
+        size_t length = (size_t)(reader->at - start);
+        length -= length >= 3 && memcmp(reader->at - 3, "-->", 3) == 0 ? 3 : 0;
+        builder_comment(reader->builder, start, length);
+    }
 }
 
 /* Read <!DOCTYPE ...>, which tells whether a page is meant for browsers that follow standards. */
@@ -368,42 +379,57 @@ static void read_doctype(struct reader *reader)
                           text_contains(text, "//dtd html 4.01 frameset")));
 }
 
+static void read_all(struct reader *reader)
+{
+    while (reader->at < reader->end) {
+        const char *start = reader->at;
+        while (reader->at < reader->end) {
+            if (*reader->at == '<' && reader->end - reader->at > 1) {
+                char next = reader->at[1];
+                if (is_letter(next) || next == '!' || next == '?' || next == '/')
+                    break;
+            }
+            reader->at++;
+        }
+        if (reader->at > start) {
+            struct text part = { start, (size_t)(reader->at - start) };
+            part = html_decode(&reader->page->arena, part, false);
+            builder_text(reader->builder, part.start, part.length);
+        }
+        if (reader->at == reader->end)
+            break;
+        if (starts_with(reader, "<!--")) {
+            read_comment(reader);
+        } else if (starts_with(reader, "<!doctype") && !reader->page->body) {
+            read_doctype(reader);
+        } else if (builder_is_foreign(reader->builder) && starts_with(reader, "<![cdata[")) {
+            reader->at += strlen("<![cdata[");
+            start = reader->at;
+            skip_until(reader, "]]>");
+        } else if (is_letter(reader->at[1]) ||
+                   (reader->at[1] == '/' && reader->end - reader->at > 2 &&
+                    is_letter(reader->at[2]))) {
+            read_tag(reader);
+        } else {
+            skip_until(reader, ">"); /* such as <!DOCTYPE html> */
+        }
+    }
+}
+
 void html_parse(struct page *page, const char *text, size_t length, const char *type)
 {
     struct text file = decode(&page->arena, text, length, type);
     struct reader reader = { page, builder_start(page), file.start, file.start + file.length };
     page->is_old = true;
-    while (reader.at < reader.end) {
-        const char *start = reader.at;
-        while (reader.at < reader.end) {
-            if (*reader.at == '<' && reader.end - reader.at > 1) {
-                char next = reader.at[1];
-                if (is_letter(next) || next == '!' || next == '?' || next == '/')
-                    break;
-            }
-            reader.at++;
-        }
-        if (reader.at > start) {
-            struct text part = { start, (size_t)(reader.at - start) };
-            part = html_decode(&page->arena, part, false);
-            builder_text(reader.builder, part.start, part.length);
-        }
-        if (reader.at == reader.end)
-            break;
-        if (starts_with(&reader, "<!--")) {
-            read_comment(&reader);
-        } else if (starts_with(&reader, "<!doctype") && !page->body) {
-            read_doctype(&reader);
-        } else if (builder_is_foreign(reader.builder) && starts_with(&reader, "<![cdata[")) {
-            reader.at += strlen("<![cdata[");
-            start = reader.at;
-            skip_until(&reader, "]]>");
-        } else if (is_letter(reader.at[1]) || (reader.at[1] == '/' && reader.end - reader.at > 2 &&
-                                               is_letter(reader.at[2]))) {
-            read_tag(&reader);
-        } else {
-            skip_until(&reader, ">"); /* such as <!DOCTYPE html> */
-        }
-    }
+    read_all(&reader);
     builder_finish(reader.builder);
+}
+
+struct node *html_parse_part(struct page *page, const struct node *around, const char *text,
+                             size_t length)
+{
+    const char *copy = arena_copy(&page->arena, text, length);
+    struct reader reader = { page, builder_start_part(page, around), copy, copy + length };
+    read_all(&reader);
+    return builder_finish_part(reader.builder);
 }

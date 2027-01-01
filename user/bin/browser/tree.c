@@ -125,10 +125,12 @@ static const struct {
     [TAG_UL] = { "ul", BLOCK | SPECIAL },
     [TAG_WBR] = { "wbr", VOID | SPECIAL },
     [TAG_XMP] = { "xmp", BLOCK | SPECIAL },
+    [TAG_FRAGMENT] = { "#document-fragment", 0 },
 };
 
-struct builder {
+static struct builder {
     struct page *page;
+    bool is_part; /* it is for something that goes into an element of a page later */
     /* The elements that have not been closed. Each is in the one before, as the file says, but not
      * always in the tree. */
     struct node *open[MAX_OPEN];
@@ -139,7 +141,7 @@ struct builder {
     int formatting_count;
     struct node *form;     /* that is open, or NULL */
     bool skips_line;       /* the end of a line has no meaning now */
-};
+} the_builder; /* there only is one at a time */
 
 /* --- Names ----------------------------------------------------------------- */
 
@@ -161,6 +163,16 @@ struct atom *page_atom(struct page *page, struct text name)
     memcpy(atom->text, name.start, name.length);
     *link = atom;
     return atom;
+}
+
+struct atom *tag_name(struct page *page, enum tag tag)
+{
+    return page_atom(page, (struct text){ tags[tag].name, strlen(tags[tag].name) });
+}
+
+bool tag_is_void(enum tag tag)
+{
+    return tags[tag].flags & VOID;
 }
 
 /* So that the names of the known elements have their tags. */
@@ -193,7 +205,10 @@ static void read_attributes(struct page *page, struct node *node)
     struct text rest = { classes, strlen(classes) };
     while (text_next(&rest, ' ').length > 0)
         count++;
-    node->classes = arena_get(&page->arena, (size_t)count * sizeof(node->classes[0]));
+    if (count > node->class_room) {
+        node->classes = arena_get(&page->arena, (size_t)count * sizeof(node->classes[0]));
+        node->class_room = count;
+    }
     rest = (struct text){ classes, strlen(classes) };
     while (node->class_count < count)
         node->classes[node->class_count++] = page_atom(page, text_next(&rest, ' '));
@@ -205,15 +220,40 @@ void node_set_attribute(struct page *page, struct node *node, const char *name, 
     struct attribute **link = &node->attributes;
     while (*link && (*link)->name != atom)
         link = &(*link)->next;
+    struct attribute *attribute = *link;
     if (!value) {
-        if (*link)
-            *link = (*link)->next;
-        return;
+        if (attribute)
+            *link = attribute->next;
+    } else {
+        /* Scripts can do this many times, so the memory of the last value is used again. */
+        size_t length = strlen(value);
+        if (!attribute) {
+            attribute = *link = arena_get(&page->arena, sizeof(*attribute));
+            attribute->name = atom;
+        }
+        if (length >= attribute->room) {
+            size_t room = (attribute->value ? 2 * length : length) + 1;
+            char *memory = arena_get(&page->arena, room);
+            attribute->value = memory;
+            attribute->room = room;
+        }
+        memmove((char *)attribute->value, value, length + 1);
     }
-    if (!*link)
-        *link = arena_get(&page->arena, sizeof(**link));
-    (*link)->name = atom;
-    (*link)->value = value;
+    page->version++;
+    if (strcmp(name, "id") == 0 || strcmp(name, "class") == 0)
+        read_attributes(page, node);
+}
+
+/* Each element has its own, as a script can change them. */
+static struct attribute *copy_attributes(struct page *page, const struct attribute *attributes)
+{
+    struct attribute *first = NULL, **end = &first;
+    for (; attributes; attributes = attributes->next) {
+        *end = arena_get(&page->arena, sizeof(**end));
+        **end = (struct attribute){ .name = attributes->name, .value = attributes->value };
+        end = &(*end)->next;
+    }
+    return first;
 }
 
 static void remove_node(struct node *node)
@@ -240,6 +280,50 @@ static void insert_node(struct node *parent, struct node *node, struct node *bef
     *(node->previous ? &node->previous->next : &parent->first) = node;
     *(before ? &before->previous : &parent->last) = node;
     node->depth = parent->depth + 1;
+}
+
+/* How many levels are below a node. */
+static int height_of(const struct node *top)
+{
+    int height = 0, level = 0;
+    const struct node *node = top;
+    for (;;) {
+        if (node->first) {
+            node = node->first;
+            level++;
+            height = level > height ? level : height;
+            continue;
+        }
+        for (; node != top && !node->next; level--)
+            node = node->parent;
+        if (node == top)
+            return height;
+        node = node->next;
+    }
+}
+
+bool node_insert(struct page *page, struct node *parent, struct node *node, struct node *before)
+{
+    if (parent->depth + 1 + height_of(node) > MAX_DEPTH)
+        return false;
+    insert_node(parent, node, before);
+    for (struct node *below = node->first; below; below = node_next(below, node))
+        below->depth = below->parent->depth + 1;
+    page->version++;
+    return true;
+}
+
+void node_remove(struct page *page, struct node *node)
+{
+    remove_node(node);
+    for (struct node *below = node; below; below = node_next(below, node)) {
+        below->depth = below->parent ? below->parent->depth + 1 : 0;
+        if (!below->name)
+            continue;
+        below->style = below->before = below->after = NULL;
+        below->box = NULL;
+    }
+    page->version++;
 }
 
 struct node *node_skip(const struct node *node, const struct node *top)
@@ -282,15 +366,46 @@ const char *node_text(struct arena *arena, const struct node *top)
     return text;
 }
 
-static struct node *new_element(struct builder *builder, struct atom *name,
-                                struct attribute *attributes)
+struct node *node_new_element(struct page *page, struct atom *name, struct attribute *attributes)
 {
-    struct node *node = arena_get(&builder->page->arena, sizeof(*node));
+    struct node *node = arena_get(&page->arena, sizeof(*node));
     node->name = name;
     node->tag = name->tag;
     node->attributes = attributes;
-    read_attributes(builder->page, node);
+    read_attributes(page, node);
     return node;
+}
+
+struct node *node_new_text(struct page *page, const char *text, size_t length)
+{
+    struct node *node = arena_get(&page->arena, TEXT_NODE_SIZE);
+    node->text = text;
+    node->length = node->room = length;
+    return node;
+}
+
+struct node *node_new_comment(struct page *page, const char *text, size_t length)
+{
+    struct node *node = node_new_text(page, "", 0);
+    node->comment = arena_copy(&page->arena, text, length);
+    return node;
+}
+
+struct node *node_content(struct page *page, struct node *node)
+{
+    if (!node->content) {
+        node->content = node_new_element(page, tag_name(page, TAG_FRAGMENT), NULL);
+        node->content->owner = node;
+        while (node->first)
+            node_insert(page, node->content, node->first, NULL);
+    }
+    return node->content;
+}
+
+static struct node *new_element(struct builder *builder, struct atom *name,
+                                struct attribute *attributes)
+{
+    return node_new_element(builder->page, name, attributes);
 }
 
 /* --- What is open ----------------------------------------------------------- */
@@ -409,8 +524,7 @@ static struct node *insert_element(struct builder *builder, struct atom *name,
 /* Insert an element that the file has left out. */
 static struct node *insert_implied(struct builder *builder, enum tag tag)
 {
-    struct text name = { tags[tag].name, strlen(tags[tag].name) };
-    struct node *node = insert_element(builder, page_atom(builder->page, name), NULL);
+    struct node *node = insert_element(builder, tag_name(builder->page, tag), NULL);
     push(builder, node);
     return node;
 }
@@ -489,7 +603,8 @@ static void restart_formatting(struct builder *builder)
         first--;
     for (int i = first; i < builder->formatting_count; i++) {
         struct node *old = builder->formatting[i];
-        struct node *node = insert_element(builder, old->name, old->attributes);
+        struct node *node = insert_element(builder, old->name,
+                                           copy_attributes(builder->page, old->attributes));
         push(builder, node);
         builder->formatting[i] = node;
     }
@@ -499,8 +614,7 @@ static void restart_formatting(struct builder *builder)
 
 static struct node *add_part(struct builder *builder, enum tag tag)
 {
-    struct text name = { tags[tag].name, strlen(tags[tag].name) };
-    struct node *node = new_element(builder, page_atom(builder->page, name), NULL);
+    struct node *node = new_element(builder, tag_name(builder->page, tag), NULL);
     if (builder->page->root)
         insert_node(builder->page->root, node, NULL);
     return node;
@@ -508,13 +622,25 @@ static struct node *add_part(struct builder *builder, enum tag tag)
 
 struct builder *builder_start(struct page *page)
 {
-    struct builder *builder = arena_get(&page->arena, sizeof(*builder));
-    builder->page = page;
+    struct builder *builder = &the_builder;
+    *builder = (struct builder){ .page = page };
     add_tags(page);
     page->root = add_part(builder, TAG_HTML);
     page->head = add_part(builder, TAG_HEAD);
     push(builder, page->root);
     push(builder, page->head);
+    return builder;
+}
+
+struct builder *builder_start_part(struct page *page, const struct node *around)
+{
+    struct builder *builder = &the_builder;
+    *builder = (struct builder){ .page = page, .is_part = true };
+    bool is_element = around->tag != TAG_FRAGMENT;
+    struct node *top = new_element(builder, is_element ? around->name
+                                                       : tag_name(page, TAG_TEMPLATE), NULL);
+    top->depth = around->depth;
+    push(builder, top);
     return builder;
 }
 
@@ -551,7 +677,7 @@ static void add_attributes(struct builder *builder, struct node *node,
 
 bool builder_is_foreign(const struct builder *builder)
 {
-    for (int i = builder->count - 1; i > 0; i--) {
+    for (int i = builder->count - 1; i >= 0; i--) {
         enum tag tag = builder->open[i]->tag;
         if (tag == TAG_SVG || tag == TAG_MATH)
             return true;
@@ -589,33 +715,35 @@ void builder_text(struct builder *builder, const char *text, size_t length)
     if (length == 0 || (is_blank_text && builder->count <= 2 && !builder->page->body))
         return;
     enum tag tag = current(builder)->tag;
-    if (!builder->page->body && !is_blank_text && (tag == TAG_HEAD || tag == TAG_NOSCRIPT))
+    bool is_raw = tag == TAG_NOSCRIPT && builder->page->runs_scripts; /* it is not shown then */
+    if (!builder->page->body && !is_blank_text && !is_raw &&
+        (tag == TAG_HEAD || tag == TAG_NOSCRIPT))
         need_body(builder);
     if (!is_blank_text && !is_table_structure(current(builder)) && tag != TAG_SCRIPT &&
-        tag != TAG_STYLE && tag != TAG_TITLE && tag != TAG_TEXTAREA)
+        tag != TAG_STYLE && tag != TAG_TITLE && tag != TAG_TEXTAREA && !is_raw)
         restart_formatting(builder);
-    struct node *node = arena_get(&builder->page->arena, TEXT_NODE_SIZE);
-    node->text = text;
-    node->length = length;
-    place(builder, current(builder), node, is_blank_text);
+    place(builder, current(builder), node_new_text(builder->page, text, length), is_blank_text);
+}
+
+void builder_comment(struct builder *builder, const char *text, size_t length)
+{
+    place(builder, current(builder), node_new_comment(builder->page, text, length), true);
 }
 
 /* --- Tags that open something ---------------------------------------------- */
 
 /* Close everything in a table up to one of these elements, or the table itself. Returns false if we
- * are in no table. */
+ * are in no table. A <template> can have parts of one that will go into a table later. */
 static bool clear_to(struct builder *builder, enum tag tag, bool or_group)
 {
     int index = builder->count - 1;
-    for (; index > 0; index--) {
+    for (; index >= 0; index--) {
         enum tag other = builder->open[index]->tag;
-        if (other == TAG_TABLE || other == tag ||
+        if (other == TAG_TABLE || other == tag || other == TAG_TEMPLATE ||
             (or_group && (other == TAG_TBODY || other == TAG_THEAD || other == TAG_TFOOT)))
             break;
-        if (other == TAG_TEMPLATE)
-            return false;
     }
-    if (index == 0)
+    if (index < 0)
         return false;
     for (int i = builder->count - 1; i > index; i--) {
         enum tag other = builder->open[i]->tag;
@@ -634,6 +762,8 @@ static bool open_table_part(struct builder *builder, enum tag tag)
     case TAG_TH:
         if (!clear_to(builder, TAG_TR, true))
             return false;
+        if (current(builder)->tag == TAG_TEMPLATE)
+            return true;
         if (current(builder)->tag == TAG_TABLE)
             insert_implied(builder, TAG_TBODY);
         if (current(builder)->tag != TAG_TR)
@@ -676,6 +806,8 @@ static void close_item(struct builder *builder, enum tag tag, enum tag other)
 static bool fits_in_select(struct builder *builder, enum tag tag)
 {
     int index = -1;
+    if (builder->is_part && tag == TAG_OPTION && current(builder)->tag == TAG_OPTION)
+        close_to(builder, builder->count - 1);
     for (int i = builder->count - 1; i > 0 && index < 0; i--) {
         if (builder->open[i]->tag == TAG_SELECT)
             index = i;
@@ -827,7 +959,7 @@ void builder_open(struct builder *builder, struct atom *name, struct attribute *
 /* Close the innermost element with this name, if nothing special is in between. */
 static void close_other(struct builder *builder, const struct atom *name)
 {
-    for (int i = builder->count - 1; i > 1; i--) {
+    for (int i = builder->count - 1; i > 0; i--) {
         if (builder->open[i]->name == name) {
             close_to(builder, i);
             return;
@@ -895,7 +1027,8 @@ static void adopt(struct builder *builder, struct atom *name)
                 builder->count--;
                 continue;
             }
-            struct node *copy = new_element(builder, node->name, node->attributes);
+            struct node *copy = new_element(builder, node->name,
+                                            copy_attributes(builder->page, node->attributes));
             copy->depth = node->depth;
             builder->open[position] = builder->formatting[other] = copy;
             if (last == furthest)
@@ -905,7 +1038,8 @@ static void adopt(struct builder *builder, struct atom *name)
         }
         remove_node(last);
         place(builder, above, last, false);
-        struct node *copy = new_element(builder, element->name, element->attributes);
+        struct node *copy = new_element(builder, element->name,
+                                        copy_attributes(builder->page, element->attributes));
         while (furthest->first)
             insert_node(copy, furthest->first, NULL);
         insert_node(furthest, copy, NULL);
@@ -1033,10 +1167,10 @@ void builder_close(struct builder *builder, struct atom *name)
 
 /* When elements have moved, the tree can be deeper than it should be. The other parts rely on the
  * limit, as they call themselves for what is in an element. */
-static void limit_depth(struct page *page)
+static void limit_depth(struct node *top)
 {
-    for (struct node *node = page->root; node; node = node_next(node, page->root)) {
-        node->depth = node->parent ? node->parent->depth + 1 : 0;
+    for (struct node *node = top; node; node = node_next(node, top)) {
+        node->depth = node->parent ? node->parent->depth + 1 : node->depth;
         for (struct node *after = node->next; node->depth == MAX_DEPTH && node->first;)
             insert_node(node->parent, node->first, after);
     }
@@ -1046,5 +1180,11 @@ void builder_finish(struct builder *builder)
 {
     builder->count = 1;
     need_body(builder);
-    limit_depth(builder->page);
+    limit_depth(builder->page->root);
+}
+
+struct node *builder_finish_part(struct builder *builder)
+{
+    limit_depth(builder->open[0]);
+    return builder->open[0];
 }

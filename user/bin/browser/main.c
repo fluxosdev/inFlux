@@ -16,16 +16,21 @@
 #define SCROLL_STEP   48
 #define DRAG_DISTANCE 4  /* in pixels, before the mouse selects something */
 #define DRAG_INTERVAL 40 /* in milliseconds, for scrolling while it does */
+#define MOVE_INTERVAL 20 /* in milliseconds, to look whether a picture has to move */
 
 #define TOOLS          6
 #define MAX_HISTORY    64
-#define MAX_LOADING    MAX_APPLICATION_FILES /* style sheets or pictures at the same time */
+#define MAX_LOADING    MAX_APPLICATION_FILES /* style sheets, scripts or pictures at once */
 #define SHEET_TIMEOUT  12000 /* in milliseconds, for all of them. Then the page is shown without. */
 #define MAX_REFRESHES  5
 #define PICTURE_SCREENS 2     /* pictures are loaded if they are not further away than this */
 #define READ_TIME      10     /* in milliseconds, before something else can happen */
 #define PICTURE_DELAY  300    /* so many milliseconds are between changes because of pictures */
-#define STACK_SIZE     0x100000
+#define STACK_SIZE     0x200000
+#define SCRIPT_STACK   0x100000 /* the part of it that scripts can use */
+#define SCRIPT_TIMEOUT 12000    /* in milliseconds, for loading one of them */
+#define MAX_MOVES      20       /* of scripts to other pages until the user does something */
+#define KEY_TIME       130      /* milliseconds until a key that is not repeated is released */
 
 /* A page that has been visited. */
 struct visit {
@@ -34,7 +39,17 @@ struct visit {
     size_t form_length;
     char *from; /* the page that has sent us there, or NULL if it was the user */
     int scroll, zoom;
+    int number;      /* another one for each visit */
+    int page_number; /* the same for all that are about one page, as it was loaded */
 };
+
+/* What scripts have to be told at the next opportunity. */
+#define NEWS_SCROLLED 1
+#define NEWS_RESIZED  2
+#define NEWS_MOVED    4 /* to another place in the history, for the same page */
+#define NEWS_HASH     8 /* the part of the address after the # is another one */
+#define NEWS_PICTURES 16
+#define NEWS_SHEETS   32
 
 /* What becomes of the history once a page is there. */
 enum arrival {
@@ -65,6 +80,7 @@ static struct {
     struct node *pressed;     /* where the button has been pressed */
     int pointer_x, pointer_y; /* for the menu */
     int zoom;                 /* of all pages, in percent */
+    int page_count, visit_number; /* the last numbers for struct visit */
     char home_of_links[URL_SIZE]; /* the page with the bookmarks */
     bool is_bookmarked;           /* the page that is shown */
 
@@ -83,13 +99,38 @@ static struct {
         int x, y;           /* where the button has been pressed, on the page */
         int pointer_x, pointer_y; /* where the pointer is now, in the window */
         bool is_held, is_dragging;
+        uint64_t scroll_time; /* when to scroll the next time */
     } selection;
 
     struct visit visits[MAX_HISTORY];
     int visit_count, current; /* -1 if there is none */
 
-    /* What is being loaded. */
-    enum { IDLE, LOADING_PAGE, LOADING_SHEETS, LOADING_PICTURES } state;
+    /* For the scripts of the page. */
+    int news;
+    bool is_complete;      /* all has been loaded, and the scripts know that */
+    bool was_used;         /* the user has done something with this page */
+    int move_count;        /* how often scripts have gone somewhere since the user did */
+    struct node *over;     /* the element under the pointer, or NULL */
+    uint32_t text_before;  /* in the focus when it got there, as a hash */
+    struct key held;       /* the last key. The code is 0 if it has been released. */
+    uint64_t held_until;
+    bool is_asking;        /* a script waits for the answer to a question */
+    bool is_yes;           /* and this is it */
+    char answer[NAME_MAX + 1];
+
+    /* Where a script wants to go. That has to wait until it is done. */
+    struct {
+        enum { GO_NOWHERE, GO_TO, GO_BY, GO_SEND } type;
+        char address[URL_SIZE];
+        bool replaces;
+        int steps;
+        char *form;
+        size_t form_length;
+    } wish;
+
+    /* What is being loaded. LOADING_REST is for what the page that is shown needs: pictures,
+     * scripts, and style sheets that scripts have added. */
+    enum { IDLE, LOADING_PAGE, LOADING_SHEETS, LOADING_REST } state;
     enum arrival arrival;
     int target;
     int refreshes;       /* how many pages in a row have sent us elsewhere */
@@ -99,12 +140,15 @@ static struct {
     struct page *next_page; /* which is shown when its style sheets are there */
     struct loading {
         struct transfer transfer;
-        struct sheet *sheet;     /* what this is for, of `next_page` */
-        struct picture *picture; /* or of `page`. Both are NULL if this is not used. */
+        /* What this is for. All of them are NULL if this is not used. */
+        struct sheet *sheet;     /* of `next_page` if there is one, and else of `page` */
+        struct picture *picture; /* of `page`, as well as this: */
+        struct script *script;
+        uint64_t until;          /* for a script: when it is too late */
         int width, height;       /* how large the picture will be shown */
     } files[MAX_LOADING];
     uint64_t sheets_until;
-    bool wants_pictures; /* false if the user has stopped them */
+    bool wants_rest; /* false if the user has stopped it */
     bool needs_look;     /* other pictures could be needed now */
 
     /* The list of a select that is open. */
@@ -120,6 +164,18 @@ static struct application application;
 
 static void load(const char *address, char *form, size_t form_length, const char *from,
                  enum arrival arrival, int target);
+static void load_rest(void);
+static void move_things(void);
+static void release_key(void);
+
+/* Scripts have to be told something. */
+static void add_news(int news)
+{
+    if (!browser.page || !browser.page->runs_scripts)
+        return;
+    browser.news |= news;
+    application.frame = move_things;
+}
 
 /* --- Where things are ----------------------------------------------------------- */
 
@@ -258,13 +314,19 @@ static struct text type_of(const struct transfer *transfer)
 
 static bool is_picture(const struct transfer *transfer)
 {
-    static const char png[] = "\x89PNG\r\n\x1A\n", jpeg[] = "\xFF\xD8\xFF";
+    static const char *const starts[] = { "\x89PNG\r\n\x1A\n", "\xFF\xD8\xFF", "GIF87a", "GIF89a" };
     struct text type = type_of(transfer);
-    if (text_is(type, "image/png") || text_is(type, "image/jpeg") || text_is(type, "image/jpg"))
+    if (is_picture_type(type))
         return true;
-    return (type.length == 0 || text_is(type, "application/octet-stream")) &&
-           ((transfer->length > 8 && memcmp(transfer->data, png, 8) == 0) ||
-            (transfer->length > 3 && memcmp(transfer->data, jpeg, 3) == 0));
+    if (type.length > 0 && !text_is(type, "application/octet-stream"))
+        return false;
+    for (size_t i = 0; i < sizeof(starts) / sizeof(starts[0]); i++) {
+        if (transfer->length > strlen(starts[i]) &&
+            memcmp(transfer->data, starts[i], strlen(starts[i])) == 0)
+            return true;
+    }
+    return transfer->length > 12 && memcmp(transfer->data, "RIFF", 4) == 0 &&
+           memcmp(transfer->data + 8, "WEBP", 4) == 0;
 }
 
 static const char *file_name(const char *address)
@@ -327,7 +389,7 @@ static struct page *make_page(struct transfer *transfer)
                  : (kind.length > 5 && text_is((struct text){ kind.start, 5 }, "text/")) ||
                        text_contains(kind, "json") || text_contains(kind, "javascript") ||
                        text_contains(kind, "xml");
-    if (!is_text || text_contains(kind, "svg")) {
+    if (!is_text) {
         snprintf(message, sizeof(message), "This is a file of the type %.*s, which the browser "
                  "cannot show.", (int)(kind.length < 100 ? kind.length : 100),
                  kind.length > 0 ? kind.start : "");
@@ -360,6 +422,10 @@ static void layout(void *context)
     (void)context;
     struct area area = page_area();
     browser.page->zoom = browser.zoom;
+    if (browser.page->needs_sheets) {
+        page_find_sheets(browser.page);
+        css_parse_sheets(browser.page);
+    }
     page_layout(browser.page, area.width, area.height + find_height());
 }
 
@@ -400,7 +466,6 @@ static void select_range(struct content *content, struct range range)
 static void stop_dragging(void)
 {
     browser.selection.is_held = browser.selection.is_dragging = false;
-    application.frame = NULL;
 }
 
 static void select_nothing(void)
@@ -427,8 +492,18 @@ static void restore_marks(int current)
         content->current = current < content->match_count ? current : -1;
 }
 
-static void look_for_pictures(void);
 static void stop_pictures(void);
+
+/* Nothing may use the page or its elements after this. */
+static void close_page(void)
+{
+    scripts_close();
+    page_close(browser.page);
+    browser.page = NULL;
+    browser.focus = browser.pressed = browser.over = browser.list.select = NULL;
+    browser.held.code = 0;
+    browser.news = 0;
+}
 
 static void show_message(const char *title, const char *message)
 {
@@ -436,9 +511,8 @@ static void show_message(const char *title, const char *message)
                                      browser.page ? browser.page->address : START_PAGE, "");
     stop_pictures();
     select_nothing();
-    page_close(browser.page);
+    close_page();
     browser.page = page;
-    browser.focus = browser.pressed = NULL;
     if (page)
         with_memory(layout, NULL);
 }
@@ -454,6 +528,45 @@ static void scroll_to(int x, int y)
     if (browser.scroll_x != before_x || browser.bar.position != before_y) {
         page_changed();
         browser.needs_look = true;
+        add_news(NEWS_SCROLLED);
+    }
+}
+
+/* Show the open list of a select next to it, also after that has moved. */
+static void place_list(void)
+{
+    struct node *select = browser.list.select;
+    if (!select)
+        return;
+    struct area page = page_area();
+    int count = 0;
+    while (select_option(select, count))
+        count++;
+    int x = select->box ? page.x + select->box->x - browser.scroll_x : 0;
+    int y = select->box ? page.y + select->box->y - browser.bar.position : 0;
+    int width = select->box ? select->box->width : 0;
+    int bottom = select->box ? y + select->box->height : 0;
+    if (count == 0 || !select->box || bottom <= page.y || y >= page.y + page.height) {
+        close_list();
+        return;
+    }
+    int below = page.y + page.height - bottom, above = y - page.y;
+    int room = below > above || below >= count * ROW_HEIGHT + 4 ? below : above;
+    int rows = (room - 4) / ROW_HEIGHT;
+    rows = rows < 1 ? 1 : rows > count ? count : rows;
+    int height = rows * ROW_HEIGHT + 4;
+    browser.list.area = (struct area){ x, room == below ? bottom : y - height, width, height };
+    page_changed();
+    if (count == browser.list.count && rows == browser.list.bar.visible)
+        return; /* only the place is another one */
+    browser.list.count = count;
+    browser.list.hovered = -1;
+    browser.list.bar = (struct scrollbar){ .total = count, .visible = rows };
+    for (int i = 0; i < count; i++) {
+        if (select_option(select, i) == select->control->chosen) {
+            browser.list.hovered = i;
+            scrollbar_move(&browser.list.bar, i - rows / 2);
+        }
     }
 }
 
@@ -463,7 +576,7 @@ static void scroll_by_user(int x, int y)
     browser.wanted_scroll = -1;
     browser.wanted_name = NULL;
     scroll_to(x, y);
-    look_for_pictures();
+    load_rest();
 }
 
 /* Do the layout, if necessary without pictures, as they can need a lot of memory. */
@@ -472,18 +585,17 @@ static bool try_layout(void)
     if (with_memory(layout, NULL))
         return true;
     stop_pictures();
-    browser.wants_pictures = false;
+    browser.wants_rest = false;
     return pictures_drop(browser.page, 0) && with_memory(layout, NULL);
 }
 
 /* Do the layout if something has changed since the last time. */
 static void update_layout(void)
 {
-    if (!browser.needs_layout)
+    if (!browser.needs_layout || browser.is_asking)
         return;
     browser.needs_layout = false;
     browser.layout_time = 0;
-    close_list();
     int position = browser.bar.position;
     struct node *anchor = browser.page && browser.page->box && position > 0
                               ? page_anchor(browser.page, position, page_area().height) : NULL;
@@ -491,6 +603,10 @@ static void update_layout(void)
     int match = browser.page && browser.page->content ? browser.page->content->current : -1;
     uint64_t start = uptime();
     if (browser.page && !try_layout()) {
+        if (scripts_are_running()) { /* the page cannot be closed now, but maybe it works so */
+            browser.needs_layout = true;
+            memory_leave();
+        }
         show_message("The page cannot be shown", "There is not enough memory for it.");
         anchor = NULL;
     }
@@ -507,8 +623,9 @@ static void update_layout(void)
         position = start_of_name >= 0 ? start_of_name : position;
     }
     scroll_to(browser.scroll_x, position);
+    place_list();
     browser.needs_look = true;
-    look_for_pictures();
+    load_rest();
 }
 
 static void need_layout(void)
@@ -581,9 +698,12 @@ static void save_scroll(void)
 static void arrive(struct visit visit, enum arrival arrival, int target)
 {
     save_scroll();
+    visit.page_number = browser.page_count;
+    visit.number = ++browser.visit_number;
     if (arrival == ARRIVAL_VISIT && target < browser.visit_count) {
         browser.current = target;
         int zoom = browser.visits[target].zoom;
+        visit.number = browser.visits[target].number;
         visit.scroll = browser.visits[target].scroll;
         if (zoom > 0 && zoom != browser.zoom) /* this is about right */
             visit.scroll = (int)((int64_t)visit.scroll * browser.zoom / zoom);
@@ -629,7 +749,7 @@ static void prepare_wait(void);
 
 static bool is_used(const struct loading *file)
 {
-    return file->sheet || file->picture;
+    return file->sheet || file->picture || file->script;
 }
 
 static void clear_file(struct loading *file)
@@ -638,8 +758,11 @@ static void clear_file(struct loading *file)
         transfer_clear(&file->transfer);
     if (file->picture && file->picture->state == PICTURE_LOADING)
         file->picture->state = file->picture->pixels ? PICTURE_READY : PICTURE_NEW;
+    if (file->script)
+        script_not_loaded(file->script);
     file->sheet = NULL;
     file->picture = NULL;
+    file->script = NULL;
 }
 
 static void clear_files(void)
@@ -661,14 +784,14 @@ static struct loading *find_free(void)
 /* They are loaded again if they are still needed, but not before the next look for them. */
 static void stop_pictures(void)
 {
-    if (browser.state != LOADING_PICTURES)
+    if (browser.state != LOADING_REST)
         return;
-    clear_files();
-    browser.state = IDLE;
+    for (int i = 0; i < MAX_LOADING; i++) {
+        if (browser.files[i].picture)
+            clear_file(&browser.files[i]);
+    }
     browser.needs_look = true;
-    set_status("");
     prepare_wait();
-    show_tools();
 }
 
 /* Forget about what is being loaded. */
@@ -699,16 +822,22 @@ static void show_page(void)
     clear_files();
     browser.state = IDLE;
     prepare_wait();
+    browser.page_count++;
     arrive(browser.loaded, browser.arrival, browser.target);
     browser.loaded = (struct visit){ 0 };
     select_nothing();
-    page_close(browser.page);
+    close_page();
     browser.page = page;
     look_for_bookmark();
+    page->zoom = browser.zoom; /* scripts can ask for these before there is a layout */
+    page->view_width = page_area().width;
+    page->view_height = page_area().height + find_height();
+    values_zoom(page->zoom);
+    for (struct sheet *sheet = page->sheets; sheet; sheet = sheet->next)
+        sheet->text = sheet->text ? sheet->text : ""; /* it has not come in time */
     bool is_usable = with_memory(parse_sheets, page);
-    browser.wants_pictures = true;
-    browser.focus = browser.pressed = NULL;
-    browser.list.select = NULL;
+    browser.wants_rest = true;
+    browser.was_used = browser.is_complete = false;
     browser.scroll_x = 0;
     browser.bar.dragging = false;
     browser.wanted_scroll = browser.visits[browser.current].scroll;
@@ -726,6 +855,11 @@ static void show_page(void)
     browser.hovered[0] = '\0';
     set_status("");
     need_layout();
+    if (is_usable) {
+        scripts_open(browser.page);
+        application.frame = move_things;
+        load_rest();
+    }
 }
 
 /* Pages from the web must not find out what is on this computer, and what is encrypted must not be
@@ -738,6 +872,12 @@ static bool is_allowed(const struct page *page, const char *address)
            (url_has_scheme(address, "http") && !url_has_scheme(page->address, "https"));
 }
 
+/* The page that style sheets are loaded for. */
+static struct page *sheet_page(void)
+{
+    return browser.next_page ? browser.next_page : browser.page;
+}
+
 struct loaded_sheet {
     struct sheet *sheet;
     const char *text;
@@ -748,9 +888,9 @@ struct loaded_sheet {
 static void use_sheet(void *context)
 {
     const struct loaded_sheet *loaded = context;
-    loaded->sheet->base = arena_copy(&browser.next_page->arena, loaded->address,
+    loaded->sheet->base = arena_copy(&sheet_page()->arena, loaded->address,
                                      strlen(loaded->address));
-    page_load_sheet(browser.next_page, loaded->sheet, loaded->text, loaded->length);
+    page_load_sheet(sheet_page(), loaded->sheet, loaded->text, loaded->length);
 }
 
 static void load_sheet(struct sheet *sheet, const char *text, size_t length, const char *address)
@@ -759,6 +899,12 @@ static void load_sheet(struct sheet *sheet, const char *text, size_t length, con
     if (!with_memory(use_sheet, &loaded)) {
         sheet->text = "";
         sheet->length = 0;
+    }
+    if (!browser.next_page) { /* a script has added it to the page that is shown */
+        sheet->is_new = true;
+        browser.page->needs_sheets = true;
+        add_news(NEWS_SHEETS);
+        need_layout();
     }
 }
 
@@ -777,22 +923,21 @@ static void finish_sheet(struct loading *file)
     struct text type = { transfer->type, strlen(transfer->type) };
     bool is_usable = transfer->status == 200 && !transfer->problem[0] && transfer->data &&
                      !text_contains(type, "html") &&
-                     is_allowed(browser.next_page, transfer->address);
+                     is_allowed(sheet_page(), transfer->address);
     load_sheet(file->sheet, is_usable ? transfer->data : "", is_usable ? transfer->length : 0,
                transfer->address);
     clear_file(file);
 }
 
-/* Start to load more style sheets, or show the page if there are no more. */
-static void continue_sheets(void)
+/* Start to load those style sheets that are not there yet. Returns whether we have to wait. */
+static bool start_sheets(struct page *page)
 {
-    bool is_waiting = false;
     struct sheet *next;
-    for (struct sheet *sheet = browser.next_page->sheets; sheet; sheet = next) {
+    for (struct sheet *sheet = page->sheets; sheet; sheet = next) {
         next = sheet->next;
         if (sheet->text || is_loading(sheet))
             continue;
-        if (!is_allowed(browser.next_page, sheet->address)) {
+        if (!is_allowed(page, sheet->address)) {
             load_sheet(sheet, "", 0, sheet->address);
             continue;
         }
@@ -800,16 +945,69 @@ static void continue_sheets(void)
         if (!file)
             break;
         file->sheet = sheet;
-        transfer_start_sheet(&file->transfer, sheet->address, browser.next_page->address);
+        transfer_start_sheet(&file->transfer, sheet->address, page->address);
         if (file->transfer.is_done)
             finish_sheet(file);
     }
-    for (int i = 0; i < MAX_LOADING; i++)
-        is_waiting |= browser.files[i].sheet != NULL;
-    if (is_waiting)
+    for (int i = 0; i < MAX_LOADING; i++) {
+        if (browser.files[i].sheet)
+            return true;
+    }
+    return false;
+}
+
+/* Start to load more style sheets, or show the page if there are no more. */
+static void continue_sheets(void)
+{
+    if (start_sheets(browser.next_page))
         prepare_wait();
     else
         show_page();
+}
+
+/* --- Scripts in files of their own ------------------------------------------------------ */
+
+static void finish_script(struct loading *file)
+{
+    struct transfer *transfer = &file->transfer;
+    struct script *script = file->script;
+    struct text type = { transfer->type, strlen(transfer->type) };
+    bool is_usable = transfer->is_done && transfer->status == 200 && !transfer->problem[0] &&
+                     !text_contains(type, "html") && is_allowed(browser.page, transfer->address);
+    char *data = transfer->data;
+    size_t length = transfer->length;
+    transfer->data = NULL;
+    file->script = NULL;
+    transfer_clear(transfer);
+    script_loaded(script, !is_usable ? NULL : data ? data : "", length);
+    free(data);
+}
+
+static void start_scripts(void)
+{
+    struct loading *file;
+    struct script *script;
+    while (browser.wants_rest && (file = find_free()) && (script = scripts_next())) {
+        const char *address = script_address(script);
+        if (!is_allowed(browser.page, address)) {
+            script_loaded(script, NULL, 0);
+            continue;
+        }
+        file->script = script;
+        file->until = uptime() + SCRIPT_TIMEOUT;
+        transfer_start_sheet(&file->transfer, address, browser.page->address);
+        if (file->transfer.is_done)
+            finish_script(file);
+    }
+}
+
+/* Do not wait for a server that does not answer. */
+static void stop_late_scripts(void)
+{
+    for (int i = 0; i < MAX_LOADING; i++) {
+        if (browser.files[i].script && uptime() > browser.files[i].until)
+            finish_script(&browser.files[i]);
+    }
 }
 
 /* --- Pictures ------------------------------------------------------------------------- */
@@ -848,6 +1046,7 @@ static void lose_picture(struct picture *picture)
     picture->state = PICTURE_FAILED;
     picture->width = picture->height = 0;
     plan_layout();
+    add_news(NEWS_PICTURES);
 }
 
 static void finish_picture(struct loading *file)
@@ -864,21 +1063,17 @@ static void finish_picture(struct loading *file)
             page_changed();
         else
             plan_layout();
-        free(picture->pixels);
-        picture->pixels = (uint32_t *)(void *)transfer->data;
+        picture_take(picture, decoded, transfer->data);
         transfer->data = NULL;
-        picture->width = decoded->width;
-        picture->height = decoded->height;
-        picture->stored_width = decoded->stored_width;
-        picture->stored_height = decoded->stored_height;
-        picture->factor = decoded->factor;
-        picture->is_opaque = decoded->is_opaque;
+        if (picture->changes)
+            application.frame = move_things;
         /* We only get less than we have asked for if all of it would be too much. */
-        picture->is_reduced_always = decoded->factor > 1 &&
-                                     (file->width == 0 || decoded->stored_width < file->width ||
-                                      decoded->stored_height < file->height);
+        bool is_less = decoded->stored_width < file->width || decoded->stored_height < file->height;
+        picture->is_reduced_always = decoded->is_drawing ? is_less
+                                   : decoded->factor > 1 && (file->width == 0 || is_less);
         picture->state = PICTURE_READY;
         picture_remember(picture);
+        add_news(NEWS_PICTURES);
     } else if (picture->pixels) {
         picture->is_reduced_always = true; /* what we have has to be enough */
     } else if (!transfer->lacks_memory || !pictures_drop(browser.page, picture->distance + 1)) {
@@ -909,36 +1104,52 @@ static bool start_picture(struct loading *file, struct picture *picture)
     return true;
 }
 
-/* Load pictures that are close to what can be seen, if there is nothing more important to do. */
-static void look_for_pictures(void)
+/* Load pictures that are close to what can be seen. */
+static void start_pictures(void)
 {
-    if ((browser.state != IDLE && browser.state != LOADING_PICTURES) || !browser.needs_look ||
-        browser.needs_layout || !browser.page || !browser.page->box)
-        return;
     browser.needs_look = false;
     int height = page_area().height;
     pictures_look(browser.page, browser.bar.position, height);
+    application.frame = move_things; /* if nothing moves, this ends at once */
     if (!browser.layout_time)
         pictures_reduce(browser.page);
     if (lacks_memory())
         pictures_drop(browser.page, (PICTURE_SCREENS + 1) * height);
     struct loading *file;
     struct picture *picture;
-    while (browser.wants_pictures && (file = find_free()) &&
+    while (browser.wants_rest && (file = find_free()) &&
            (picture = pictures_next(browser.page, PICTURE_SCREENS * height)))
         start_picture(file, picture);
+}
 
-    bool is_loading_some = false;
-    for (int i = 0; i < MAX_LOADING; i++)
-        is_loading_some |= browser.files[i].picture != NULL;
+/* Load what the page that is shown still needs, if there is nothing more important to do. */
+static void load_rest(void)
+{
+    if ((browser.state != IDLE && browser.state != LOADING_REST) || !browser.page)
+        return;
+    start_scripts();
+    if (browser.page->runs_scripts)
+        start_sheets(browser.page);
+    bool has_layout = !browser.needs_layout && browser.page->box;
+    if (has_layout && browser.needs_look)
+        start_pictures();
+
+    bool is_loading_some = false, has_scripts = false;
+    for (int i = 0; i < MAX_LOADING; i++) {
+        is_loading_some |= is_used(&browser.files[i]);
+        has_scripts |= browser.files[i].script != NULL;
+    }
     prepare_wait();
-    if (is_loading_some != (browser.state == LOADING_PICTURES)) {
-        browser.state = is_loading_some ? LOADING_PICTURES : IDLE;
-        set_status(is_loading_some ? "Loading the pictures..." : "");
+    if (is_loading_some != (browser.state == LOADING_REST)) {
+        browser.state = is_loading_some ? LOADING_REST : IDLE;
+        if (is_loading_some)
+            set_status(has_scripts ? "Loading the scripts..." : "Loading the pictures...");
+        else if (strncmp(browser.status, "Loading", 7) == 0)
+            set_status("");
         show_tools();
     }
-    if (!is_loading_some && !browser.layout_time) { /* nothing on the page will move any more */
-        browser.wanted_scroll = -1;
+    if (has_layout && !is_loading_some && !browser.layout_time && !scripts_are_missing()) {
+        browser.wanted_scroll = -1; /* nothing on the page will move any more */
         browser.wanted_name = NULL;
     }
 }
@@ -978,10 +1189,7 @@ static void finish_page(void)
     if (address && !page && browser.page) { /* maybe it is enough without the one that is shown */
         save_scroll();
         select_nothing();
-        page_close(browser.page);
-        browser.page = NULL;
-        browser.focus = browser.pressed = NULL;
-        browser.list.select = NULL;
+        close_page();
         page = make_page(transfer);
     }
     transfer_clear(transfer);
@@ -1066,12 +1274,14 @@ static void read_files(void)
             continue;
         if (file->sheet)
             finish_sheet(file);
+        else if (file->script)
+            finish_script(file);
         else
             finish_picture(file);
     }
     if (browser.state == LOADING_SHEETS)
         continue_sheets();
-    look_for_pictures();
+    load_rest();
     show_pictures();
 }
 
@@ -1080,7 +1290,8 @@ static void update(void)
 {
     if (browser.state == LOADING_SHEETS && uptime() > browser.sheets_until)
         show_page();
-    look_for_pictures();
+    stop_late_scripts();
+    load_rest();
     show_pictures();
     if (bookmarks_changed())
         look_for_bookmark();
@@ -1118,25 +1329,52 @@ static void load(const char *address, char *form, size_t form_length, const char
 
 /* --- Going somewhere ------------------------------------------------------------------ */
 
+/* Whether two addresses are the same up to the #. */
+static bool is_same_file(const char *a, const char *b)
+{
+    while (*a && *a != '#' && *a == *b)
+        a++, b++;
+    return (!*a || *a == '#') && (!*b || *b == '#');
+}
+
+/* Whether an address is that of a part of the page that is shown. */
+static bool is_within_page(const char *address)
+{
+    return url_fragment(address) && browser.page && is_same_file(address, browser.page->address);
+}
+
+/* The page stays, but it has another address. */
+static void change_address(const char *address)
+{
+    struct page *page = browser.page;
+    if (strcmp(page->base, page->address) == 0)
+        snprintf(page->base, sizeof(page->base), "%s", address);
+    snprintf(page->address, sizeof(page->address), "%s", address);
+    if (!browser.address_active)
+        show_address();
+    look_for_bookmark();
+    show_tools();
+}
+
+static void go_within_page(const char *address, enum arrival arrival)
+{
+    struct visit visit = { .address = copy_data(address, strlen(address)) };
+    if (strcmp(address, browser.page->address) != 0)
+        add_news(NEWS_HASH);
+    arrive(visit, arrival, browser.current);
+    change_address(address);
+    browser.wanted_scroll = 0;
+    go_to_name(url_fragment(address));
+    need_layout();
+}
+
 /* Go to an address that is complete. `from` is as for load(). */
 static void navigate(const char *address, const char *from, enum arrival arrival)
 {
-    const char *fragment = url_fragment(address);
-    const char *shown = browser.page ? browser.page->address : "";
-    size_t length = fragment ? (size_t)(fragment - address) - 1 : strlen(address);
-    if (fragment && strncmp(address, shown, length) == 0 &&
-        (!shown[length] || shown[length] == '#')) { /* it is on the same page */
-        if (browser.state != LOADING_PICTURES)
+    if (is_within_page(address)) {
+        if (browser.state != LOADING_REST)
             stop_loading();
-        struct visit visit = { .address = copy_data(address, strlen(address)) };
-        arrive(visit, arrival, browser.current);
-        snprintf(browser.page->address, sizeof(browser.page->address), "%s", address);
-        browser.wanted_scroll = 0;
-        go_to_name(fragment);
-        show_address();
-        look_for_bookmark();
-        show_tools();
-        need_layout();
+        go_within_page(address, arrival);
         return;
     }
     if (is_web(address) || url_has_scheme(address, "file")) {
@@ -1156,11 +1394,17 @@ static void navigate(const char *address, const char *from, enum arrival arrival
 static void follow(const char *reference)
 {
     char address[URL_SIZE];
+    if (url_has_scheme(reference, "javascript")) {
+        script_run_address(reference);
+        return;
+    }
     if (!url_resolve(reference[0] == '#' ? browser.page->address : browser.page->base, reference,
                      address))
         set_status("The address of this link is not valid.");
     else if (url_has_scheme(address, "file") && !url_has_scheme(browser.page->address, "file"))
         set_status("Pages from the web cannot open files of this computer.");
+    else if (scripts_are_running())
+        browser_go(address, false);
     else
         navigate(address, browser.page->address, ARRIVAL_NEW);
 }
@@ -1215,11 +1459,33 @@ static void send_again(struct window *window, const char *input)
              visit->from, ARRIVAL_VISIT, browser.target);
 }
 
+/* Go to another visit of the page that is shown. */
+static void go_to_same_page(int index)
+{
+    const struct visit *visit = &browser.visits[index];
+    bool has_other_hash = strcmp(visit->address, browser.page->address) != 0 &&
+                          is_same_file(visit->address, browser.page->address);
+    if (browser.state != LOADING_REST)
+        stop_loading();
+    save_scroll();
+    browser.current = index;
+    browser.wanted_scroll = visit->scroll;
+    browser.wanted_name = NULL;
+    change_address(visit->address);
+    add_news(NEWS_MOVED | (has_other_hash ? NEWS_HASH : 0));
+    need_layout();
+}
+
 static void go_to_visit(int index)
 {
     if (index < 0 || index >= browser.visit_count || !browser.visits[index].address)
         return;
     const struct visit *visit = &browser.visits[index];
+    if (index != browser.current && browser.page && browser.page->runs_scripts &&
+        visit->page_number == browser.visits[browser.current].page_number) {
+        go_to_same_page(index);
+        return;
+    }
     if (visit->form) { /* that could order something twice */
         stop_loading();
         browser.target = index;
@@ -1256,9 +1522,11 @@ static void stop(struct window *window)
         show_page();
         return;
     }
-    if (browser.state == LOADING_PICTURES)
-        browser.wants_pictures = false;
+    if (browser.state == LOADING_REST)
+        browser.wants_rest = false;
     stop_loading();
+    if (!browser.wants_rest)
+        scripts_load_no_more();
     set_status("Stopped.");
 }
 
@@ -1583,35 +1851,20 @@ static void zoom_normal(struct window *window)
     set_zoom(100);
 }
 
+/* The user has changed a control. */
+static void tell_change(struct node *control)
+{
+    event_simple("input", control, EVENT_GOES_UP);
+    event_simple("change", control, EVENT_GOES_UP);
+}
+
 /* --- The list of a select --------------------------------------------------------------- */
 
 static void open_list(struct node *select)
 {
-    struct area page = page_area();
-    int count = 0;
-    while (select_option(select, count))
-        count++;
-    if (count == 0 || !select->box)
-        return;
     browser.list.select = select;
-    browser.list.count = count;
-    browser.list.hovered = -1;
-    int x = page.x + select->box->x - browser.scroll_x, width = select->box->width;
-    int y = page.y + select->box->y - browser.bar.position, bottom = y + select->box->height;
-    int below = page.y + page.height - bottom, above = y - page.y;
-    int room = below > above || below >= count * ROW_HEIGHT + 4 ? below : above;
-    int rows = (room - 4) / ROW_HEIGHT;
-    rows = rows < 1 ? 1 : rows > count ? count : rows;
-    int height = rows * ROW_HEIGHT + 4;
-    browser.list.area = (struct area){ x, room == below ? bottom : y - height, width, height };
-    browser.list.bar = (struct scrollbar){ .total = count, .visible = rows };
-    for (int i = 0; i < count; i++) {
-        if (select_option(select, i) == select->control->chosen) {
-            browser.list.hovered = i;
-            scrollbar_move(&browser.list.bar, i - rows / 2);
-        }
-    }
-    page_changed();
+    browser.list.count = -1;
+    place_list();
 }
 
 static struct area list_bar_area(void)
@@ -1657,8 +1910,13 @@ static void choose(int index)
     struct node *option = select_option(browser.list.select, index);
     if (!option || node_attribute(option, "disabled"))
         return;
-    browser.list.select->control->chosen = option;
+    struct node *select = browser.list.select;
+    bool is_other = select->control->chosen != option;
+    select->control->chosen = option;
+    select->control->is_changed = true;
     close_list();
+    if (is_other)
+        tell_change(select);
 }
 
 static void list_key(const struct key *key)
@@ -1795,6 +2053,16 @@ static void prepare_form(void *context)
                                    &sending->submission);
 }
 
+/* Remember where a script wants to go. Only the last one counts. */
+static void make_wish(int wish, const char *address)
+{
+    free(browser.wish.form);
+    browser.wish.form = NULL;
+    browser.wish.type = (unsigned)wish;
+    snprintf(browser.wish.address, sizeof(browser.wish.address), "%s", address);
+    application.frame = move_things;
+}
+
 static void send_form(struct node *form, struct node *button)
 {
     static struct sending sending;
@@ -1812,8 +2080,21 @@ static void send_form(struct node *form, struct node *button)
         set_status(sending.problem);
         return;
     }
+    if (scripts_are_running()) {
+        make_wish(GO_SEND, address);
+        browser.wish.form = sending.submission.form;
+        browser.wish.form_length = sending.submission.form_length;
+        return;
+    }
     load(address, sending.submission.form, sending.submission.form_length, browser.page->address,
          ARRIVAL_NEW, 0);
+}
+
+/* The same if no script has anything against it. */
+static void submit(struct node *form, struct node *button)
+{
+    if (form && event_simple("submit", form, EVENT_GOES_UP | EVENT_CAN_BE_PREVENTED))
+        send_form(form, button);
 }
 
 static bool has_type(const struct node *node, const char *type)
@@ -1835,19 +2116,54 @@ static void send_from(struct node *field)
     struct node *form = control_form(browser.page, field);
     for (struct node *node = browser.page->root; node; node = node_next(node, browser.page->root)) {
         if (node->control && sends_form(node) && control_form(browser.page, node) == form) {
-            send_form(form, node);
+            submit(form, node);
             return;
         }
     }
-    send_form(form, NULL);
+    submit(form, NULL);
+}
+
+/* To find out whether the user has changed the text in a control. */
+static uint32_t text_hash(const struct node *node)
+{
+    const struct control *control = node->control;
+    const char *text = control->field ? control->field->text : control->text;
+    size_t length = control->field ? (size_t)control->field->length : (size_t)control->length;
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; text && i < length; i++)
+        hash = (hash ^ (uint8_t)text[i]) * 16777619u;
+    return hash;
+}
+
+/* Tell it if the text is another one than when the user has gone there. */
+static void tell_text_change(struct node *node)
+{
+    uint32_t hash = text_hash(node);
+    if (hash == browser.text_before)
+        return;
+    browser.text_before = hash;
+    event_simple("change", node, EVENT_GOES_UP);
 }
 
 static void set_focus(struct node *node)
 {
-    if (node != browser.focus || browser.address_active || browser.find.is_active)
+    struct node *before = browser.focus;
+    if (node != before || browser.address_active || browser.find.is_active)
         window_changed(&browser.window);
     browser.focus = node;
     browser.address_active = browser.find.is_active = false;
+    if (node == before)
+        return;
+    if (before) {
+        tell_text_change(before);
+        event_simple("blur", before, 0);
+        event_simple("focusout", before, EVENT_GOES_UP);
+    }
+    if (node && browser.focus == node) { /* and no script has changed that */
+        browser.text_before = text_hash(node);
+        event_simple("focus", node, 0);
+        event_simple("focusin", node, EVENT_GOES_UP);
+    }
 }
 
 /* Scroll so that a control can be seen. */
@@ -1875,54 +2191,118 @@ static void use_control(struct node *node, const struct pointer *pointer)
     }
     if (control_takes_text(node))
         set_focus(node);
-    if (!node->box)
+    if (!node->box && control_takes_text(node))
         return;
+    static const struct box none;
+    const struct box *box = node->box ? node->box : &none;
     struct area page = page_area();
-    struct area area = { page.x - browser.scroll_x + node->box->x,
-                         page.y - browser.bar.position + node->box->y, node->box->width,
-                         node->box->height };
-    if (control_click(browser.page, node, area, pointer))
+    struct area area = { page.x - browser.scroll_x + box->x,
+                         page.y - browser.bar.position + box->y, box->width, box->height };
+    if (!control_click(browser.page, node, area, pointer))
+        return;
+    if (control_takes_text(node))
         page_changed();
+    else
+        need_layout(); /* the style of something can depend on it */
 }
 
 static void toggle_details(struct node *details)
 {
-    const char *name = "open";
-    for (struct attribute **link = &details->attributes; *link; link = &(*link)->next) {
-        if (strcmp((*link)->name->text, name) == 0) {
-            *link = (*link)->next;
-            need_layout();
-            return;
-        }
-    }
-    node_set_attribute(browser.page, details, name, "");
+    bool is_open = node_attribute(details, "open");
+    node_set_attribute(browser.page, details, "open", is_open ? NULL : "");
     need_layout();
+    event_simple("toggle", details, 0);
 }
 
-/* A button of the mouse has been pressed and released at the same thing. */
-static void click(struct node *node, const struct pointer *pointer)
+/* The element that something is in. Scripts are only told about these. */
+static struct node *element_of(struct node *node)
+{
+    while (node && !node->name)
+        node = node->parent;
+    return node ? node : browser.page ? browser.page->body : NULL;
+}
+
+/* Tell scripts about the mouse. Returns false if they do not want what usually follows. */
+static bool tell_pointer(const char *type, struct node *node, const struct pointer *pointer)
+{
+    struct area area = page_area();
+    return event_pointer(type, element_of(node), EVENT_GOES_UP | EVENT_CAN_BE_PREVENTED, pointer,
+                         pointer->x - area.x + browser.scroll_x,
+                         pointer->y - area.y + browser.bar.position, NULL);
+}
+
+static void click(struct node *node, const struct pointer *pointer);
+
+/* What a click does if no script prevents that. */
+static void use(struct node *node, const struct pointer *pointer)
 {
     const char *href = link_above(node);
     struct node *control = control_above(node), *label = node_above(node, TAG_LABEL);
     struct node *summary = node_above(node, TAG_SUMMARY);
     if (control && control->control->type == CONTROL_BUTTON) {
-        if (sends_form(control))
-            send_form(control_form(browser.page, control), control);
-        else if (has_type(control, "reset") && !control->control->is_disabled) {
-            controls_reset(browser.page, control_form(browser.page, control));
+        struct node *form = control_form(browser.page, control);
+        if (sends_form(control)) {
+            submit(form, control);
+        } else if (has_type(control, "reset") && form &&
+                   event_simple("reset", form, EVENT_GOES_UP | EVENT_CAN_BE_PREVENTED)) {
+            controls_reset(browser.page, form);
             page_changed();
         }
+    } else if (control) {
+        return; /* this has been done when the button went down, or before the scripts were told */
     } else if (href) {
         follow(href);
-    } else if (!control && label && control_of_label(browser.page, label)) {
+    } else if (label && control_of_label(browser.page, label)) {
         struct node *target = control_of_label(browser.page, label);
-        if (target->control->type != CONTROL_BUTTON && !control_takes_text(target))
-            use_control(target, pointer);
-        else if (control_takes_text(target))
+        if (control_takes_text(target))
             set_focus(target);
+        else if (target->control->type == CONTROL_SELECT)
+            use_control(target, pointer);
+        click(target, pointer);
     } else if (summary && summary->parent && summary->parent->tag == TAG_DETAILS) {
         toggle_details(summary->parent);
     }
+}
+
+/* The one of several radio buttons that is chosen now, or NULL. */
+static struct node *chosen_radio(struct node *radio)
+{
+    const char *name = node_attribute(radio, "name");
+    struct node *form = control_form(browser.page, radio), *top = browser.page->root;
+    for (struct node *node = top; node && name; node = node_next(node, top)) {
+        const char *other = node->control && node->control->type == CONTROL_RADIO &&
+                                    node->control->is_checked
+                                ? node_attribute(node, "name") : NULL;
+        if (other && strcmp(other, name) == 0 && control_form(browser.page, node) == form)
+            return node;
+    }
+    return radio->control->is_checked ? radio : NULL;
+}
+
+/* A button of the mouse has been pressed and released at the same thing. */
+static void click(struct node *node, const struct pointer *pointer)
+{
+    struct node *control = control_above(node);
+    if (control && control->control->is_disabled)
+        return;
+    bool is_radio = control && control->control->type == CONTROL_RADIO;
+    bool has_mark = is_radio || (control && control->control->type == CONTROL_CHECK_BOX);
+    bool was_checked = has_mark && control->control->is_checked;
+    struct node *chosen = is_radio ? chosen_radio(control) : NULL;
+    if (has_mark) /* the scripts already see it, but can undo it */
+        use_control(control, pointer);
+    if (!tell_pointer("click", node, pointer)) {
+        if (has_mark) {
+            control->control->is_checked = was_checked;
+            if (chosen)
+                control_choose(browser.page, chosen);
+            page_changed();
+        }
+        return;
+    }
+    if (has_mark && control->control->is_checked != was_checked)
+        tell_change(control);
+    use(node, pointer);
 }
 
 /* Whether a click on it does something. */
@@ -1976,6 +2356,9 @@ static void drag(void)
 /* Called many times a second while text is being selected. */
 static void drag_further(void)
 {
+    if (uptime() < browser.selection.scroll_time)
+        return;
+    browser.selection.scroll_time = uptime() + DRAG_INTERVAL;
     struct area area = page_area();
     int y = browser.selection.pointer_y, distance = 0;
     if (y < area.y)
@@ -1990,6 +2373,269 @@ static void drag_further(void)
         drag();
 }
 
+static void picture_moved(struct area area)
+{
+    struct area page = page_area();
+    area.x += page.x - browser.scroll_x;
+    area.y += page.y - browser.bar.position;
+    window_area_changed(&browser.window, area_intersect(area, page));
+}
+
+/* --- Scripts ------------------------------------------------------------------------------- */
+
+static void tell_news(void)
+{
+    int news = browser.news;
+    browser.news = 0;
+    if (news & NEWS_MOVED)
+        event_simple("popstate", NULL, 0);
+    if (news & NEWS_HASH)
+        event_simple("hashchange", NULL, 0);
+    if (news & NEWS_RESIZED)
+        event_simple("resize", NULL, 0);
+    if (news & NEWS_SCROLLED)
+        event_simple("scroll", NULL, EVENT_FOR_DOCUMENT | EVENT_GOES_UP);
+    for (struct sheet *sheet = news & NEWS_SHEETS ? browser.page->sheets : NULL; sheet;
+         sheet = sheet->next) {
+        if (!sheet->is_new)
+            continue;
+        sheet->is_new = false;
+        event_simple("load", (struct node *)sheet->node, 0);
+    }
+    for (int i = 0; news & NEWS_PICTURES && i < PICTURE_LISTS; i++) {
+        for (struct picture *picture = browser.page->pictures[i]; picture;
+             picture = picture->next) {
+            if (picture->is_known ||
+                (picture->state != PICTURE_READY && picture->state != PICTURE_FAILED))
+                continue;
+            picture->is_known = true;
+            picture->is_wanted = false;
+            event_picture(picture);
+        }
+    }
+}
+
+/* Go where a script wants to be. */
+static void fulfil_wish(void)
+{
+    enum arrival arrival = browser.wish.replaces ? ARRIVAL_REPLACE : ARRIVAL_NEW;
+    int type = browser.wish.type;
+    char *form = browser.wish.form;
+    browser.wish.type = GO_NOWHERE;
+    browser.wish.form = NULL;
+    if (type == GO_NOWHERE || !browser.page)
+        return;
+    if (!browser.was_used && ++browser.move_count > MAX_MOVES) {
+        free(form);
+        set_status("The page always wants to go somewhere else, so this has been stopped.");
+        return;
+    }
+    if (!browser.is_complete && !browser.was_used)
+        arrival = ARRIVAL_REPLACE; /* or else the user could not go back from there */
+    if (type == GO_BY)
+        go_to_visit(browser.current + browser.wish.steps);
+    else if (type == GO_SEND)
+        load(browser.wish.address, form, browser.wish.form_length, browser.page->address, arrival,
+             0);
+    else if (url_has_scheme(browser.wish.address, "file") &&
+             !url_has_scheme(browser.page->address, "file"))
+        set_status("Pages from the web cannot open files of this computer.");
+    else
+        navigate(browser.wish.address, browser.page->address, arrival);
+}
+
+/* Returns whether there is something left to do. */
+static bool run_scripts(void)
+{
+    fulfil_wish();
+    if (!browser.page)
+        return false;
+    bool is_busy = scripts_step();
+    if (browser.news)
+        tell_news();
+    if (browser.held.code && uptime() >= browser.held_until)
+        release_key();
+    load_rest();
+    bool is_all = browser.state == IDLE && !scripts_are_missing() && !browser.needs_layout &&
+                  !browser.layout_time && !browser.needs_look;
+    if (is_all && !browser.is_complete) {
+        browser.is_complete = true;
+        scripts_all_loaded();
+        is_busy = true;
+    }
+    return is_busy || !browser.is_complete || browser.news || browser.held.code ||
+           browser.wish.type != GO_NOWHERE;
+}
+
+/* Called many times a second while there are pictures that move, scripts that wait for something, or
+ * text is being selected. */
+static void move_things(void)
+{
+    bool is_busy = run_scripts();
+    if (browser.selection.is_dragging)
+        drag_further();
+    bool has_some = browser.page && browser.page->box && !browser.needs_layout &&
+                    pictures_move(browser.page, uptime(), picture_moved);
+    /* If none can be seen now, start_pictures() finds out when that changes. */
+    if (!has_some && !browser.selection.is_dragging && !browser.needs_layout && !is_busy)
+        application.frame = NULL;
+}
+
+/* --- What scripts can do with the window --- */
+
+void browser_changed(void)
+{
+    need_layout();
+}
+
+void browser_redraw(void)
+{
+    page_changed();
+}
+
+void browser_layout(void)
+{
+    update_layout();
+}
+
+void browser_title_changed(void)
+{
+    show_title();
+}
+
+void browser_forget(const struct node *top)
+{
+    struct node **const places[] = { &browser.focus, &browser.pressed, &browser.over,
+                                     &browser.list.select };
+    for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
+        const struct node *node = *places[i];
+        while (node && node != top)
+            node = node->parent;
+        if (node)
+            *places[i] = NULL;
+    }
+}
+
+void browser_position(int *x, int *y)
+{
+    *x = browser.scroll_x;
+    *y = browser.bar.position;
+}
+
+void browser_scroll(int x, int y)
+{
+    update_layout();
+    browser.wanted_scroll = -1;
+    browser.wanted_name = NULL;
+    scroll_to(x, y);
+    place_list();
+}
+
+void browser_go(const char *address, bool replaces)
+{
+    if (is_within_page(address)) {
+        go_within_page(address, replaces ? ARRIVAL_REPLACE : ARRIVAL_NEW);
+        return;
+    }
+    make_wish(GO_TO, address);
+    browser.wish.replaces = replaces;
+}
+
+void browser_go_by(int steps)
+{
+    make_wish(GO_BY, "");
+    browser.wish.steps = steps;
+}
+
+int browser_history_length(void)
+{
+    return browser.visit_count;
+}
+
+int browser_entry(void)
+{
+    return browser.visits[browser.current].number;
+}
+
+void browser_set_address(const char *address, bool replaces)
+{
+    struct visit visit = { .address = copy_data(address, strlen(address)),
+                           .scroll = browser.bar.position };
+    arrive(visit, replaces ? ARRIVAL_REPLACE : ARRIVAL_NEW, browser.current);
+    change_address(address);
+}
+
+struct node *browser_focus(void)
+{
+    return browser.focus;
+}
+
+void browser_set_focus(struct node *node)
+{
+    bool was_elsewhere = browser.address_active || browser.find.is_active;
+    bool was_address = browser.address_active;
+    set_focus(node);
+    if (was_elsewhere) { /* the user is typing there */
+        browser.address_active = was_address;
+        browser.find.is_active = !was_address;
+    }
+}
+
+void browser_click(struct node *node)
+{
+    struct pointer pointer = { .action = POINTER_RELEASED, .button = BUTTON_LEFT };
+    update_layout();
+    if (node->box) {
+        pointer.x = page_area().x - browser.scroll_x + node->box->x + node->box->width / 2;
+        pointer.y = page_area().y - browser.bar.position + node->box->y + node->box->height / 2;
+    }
+    click(node, &pointer);
+}
+
+void browser_send(struct node *form, struct node *button)
+{
+    send_form(form, button);
+}
+
+static void take_answer(struct window *window, const char *input)
+{
+    (void)window;
+    browser.is_yes = true;
+    snprintf(browser.answer, sizeof(browser.answer), "%s", input);
+}
+
+bool browser_ask(enum question question, const char *message, const char *input,
+                 char answer[NAME_MAX + 1])
+{
+    static const char title[] = "The Page Says";
+    update_layout(); /* as long as we wait, there will be none */
+    browser.is_yes = question == QUESTION_ALERT;
+    browser.is_asking = true;
+    if (question == QUESTION_ALERT)
+        dialog_tell(&browser.window, title, message);
+    else
+        dialog_ask(&browser.window, title, message, question == QUESTION_PROMPT ? input : NULL,
+                   "OK", take_answer);
+    gui_wait_for_dialog(&browser.window);
+    browser.is_asking = false;
+    if (question == QUESTION_PROMPT)
+        strcpy(answer, browser.answer);
+    return browser.is_yes;
+}
+
+void browser_tell(const char *text)
+{
+    set_status(text);
+}
+
+void browser_want_pictures(void)
+{
+    browser.needs_look = true;
+    add_news(NEWS_PICTURES);
+}
+
+/* --- Dragging ------------------------------------------------------------------------------ */
+
 static void start_dragging(void)
 {
     struct content *content = need_content();
@@ -1999,8 +2645,8 @@ static void start_dragging(void)
         return;
     browser.selection.is_dragging = true;
     browser.selection.anchor = content_position(content, browser.selection.x, browser.selection.y);
-    application.frame_interval = DRAG_INTERVAL;
-    application.frame = drag_further;
+    browser.selection.scroll_time = 0;
+    application.frame = move_things;
 }
 
 static void hold(const struct pointer *pointer)
@@ -2132,6 +2778,15 @@ static void ask_for_cookies(struct window *window)
     dialog_ask(window, PROGRAM, text, NULL, "Delete", delete_cookies);
 }
 
+static void switch_scripts(struct window *window)
+{
+    scripts_switch(!scripts_are_on());
+    if (can_reload(window))
+        reload(window);
+    set_status(scripts_are_on() ? "Pages can use JavaScript again."
+                                : "Pages cannot use JavaScript any more in this window.");
+}
+
 static void open_menu(int x, int y)
 {
     char address[URL_SIZE];
@@ -2164,7 +2819,9 @@ static void open_menu(int x, int y)
           browser.is_bookmarked ? ICON_DELETE : ICON_BOOKMARK, change_bookmark, !browser.page,
           true },
         { "Copy Page Address", ICON_COPY, copy_address, !browser.page, false },
-        { "Delete Cookies...", ICON_COUNT, ask_for_cookies, cookies_count() == 0, true },
+        { scripts_are_on() ? "Turn JavaScript Off" : "Turn JavaScript On", ICON_COUNT,
+          switch_scripts, false, true },
+        { "Delete Cookies...", ICON_COUNT, ask_for_cookies, cookies_count() == 0, false },
     };
     _Static_assert(sizeof(items) / sizeof(items[0]) <= MAX_MENU_ITEMS, "the size of the menu");
     window_menu(&browser.window, x, y, items, sizeof(items) / sizeof(items[0]));
@@ -2280,6 +2937,51 @@ static void find_key(const struct key *key)
     find_changed();
 }
 
+/* Nobody tells us when a key is released, so that is supposed to be soon after it was pressed. */
+static void release_key(void)
+{
+    struct key key = browser.held;
+    browser.held.code = 0;
+    if (browser.page)
+        event_key("keyup", browser.focus ? browser.focus : browser.page->body, &key);
+}
+
+/* Tell the scripts about a key. Returns false if they do not want what usually follows. */
+static bool tell_key(const struct key *key)
+{
+    struct node *node = browser.focus ? browser.focus : browser.page->body;
+    if (browser.held.code && browser.held.code != key->code)
+        release_key();
+    browser.held = (struct key){ .code = key->code, .shift = key->shift, .ctrl = key->ctrl };
+    browser.held_until = uptime() + KEY_TIME;
+    browser.was_used = true;
+    browser.move_count = 0;
+    application.frame = move_things;
+    bool goes_on = event_key("keydown", node, key);
+    bool is_character = key->code == KEY_ENTER || (key->code >= ' ' && key->code < 0x7F);
+    if (goes_on && is_character)
+        goes_on = event_key("keypress", browser.focus ? browser.focus : browser.page->body, key);
+    update_layout();
+    return goes_on;
+}
+
+/* A key for the control that has the focus. */
+static void focus_key(const struct key *key)
+{
+    struct node *focus = browser.focus;
+    uint32_t before = text_hash(focus);
+    if (key->code == KEY_ENTER && focus->control->field) {
+        tell_text_change(focus);
+        if (browser.focus == focus)
+            send_from(focus);
+        return;
+    }
+    if (edit_key(key) || control_key(focus, key))
+        page_changed();
+    if (text_hash(focus) != before)
+        event_simple("input", focus, EVENT_GOES_UP);
+}
+
 static void handle_key(struct window *window, const struct key *key)
 {
     if (browser.list.select) {
@@ -2315,6 +3017,8 @@ static void handle_key(struct window *window, const struct key *key)
         find_key(key);
         return;
     }
+    if (browser.page && browser.page->runs_scripts && !tell_key(key))
+        return;
     if (key->code == '\t') {
         struct node *next = browser.page && browser.page->box
                                 ? control_next(browser.page, browser.focus) : NULL;
@@ -2332,10 +3036,7 @@ static void handle_key(struct window *window, const struct key *key)
         return;
     }
     if (browser.focus) {
-        if (key->code == KEY_ENTER && browser.focus->control->field)
-            send_from(browser.focus);
-        else if (edit_key(key) || control_key(browser.focus, key))
-            page_changed();
+        focus_key(key);
         return;
     }
     switch (key->code) {
@@ -2353,6 +3054,9 @@ static void handle_key(struct window *window, const struct key *key)
 static bool scroll_pointer(const struct pointer *pointer)
 {
     if (pointer->action == POINTER_WHEEL) {
+        struct node *node = node_at(pointer->x, pointer->y);
+        if (node && !tell_pointer("wheel", node, pointer))
+            return true;
         scroll_by_user(browser.scroll_x, browser.bar.position + SCROLL_STEP * pointer->wheel);
         hover(pointer->x, pointer->y);
         return true;
@@ -2372,6 +3076,98 @@ static bool scroll_pointer(const struct pointer *pointer)
     return true;
 }
 
+static bool is_inside(const struct node *node, const struct node *top)
+{
+    while (node && node != top)
+        node = node->parent;
+    return node;
+}
+
+/* The pointer has gone from one element to another one. Each can also be NULL. */
+static void tell_change_of_place(struct node *from, struct node *to, const struct pointer *pointer)
+{
+    struct area area = page_area();
+    int x = pointer->x - area.x + browser.scroll_x, y = pointer->y - area.y + browser.bar.position;
+    if (from) {
+        event_pointer("pointerout", from, EVENT_GOES_UP, pointer, x, y, to);
+        event_pointer("mouseout", from, EVENT_GOES_UP, pointer, x, y, to);
+        for (struct node *node = from; node && !is_inside(to, node); node = node->parent)
+            event_pointer("mouseleave", node, 0, pointer, x, y, to);
+    }
+    if (to) {
+        event_pointer("pointerover", to, EVENT_GOES_UP, pointer, x, y, from);
+        event_pointer("mouseover", to, EVENT_GOES_UP, pointer, x, y, from);
+        for (struct node *node = to; node && !is_inside(from, node); node = node->parent)
+            event_pointer("mouseenter", node, 0, pointer, x, y, from);
+    }
+}
+
+static void follow_mouse(const struct pointer *pointer)
+{
+    struct node *node = pointer->action == POINTER_LEFT ? NULL : node_at(pointer->x, pointer->y);
+    bool is_on_page = node || (browser.page && !browser.needs_layout &&
+                               pointer->action != POINTER_LEFT &&
+                               area_contains(page_area(), pointer->x, pointer->y));
+    struct node *before = browser.over;
+    if (!events_follow_mouse())
+        return;
+    node = is_on_page ? element_of(node) : NULL;
+    browser.over = node;
+    if (node != before)
+        tell_change_of_place(before, node, pointer);
+    if (node && pointer->action == POINTER_MOVED) {
+        tell_pointer("pointermove", node, pointer);
+        tell_pointer("mousemove", node, pointer);
+    }
+}
+
+/* A button went down on the page. */
+static void press(struct node *node, const struct pointer *pointer)
+{
+    bool is_left = pointer->button == BUTTON_LEFT;
+    struct node *control = control_above(node);
+    browser.pressed = is_left ? node : NULL;
+    browser.was_used = true;
+    browser.move_count = 0;
+    bool goes_on = tell_pointer("pointerdown", node, pointer);
+    goes_on &= tell_pointer("mousedown", node, pointer);
+    update_layout();
+    if (pointer->button == BUTTON_RIGHT && tell_pointer("contextmenu", node, pointer)) {
+        update_layout();
+        open_menu(pointer->x, pointer->y);
+    }
+    if (!is_left || !goes_on)
+        return;
+    bool is_select = control && control->control->type == CONTROL_SELECT;
+    if (control && (is_select || control_takes_text(control))) {
+        if (is_select)
+            browser.pressed = NULL;
+        use_control(control, pointer);
+        return;
+    }
+    set_focus(NULL);
+    select_nothing();
+    if (pointer->twice && !is_clickable(node))
+        select_word(pointer->x, pointer->y);
+    else
+        hold(pointer);
+}
+
+static void release(struct node *node, const struct pointer *pointer)
+{
+    struct node *pressed = browser.pressed;
+    browser.pressed = NULL;
+    if (node) {
+        tell_pointer("pointerup", node, pointer);
+        tell_pointer("mouseup", node, pointer);
+    }
+    if (!pressed || pressed != node || pointer->button != BUTTON_LEFT)
+        return;
+    click(node, pointer);
+    if (pointer->twice && browser.page)
+        tell_pointer("dblclick", node, pointer);
+}
+
 static void handle_pointer(struct window *window, const struct pointer *pointer)
 {
     update_layout();
@@ -2387,6 +3183,7 @@ static void handle_pointer(struct window *window, const struct pointer *pointer)
         return;
     }
     if (pointer->action == POINTER_LEFT) {
+        follow_mouse(pointer);
         set_text(browser.hovered, sizeof(browser.hovered), "");
         return;
     }
@@ -2402,35 +3199,14 @@ static void handle_pointer(struct window *window, const struct pointer *pointer)
     }
     if (pointer->action == POINTER_MOVED) {
         hover(pointer->x, pointer->y);
+        follow_mouse(pointer);
         return;
     }
     struct node *node = node_at(pointer->x, pointer->y);
-    if (pointer->action == POINTER_PRESSED) {
-        struct node *control = control_above(node);
-        browser.pressed = is_left ? node : NULL;
-        if (!area_contains(page_area(), pointer->x, pointer->y))
-            return;
-        if (pointer->button == BUTTON_RIGHT) {
-            open_menu(pointer->x, pointer->y);
-        } else if (is_left && control && control->control->type != CONTROL_BUTTON) {
-            browser.pressed = NULL;
-            if (!control_takes_text(control))
-                set_focus(NULL);
-            use_control(control, pointer);
-        } else if (is_left) {
-            set_focus(NULL);
-            select_nothing();
-            if (pointer->twice && !is_clickable(node))
-                select_word(pointer->x, pointer->y);
-            else
-                hold(pointer);
-        }
-    } else if (pointer->action == POINTER_RELEASED && is_left) {
-        struct node *pressed = browser.pressed;
-        browser.pressed = NULL;
-        if (pressed && pressed == node)
-            click(node, pointer);
-    }
+    if (pointer->action == POINTER_RELEASED)
+        release(node, pointer);
+    else if (area_contains(page_area(), pointer->x, pointer->y))
+        press(node, pointer);
 }
 
 /* --- The window ------------------------------------------------------------------------------ */
@@ -2441,8 +3217,10 @@ static void resized(struct window *window, int width, int height)
     bool is_same_page = width == browser.width && height == browser.height;
     browser.width = width;
     browser.height = height;
-    if (!is_same_page)
+    if (!is_same_page) {
         need_layout();
+        add_news(NEWS_RESIZED);
+    }
 }
 
 static void closed(struct window *window)
@@ -2492,6 +3270,7 @@ static const char *argument;
 static void run(void)
 {
     application.update = update;
+    application.frame_interval = MOVE_INTERVAL;
     application.ready = read_files;
     browser.current = browser.wanted_scroll = -1;
     browser.width = 760;
@@ -2513,6 +3292,7 @@ static void run(void)
 __attribute__((noinline)) static void run_with_stack(char *stack)
 {
     char *top = stack + STACK_SIZE;
+    scripts_set_stack(top - SCRIPT_STACK, top);
     __asm__ volatile("mov %%rsp, %%rbx\n\t"
                      "mov %0, %%rsp\n\t"
                      "call *%1\n\t"

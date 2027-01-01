@@ -466,6 +466,8 @@ static void add_node(struct box *parent, struct node *node, int number)
         append(parent, box);
         return;
     }
+    if (node->tag == TAG_SVG)
+        return;
     /* If the picture is not there, we show what is said to be on it. If it would be above or below
      * something else, that would make both unreadable. */
     if (node->tag == TAG_IMG && (style->position == POSITION_ABSOLUTE ||

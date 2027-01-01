@@ -9,16 +9,21 @@ struct chunk {
     char data[] __attribute__((aligned(16)));
 };
 
-static void *way_out[5]; /* for the builtin functions below */
-static bool has_way_out;
+/* Where to go if there is not enough memory. One of these can be within another one. */
+struct way_out {
+    struct way_out *outer;
+    void *place[5]; /* for the builtin functions below */
+};
 
-static _Noreturn void leave(void)
+static struct way_out *way_out; /* the innermost one, or NULL */
+
+void memory_leave(void)
 {
-    if (!has_way_out) {
+    if (!way_out) {
         fdprintf(STDERR, "browser: there is not enough memory\n");
         exit(1);
     }
-    __builtin_longjmp(way_out, 1);
+    __builtin_longjmp(way_out->place, 1);
 }
 
 void scratch_need(struct scratch *scratch, size_t size)
@@ -28,7 +33,7 @@ void scratch_need(struct scratch *scratch, size_t size)
     size = size < 2 * scratch->size ? 2 * scratch->size : size < 0x4000 ? 0x4000 : size;
     void *larger = memory_get(size, false);
     if (!larger)
-        leave();
+        memory_leave();
     if (scratch->data)
         memcpy(larger, scratch->data, scratch->size);
     free(scratch->data);
@@ -42,7 +47,7 @@ void *arena_get(struct arena *arena, size_t size)
         size_t needed = size > CHUNK_SIZE / 4 ? size : CHUNK_SIZE;
         struct chunk *chunk = memory_get(sizeof(*chunk) + needed, false);
         if (!chunk)
-            leave();
+            memory_leave();
         chunk->size = needed;
         if (needed != CHUNK_SIZE && arena->chunks) { /* there still is room in the first one */
             chunk->next = arena->chunks->next;
@@ -80,12 +85,13 @@ void arena_clear(struct arena *arena)
 /* This must not become a part of another function, as the jump changes the registers. */
 __attribute__((noinline)) bool with_memory(void (*work)(void *context), void *context)
 {
-    has_way_out = true;
-    if (__builtin_setjmp(way_out)) {
-        has_way_out = false;
+    struct way_out way = { .outer = way_out };
+    way_out = &way;
+    if (__builtin_setjmp(way.place)) {
+        way_out = way_out->outer; /* this is still ours, unlike what was in the registers */
         return false;
     }
     work(context);
-    has_way_out = false;
+    way_out = way.outer;
     return true;
 }

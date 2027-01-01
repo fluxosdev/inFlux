@@ -12,6 +12,7 @@
 static struct {
     uint32_t hash;
     int width, height;
+    bool lacks_size;
 } known[1024];
 
 void picture_remember(const struct picture *picture)
@@ -20,6 +21,7 @@ void picture_remember(const struct picture *picture)
     known[index].hash = picture->hash;
     known[index].width = picture->width;
     known[index].height = picture->height;
+    known[index].lacks_size = picture->lacks_size;
 }
 
 struct picture *page_picture(struct page *page, struct text address)
@@ -42,6 +44,7 @@ struct picture *page_picture(struct page *page, struct text address)
     if (known[index].hash == hash) {
         picture->width = known[index].width;
         picture->height = known[index].height;
+        picture->lacks_size = known[index].lacks_size;
     }
     picture->next = *list;
     *list = picture;
@@ -90,6 +93,17 @@ static struct text choose_source(const char *set)
     return best;
 }
 
+bool is_picture_type(struct text type)
+{
+    static const char *const types[] = { "image/png", "image/jpeg", "image/jpg", "image/gif",
+                                         "image/webp", "image/svg+xml" };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        if (text_is(type, types[i]))
+            return true;
+    }
+    return false;
+}
+
 /* The sources beside an <img> in a <picture>, of which we only take those that we can show. */
 static struct text find_source(const struct node *image)
 {
@@ -100,7 +114,7 @@ static struct text find_source(const struct node *image)
         const char *set = node->name && node->tag == TAG_SOURCE ? node_attribute(node, "srcset")
                                                                 : NULL;
         const char *type = set ? node_attribute(node, "type") : NULL;
-        if (set && (!type || strcmp(type, "image/png") == 0 || strcmp(type, "image/jpeg") == 0))
+        if (set && (!type || is_picture_type((struct text){ type, strlen(type) })))
             found = choose_source(set);
     }
     return found;
@@ -274,11 +288,27 @@ static struct {
     int top, bottom; /* of what can be seen */
 } viewer;
 
+/* The smallest area with two others in it. An area without a size is none. */
+static struct area area_around(struct area a, struct area b)
+{
+    if (a.width <= 0 || a.height <= 0)
+        return b;
+    if (b.width <= 0 || b.height <= 0)
+        return a;
+    int x = a.x < b.x ? a.x : b.x, y = a.y < b.y ? a.y : b.y;
+    int right = a.x + a.width > b.x + b.width ? a.x + a.width : b.x + b.width;
+    int bottom = a.y + a.height > b.y + b.height ? a.y + a.height : b.y + b.height;
+    return (struct area){ x, y, right - x, bottom - y };
+}
+
 /* Take note of where a picture is, and how large. */
 static void use(struct picture *picture, struct area place, int width, int height)
 {
     picture->used_width = picture->used_width > width ? picture->used_width : width;
     picture->used_height = picture->used_height > height ? picture->used_height : height;
+    bool is_seen = place.y <= viewer.bottom && place.y + place.height >= viewer.top;
+    if (is_seen && picture->changes)
+        picture->place = area_around(picture->place, place);
     int distance = place.y > viewer.bottom ? place.y - viewer.bottom
                  : place.y + place.height < viewer.top ? viewer.top - place.y - place.height : 0;
     picture->distance = distance < picture->distance ? distance : picture->distance;
@@ -293,8 +323,9 @@ static void look_at(const struct box *box)
     bool is_visible = style->visibility == 0 && !style->is_transparent && !box->is_anonymous;
     if (is_visible && style->picture && (area.width > 0 || box->type == BOX_INLINE)) {
         struct area tile = picture_tile(style, area);
-        use(style->picture, style == viewer.page->canvas ? (struct area){ 0, viewer.top, 0, 0 }
-                                                         : area, tile.width, tile.height);
+        if (style == viewer.page->canvas) /* it is behind all that can be seen */
+            area = (struct area){ 0, viewer.top, viewer.page->width, viewer.bottom - viewer.top };
+        use(style->picture, area, tile.width, tile.height);
     }
     if (is_visible && box->type == BOX_PICTURE) {
         struct area inside = box_content(box);
@@ -305,7 +336,8 @@ static void look_at(const struct box *box)
                                         picture->height ? zoomed(picture->height) : 1, inside);
         if (!picture->width) /* it will be cut off maybe, but how is not known */
             shown = (struct area){ 0 };
-        use(box->node->picture, area, shown.width, shown.height);
+        if (!picture->width || (shown.width > 0 && shown.height > 0))
+            use(box->node->picture, area, shown.width, shown.height);
     }
     for (const struct box *child = box->first; child; child = child->next)
         look_at(child);
@@ -320,6 +352,7 @@ void pictures_look(struct page *page, int top, int height)
         for (struct picture *picture = page->pictures[i]; picture; picture = picture->next) {
             picture->used_width = picture->used_height = 0;
             picture->distance = INT32_MAX;
+            picture->place = (struct area){ 0 };
         }
     }
     if (page->box)
@@ -329,17 +362,25 @@ void pictures_look(struct page *page, int top, int height)
 struct picture *pictures_next(struct page *page, int most_distance)
 {
     struct picture *next = NULL;
+    int next_distance = 0;
     for (int i = 0; i < PICTURE_LISTS; i++) {
         for (struct picture *picture = page->pictures[i]; picture; picture = picture->next) {
             /* If it is shown larger than before, there may be more to see. */
+            bool is_larger = picture->used_width > picture->stored_width ||
+                             picture->used_height > picture->stored_height;
+            bool is_other = picture->used_width != picture->stored_width ||
+                            picture->used_height != picture->stored_height;
+            bool is_better = picture->is_drawing
+                                 ? is_other && picture->used_width > 0 && picture->used_height > 0
+                                 : is_larger && picture->factor > 1;
             bool is_wanted = picture->state == PICTURE_NEW ||
-                             (picture->state == PICTURE_READY && picture->factor > 1 &&
-                              !picture->is_reduced_always &&
-                              (picture->used_width > picture->stored_width ||
-                               picture->used_height > picture->stored_height));
-            if (is_wanted && picture->distance <= most_distance &&
-                (!next || picture->distance < next->distance))
+                             (picture->state == PICTURE_READY && is_better &&
+                              !picture->is_reduced_always);
+            int distance = picture->is_wanted ? 0 : picture->distance;
+            if (is_wanted && distance <= most_distance && (!next || distance < next_distance)) {
                 next = picture;
+                next_distance = distance;
+            }
         }
     }
     return next;
@@ -349,6 +390,7 @@ static void drop(struct picture *picture)
 {
     free(picture->pixels);
     picture->pixels = NULL;
+    picture->changes = NULL;
     if (picture->state == PICTURE_READY)
         picture->state = PICTURE_NEW;
 }
@@ -358,7 +400,7 @@ bool pictures_drop(struct page *page, int distance)
     bool has_dropped = false;
     for (int i = 0; i < PICTURE_LISTS; i++) {
         for (struct picture *picture = page->pictures[i]; picture; picture = picture->next) {
-            if (!picture->pixels || picture->distance < distance)
+            if (!picture->pixels || picture->is_wanted || picture->distance < distance)
                 continue;
             drop(picture);
             has_dropped = true;
@@ -403,7 +445,8 @@ void pictures_reduce(struct page *page)
 {
     for (int i = 0; i < PICTURE_LISTS; i++) {
         for (struct picture *picture = page->pictures[i]; picture; picture = picture->next) {
-            if (!picture->pixels || !picture->used_width || !picture->used_height)
+            if (!picture->pixels || !picture->used_width || !picture->used_height ||
+                picture->changes || picture->is_drawing)
                 continue;
             int across = picture->stored_width / picture->used_width;
             int down = picture->stored_height / picture->used_height;
@@ -416,12 +459,106 @@ void pictures_reduce(struct page *page)
     }
 }
 
+/* --- Those that move ---------------------------------------------------------------------- */
+
+#define MAX_LATE 1000 /* in milliseconds. A picture that is later does not try to catch up. */
+
+/* Read a change. Returns the next one, or NULL if it makes no sense. */
+static const uint8_t *read_change(const struct picture *picture, const uint8_t *at,
+                                  const uint8_t *end, struct change *change)
+{
+    int width = picture->stored_width, height = picture->stored_height;
+    if ((size_t)(end - at) < sizeof(*change))
+        return NULL;
+    memcpy(change, at, sizeof(*change));
+    at += sizeof(*change);
+    if (change->delay <= 0 || change->x < 0 || change->y < 0 || change->width < 0 ||
+        change->height < 0 || change->width > width || change->height > height ||
+        change->x > width - change->width || change->y > height - change->height)
+        return NULL;
+    size_t size = (size_t)change->width * (size_t)change->height * sizeof(uint32_t);
+    return size <= (size_t)(end - at) ? at + size : NULL;
+}
+
+void picture_take(struct picture *picture, const struct decoded *decoded, void *data)
+{
+    free(picture->pixels);
+    picture->pixels = data;
+    picture->width = decoded->width;
+    picture->height = decoded->height;
+    picture->stored_width = decoded->stored_width;
+    picture->stored_height = decoded->stored_height;
+    picture->factor = decoded->factor;
+    picture->is_opaque = decoded->is_opaque;
+    picture->is_drawing = decoded->is_drawing;
+    picture->lacks_size = decoded->lacks_size;
+
+    size_t count = (size_t)picture->stored_width * (size_t)picture->stored_height;
+    const uint8_t *changes = (const uint8_t *)(picture->pixels + count), *at = changes;
+    const uint8_t *end = changes + decoded->changes_size;
+    struct change change;
+    for (int i = 0; i < decoded->change_count && at; i++)
+        at = read_change(picture, at, end, &change);
+    picture->changes = picture->next_change = decoded->change_count > 1 && at ? changes : NULL;
+    picture->change_count = decoded->change_count;
+    picture->rounds = decoded->rounds;
+    picture->frame = picture->round = 0;
+    picture->change_time = 0;
+}
+
+/* Returns whether there is something to see. */
+static bool move(struct picture *picture, uint64_t now)
+{
+    bool has_changed = false;
+    struct change change;
+    for (;;) {
+        /* What is after the last one does not matter here, as all have been checked. */
+        memcpy(&change, picture->next_change, sizeof(change));
+        if (!picture->change_time || now > picture->change_time + MAX_LATE)
+            picture->change_time = now + (uint64_t)change.delay;
+        if (now < picture->change_time)
+            return has_changed;
+        bool is_last = picture->frame == picture->change_count - 1;
+        if (is_last && picture->rounds && picture->round + 1 >= picture->rounds) {
+            picture->changes = NULL; /* it stays like this */
+            return has_changed;
+        }
+        const uint8_t *pixels = picture->next_change + sizeof(change);
+        size_t row = (size_t)change.width * sizeof(uint32_t);
+        for (int y = change.y; y < change.y + change.height; y++, pixels += row)
+            memcpy(picture->pixels + (size_t)y * (size_t)picture->stored_width + change.x, pixels,
+                   row);
+        picture->frame = is_last ? 0 : picture->frame + 1;
+        picture->round += is_last;
+        picture->next_change = is_last ? picture->changes : pixels;
+        memcpy(&change, picture->next_change, sizeof(change));
+        picture->change_time += (uint64_t)change.delay;
+        has_changed = true;
+    }
+}
+
+bool pictures_move(struct page *page, uint64_t now, void (*moved)(struct area area))
+{
+    bool has_some = false;
+    for (int i = 0; i < PICTURE_LISTS; i++) {
+        for (struct picture *picture = page->pictures[i]; picture; picture = picture->next) {
+            if (!picture->changes || picture->place.width <= 0 || picture->place.height <= 0)
+                continue;
+            if (move(picture, now))
+                moved(picture->place);
+            has_some |= picture->changes != NULL;
+        }
+    }
+    return has_some;
+}
+
 void pictures_free(struct page *page)
 {
     for (int i = 0; i < PICTURE_LISTS; i++) {
         for (struct picture *picture = page->pictures[i]; picture; picture = picture->next) {
             free(picture->pixels);
             picture->pixels = NULL;
+            picture->changes = NULL;
         }
     }
 }

@@ -117,12 +117,12 @@ still there. Files can have up to 4 MiB. Only ASCII characters can be typed and 
 which appear as boxes, stay as they are.
 
 **The web browser**, in the menu of the dock, shows pages with HTML and CSS: text, tables, lists,
-forms, grids, floating, flexible and positioned boxes, and PNG and JPEG pictures. The address goes
-into the field at the top. Without `http://` in front of it, the connection is
-[encrypted](#encryption), except to a number such as 10.0.2.2, to `localhost`, or with a port. An
-address that starts with `/` is a file of inFlux, and the file manager opens files that end with
-`.html`, `.png` or `.jpg` in the browser. The right mouse button copies the address of a link or
-opens it in another window.
+forms, grids, floating, flexible and positioned boxes, and PNG, JPEG, GIF, WebP and SVG pictures,
+also those that move. The address goes into the field at the top. Without `http://` in front of it,
+the connection is [encrypted](#encryption), except to a number such as 10.0.2.2, to `localhost`, or
+with a port. An address that starts with `/` is a file of inFlux, and the file manager opens pages
+and pictures in the browser. The right mouse button copies the address of a link or opens it in
+another window.
 
 Text is selected with the mouse, and a double click selects a word. Ctrl-F opens a line at the bottom
 for finding something: Enter or the down arrow goes to the next place, and the up arrow to the one
@@ -151,8 +151,14 @@ is, except for an eighth that is left for other programs. Before that, pictures 
 are forgotten, and loaded again when they are needed. Files of pages can have up to 8 MiB, and
 those of pictures up to 16 MiB.
 
-There is no JavaScript, so pages that need it stay empty or incomplete. In place of pictures of
-other kinds, such as SVG, GIF and WebP, there are their descriptions.
+Pages can use JavaScript to change what is shown and to react to clicks and keys. Scripts cannot
+load anything else from the network on their own, so what a page gets that way stays away. They are
+stopped if they work for more than five seconds at once, or need too much memory, and the page stays
+as it is then. What goes wrong in them is written to the terminal that the browser was started from.
+The menu of the right mouse button turns JavaScript off for a window. What pages keep with
+`localStorage` is gone when the window is closed.
+
+In place of pictures of other kinds, such as AVIF, there are their descriptions.
 
 **Disks**, in the menu of the dock, lists all [disks](#disks) and partitions, and shows how the
 selected one is divided and how full it is. The buttons, or the right mouse button, mount a disk on
@@ -172,8 +178,8 @@ go through them.
 *Display* changes the [resolution](#the-resolution) of the screen, the size in which everything is
 drawn, which is for screens with very small pixels, and the wallpaper or colour of the desktop.
 *Double* and *Triple* can only be chosen if windows still have enough room then, which takes
-1280 x 960 or 1920 x 1440 pixels. *Choose...* shows the PNG and JPEG pictures in any folder, and
-what each looks like as a wallpaper. It is made to fill the screen, and what does not fit is cut
+1280 x 960 or 1920 x 1440 pixels. *Choose...* shows the pictures in any folder, and what each looks
+like as a wallpaper, which does not move. It is made to fill the screen, and what does not fit is cut
 off. A click on a colour removes the wallpaper, and *Show the wallpaper* brings it back. A picture
 on a disk that is not mounted cannot be shown, so after a restart there is just the colour, and it
 is better to copy it to `/home` first.
@@ -521,11 +527,18 @@ These commands show whether it works:
 - CSS with selectors, the cascade, variables, `calc()`, nesting and `@media`, and the attributes for
   colours and sizes of old pages
 - Layout of blocks, lines, floating boxes, tables, flexible boxes, grids and positioned boxes
-- PNG and JPEG pictures of all usual kinds, also interlaced and progressive ones, in the page and
-  behind it
+- PNG, JPEG, GIF and WebP pictures of all usual kinds, also interlaced, progressive and moving ones,
+  in the page and behind it
+- SVG drawings, as files and in the page itself, which are sharp in every size: shapes, text,
+  gradients, patterns, masks, markers, style sheets and most filters
 - Round corners, shadows, and linear, radial and conic gradients
 - Cookies, pages that are compressed with gzip, bookmarks, zoom, finding and copying text
 - Forms, history, and pages in UTF-8 and the encoding of Windows for western languages
+- JavaScript with classes, modern syntax, promises, `async`, generators, regular expressions, typed
+  arrays and `Proxy`: every script is compiled for a small virtual machine, which frees memory that
+  is not needed any more
+- The document for scripts: elements, events, styles, forms, timers, history and dialogs, which is
+  enough for libraries such as jQuery, React and Vue
 - Other processes load the files and decode the pictures, so the window does not stand still
 
 **Shell**
@@ -548,7 +561,8 @@ These commands show whether it works:
 - More than one processor
 - IPv6, Wi-Fi, and other network cards
 - Older encryption than TLS 1.3, which some servers still need, and encryption for servers in inFlux
-- JavaScript, and pictures other than PNG and JPEG in the browser, and letters other than Latin ones
+- JavaScript modules, requests to servers by scripts (`fetch`), `<canvas>`, SVG drawings that move,
+  AVIF pictures, and letters other than Latin ones in the browser
 - Installing beside another system on the same disk, and updating an installed inFlux
 - FAT12 and FAT16, and creating extended and logical partitions
 - Selecting text in a terminal, and choosing several files at once in the file manager
@@ -625,7 +639,8 @@ reports it.
 | `user/gl` | the library for OpenGL |
 | `user/tls` | the library for encrypted connections: ciphers, signatures, certificates and TLS |
 | `user/http` | the library for addresses and files on web servers |
-| `user/picture` | the library for reading PNG and JPEG files |
+| `user/picture` | the library for reading PNG, JPEG, GIF, WebP and SVG files |
+| `user/javascript` | the library for JavaScript, without anything about web pages |
 | `user/inflate` | the library for reading what is compressed as in PNG and gzip files |
 | `user/bin` | the programs, with the shell in `user/bin/sh` and the desktop in `user/bin/desktop` |
 | `user/bin/browser` | the web browser; `browser.h` describes its parts |

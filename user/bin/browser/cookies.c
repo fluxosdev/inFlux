@@ -23,6 +23,7 @@ enum flags {
     ONLY_SECURE = 2,  /* only with encryption */
     IS_STRICT = 4,    /* not if another site has sent us there */
     IS_FOR_ALL = 8,   /* even for a form on another site */
+    FOR_SCRIPTS = 16, /* scripts can see it too. Those from older versions do not have this. */
 };
 
 static struct cookie {
@@ -341,6 +342,7 @@ void cookies_clear(void)
 /* What the requests of this process are for. */
 static const char *page_address = ""; /* of the page that has sent us here, or that needs the file */
 static bool is_for_page;              /* it is the latter */
+static bool is_from_script;           /* it is a script that gets and sets them */
 static void (*tell)(const char *line);
 
 void cookies_start(const char *page, bool is_part, void (*changed)(const char *line))
@@ -378,6 +380,7 @@ void cookies_get(const char *address, bool with_form, char text[MAX_COOKIES_SENT
                                         : is_below(host, cookie->domain)) ||
             !is_path_below(path, cookie->path) || (cookie->flags & ONLY_SECURE && !is_secure) ||
             (cookie->expires && cookie->expires <= now) ||
+            (is_from_script && !(cookie->flags & FOR_SCRIPTS)) ||
             (is_from_other && (cookie->flags & IS_STRICT ||
                                (with_form && !(cookie->flags & IS_FOR_ALL)))))
             continue;
@@ -395,6 +398,18 @@ void cookies_get(const char *address, bool with_form, char text[MAX_COOKIES_SENT
                                    length > 0 ? "; " : "", chosen[i]->name,
                                    chosen[i]->name[0] ? "=" : "", chosen[i]->value);
     }
+}
+
+/* Whether a script would replace a cookie that it is not allowed to see. */
+static bool hides_other(const struct cookie *cookie)
+{
+    for (int i = 0; i < cookie_count; i++) {
+        if (!(cookies[i].flags & FOR_SCRIPTS) && strcmp(cookies[i].name, cookie->name) == 0 &&
+            strcmp(cookies[i].domain, cookie->domain) == 0 &&
+            strcmp(cookies[i].path, cookie->path) == 0)
+            return true;
+    }
+    return false;
 }
 
 /* Whether a cookie from a connection without encryption would hide one from an encrypted one. */
@@ -449,7 +464,7 @@ void cookies_set(const char *address, const char *text, int64_t server_time)
     value = text_trim(value);
     if (name.length + value.length == 0 || name.length + value.length > 4096)
         return;
-    struct cookie cookie = { .flags = ONLY_HOST };
+    struct cookie cookie = { .flags = ONLY_HOST | FOR_SCRIPTS };
     cookie.name = copy_part(&free_memory, name);
     cookie.value = copy_part(&free_memory, value);
 
@@ -483,6 +498,8 @@ void cookies_set(const char *address, const char *text, int64_t server_time)
              * of the server counts. */
             lifetime = http_time(number) - (server_time ? server_time : now);
             has_lifetime = true;
+        } else if (text_is(key, "httponly")) {
+            cookie.flags &= ~FOR_SCRIPTS;
         } else if (text_is(key, "secure")) {
             cookie.flags |= ONLY_SECURE;
         } else if (text_is(key, "samesite")) {
@@ -512,9 +529,27 @@ void cookies_set(const char *address, const char *text, int64_t server_time)
     if ((cookie.flags & ONLY_SECURE && !is_secure) ||
         (needs_secure && !(cookie.flags & ONLY_SECURE)) ||
         (starts_with(cookie.name, "__host-") && !is_for_host) ||
-        (!is_secure && hides_secure(&cookie)))
+        (!is_secure && hides_secure(&cookie)) ||
+        (is_from_script && (!(cookie.flags & FOR_SCRIPTS) || hides_other(&cookie))))
         return;
     keep(&cookie, now);
     if (tell && write_line(&cookie, line, sizeof(line)) < sizeof(line))
         tell(line);
+}
+
+void cookies_for_script(const char *address, char text[MAX_COOKIES_SENT])
+{
+    cookies_update();
+    is_from_script = true;
+    cookies_get(address, false, text);
+    is_from_script = false;
+}
+
+void cookies_from_script(const char *address, const char *text)
+{
+    cookies_update();
+    is_from_script = is_changed = true;
+    cookies_set(address, text, 0);
+    is_from_script = false;
+    cookies_save();
 }

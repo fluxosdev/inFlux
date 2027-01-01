@@ -57,8 +57,14 @@ int picture_send(const char *path, const char *across, const char *down)
     if (size == 0)
         return 1;
     uint8_t *data = read_picture(path, &length);
-    if (!data || picture_decode(data, length, width, height, &sink))
+    if (!data || picture_decode(data, length, width, height, false, &sink))
         return 1;
+    struct area area = cover(&sink.picture, width, height);
+    if (sink.picture.is_drawing) { /* now that we know its proportions, it can be had just right */
+        free(sink.pixels);
+        if (picture_decode(data, length, area.width, area.height, false, &sink))
+            return 1;
+    }
     free(data);
     uint32_t *result = memory_get(size, true);
     if (!result)
@@ -66,6 +72,6 @@ int picture_send(const char *path, const char *across, const char *down)
     memset(result, 0, size); /* for what is transparent */
     draw_on(result, width, height);
     draw_picture(sink.pixels, sink.picture.stored_width, sink.picture.stored_height,
-                 cover(&sink.picture, width, height), sink.picture.is_opaque);
+                 area, sink.picture.is_opaque);
     return write_all(STDOUT, result, size) ? 1 : 0;
 }

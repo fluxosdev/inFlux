@@ -30,21 +30,26 @@ static void send_text(enum part_type type, const char *text)
     send(type, text, strlen(text));
 }
 
+static void send_all(const void *data, size_t size)
+{
+    for (size_t sent = 0; sent < size; sent += sizeof(buffer))
+        send(PART_DATA, (const char *)data + sent, size - sent < sizeof(buffer) ? size - sent
+                                                                                 : sizeof(buffer));
+}
+
 static void send_picture(void)
 {
     struct sink sink;
-    const char *problem = picture_decode(file.data, file.length, order.width, order.height, &sink);
+    const char *problem = picture_decode(file.data, file.length, order.width, order.height, true,
+                                         &sink);
     if (problem) {
         send_text(sink.lacks_memory ? PART_NO_MEMORY : PART_PROBLEM, problem);
         return;
     }
     send(PART_PICTURE, &sink.picture, sizeof(sink.picture));
-    const char *pixels = (const char *)sink.pixels;
-    size_t size = (size_t)sink.picture.stored_width * (size_t)sink.picture.stored_height *
-                  sizeof(uint32_t);
-    for (size_t sent = 0; sent < size; sent += sizeof(buffer))
-        send(PART_DATA, pixels + sent, size - sent < sizeof(buffer) ? size - sent
-                                                                     : sizeof(buffer));
+    send_all(sink.pixels, (size_t)sink.picture.stored_width * (size_t)sink.picture.stored_height *
+                              sizeof(uint32_t));
+    send_all(sink.changes, sink.picture.changes_size);
     send(PART_END, "", 0);
 }
 
@@ -121,6 +126,12 @@ static const char *type_of(const char *path, const char *start, size_t length)
         return "image/png";
     if (ends_with(path, ".jpg") || ends_with(path, ".jpeg"))
         return "image/jpeg";
+    if (ends_with(path, ".gif"))
+        return "image/gif";
+    if (ends_with(path, ".webp"))
+        return "image/webp";
+    if (ends_with(path, ".svg"))
+        return "image/svg+xml";
     for (size_t i = 0; i < length; i++) {
         if (!start[i])
             return "application/octet-stream";
@@ -176,7 +187,7 @@ static void fetch_web(const char *address, const char *page, const char *form, s
     const struct http_request request = {
         .agent = "browser/1.0",
         .accept = order.is_picture
-                      ? "image/png,image/jpeg,*/*;q=0.1"
+                      ? "image/webp,image/svg+xml,image/png,image/gif,image/jpeg,*/*;q=0.1"
                       : "text/html,application/xhtml+xml,text/css,text/plain;q=0.9,*/*;q=0.5",
         .form = form,
         .form_length = form_length,
@@ -227,10 +238,16 @@ static void fetch_data(char *address)
     bool is_base64 = text_contains((struct text){ address, (size_t)(data - address) }, ";base64");
     data++;
     url_decode(data);
+    send_text(PART_STATUS, "200");
+    if (!is_base64) { /* it is the file itself */
+        send_data(data, strlen(data));
+        send_end();
+        return;
+    }
     uint8_t *target = (uint8_t *)data;
     uint32_t bits = 0;
     int count = 0;
-    for (const char *c = data; *c && is_base64; c++) {
+    for (const char *c = data; *c; c++) {
         int value = base64_value(*c);
         if (value < 0)
             continue;
@@ -241,9 +258,7 @@ static void fetch_data(char *address)
             *target++ = (uint8_t)(bits >> count);
         }
     }
-    send_text(PART_STATUS, "200");
-    if (is_base64)
-        send_data(data, (size_t)(target - (uint8_t *)data));
+    send_data(data, (size_t)(target - (uint8_t *)data));
     send_end();
 }
 

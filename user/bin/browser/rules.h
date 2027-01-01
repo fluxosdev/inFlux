@@ -13,7 +13,8 @@ struct test {
         TEST_IS, TEST_WORD, TEST_DASH, TEST_START, TEST_END, TEST_CONTAINS, /* its value */
         TEST_NTH, TEST_NTH_LAST, /* its position among its siblings... */
         TEST_NTH_TYPE, TEST_NTH_LAST_TYPE, /* ...or those with the same name */
-        TEST_ROOT, TEST_EMPTY, TEST_LINK, TEST_CHECKED, TEST_TEXT_ONLY, TEST_DISABLED, TEST_ENABLED,
+        TEST_ROOT, TEST_SCOPE, TEST_EMPTY, TEST_LINK, TEST_CHECKED, TEST_TEXT_ONLY,
+        TEST_DISABLED, TEST_ENABLED,
         TEST_NOT, TEST_ANY,      /* of the selectors in `list` */
         TEST_ALWAYS, TEST_NEVER,
     } type;

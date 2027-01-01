@@ -8,7 +8,7 @@ const char default_sheet[] =
     "hr, html, legend, listing, main, menu, nav, ol, optgroup, option, p, plaintext, pre, search,"
     "section, summary, ul, xmp { display: block }"
     "[hidden], area, base, basefont, datalist, embed, head, link, math, meta, noembed, noframes,"
-    "param, rp, script, style, svg, template, title, frame, iframe, dialog:not([open]),"
+    "param, rp, script, style, template, title, frame, iframe, dialog:not([open]),"
     "input[type=hidden], input[type=image]:-text-only:not([alt]) { display: none }"
 
     "body { margin: 8px }"
@@ -81,3 +81,5 @@ const char default_sheet[] =
 const char old_sheet[] =
     "table { font-weight: initial; font-style: initial; font-size: initial; line-height: initial;"
     "    white-space: initial; text-align: initial }";
+
+const char script_sheet[] = "noscript { display: none }";

@@ -119,12 +119,12 @@ static void add_text(char *text, size_t size, size_t position, const char *data,
     text[position + length] = '\0';
 }
 
-/* The size of a picture has arrived. All of its colours need the memory at once. */
+/* The size of a picture has arrived. All of it needs the memory at once. */
 static void prepare_picture(struct transfer *transfer)
 {
     const struct decoded *picture = &transfer->picture;
     size_t size = (size_t)picture->stored_width * (size_t)picture->stored_height *
-                  sizeof(uint32_t);
+                  sizeof(uint32_t) + picture->changes_size;
     transfer->data = memory_get(size, true);
     transfer->room = size;
     if (!transfer->data) {

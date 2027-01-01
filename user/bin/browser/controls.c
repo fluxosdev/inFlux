@@ -52,6 +52,7 @@ struct node *select_option(struct node *select, int index)
 static void set_initial(struct node *node)
 {
     struct control *control = node->control;
+    control->is_changed = false;
     const char *value = node_attribute(node, "value");
     control->is_checked = (control->type == CONTROL_CHECK_BOX || control->type == CONTROL_RADIO) &&
                           node_attribute(node, "checked");
@@ -81,25 +82,105 @@ static void set_initial(struct node *node)
     }
 }
 
+static void update_type(struct page *page, struct node *node)
+{
+    struct control *control = node->control;
+    if (node->tag == TAG_INPUT)
+        control->type = input_type(node);
+    control->is_disabled = node_attribute(node, "disabled") ||
+                           (node->tag == TAG_INPUT &&
+                            text_is(attribute_text(node, "type"), "file"));
+    if ((control->type == CONTROL_FIELD || control->type == CONTROL_PASSWORD) && !control->field)
+        control->field = arena_get(&page->arena, sizeof(*control->field));
+}
+
+static void start_control(struct page *page, struct node *node)
+{
+    if (!node->name || (node->tag != TAG_INPUT && node->tag != TAG_BUTTON &&
+                        node->tag != TAG_SELECT && node->tag != TAG_TEXTAREA))
+        return;
+    struct control *control = arena_get(&page->arena, sizeof(*control));
+    control->type = node->tag == TAG_BUTTON ? CONTROL_BUTTON
+                  : node->tag == TAG_SELECT ? CONTROL_SELECT : CONTROL_TEXT_AREA;
+    if (control->type == CONTROL_TEXT_AREA)
+        control->text = arena_get(&page->arena, MAX_TEXT_AREA);
+    node->control = control;
+    update_type(page, node);
+    set_initial(node);
+}
+
 void controls_start(struct page *page)
 {
-    for (struct node *node = page->root; node; node = node_next(node, page->root)) {
-        if (!node->name || (node->tag != TAG_INPUT && node->tag != TAG_BUTTON &&
-                            node->tag != TAG_SELECT && node->tag != TAG_TEXTAREA))
-            continue;
-        struct control *control = arena_get(&page->arena, sizeof(*control));
-        control->type = node->tag == TAG_INPUT ? input_type(node)
-                      : node->tag == TAG_BUTTON ? CONTROL_BUTTON
-                      : node->tag == TAG_SELECT ? CONTROL_SELECT : CONTROL_TEXT_AREA;
-        control->is_disabled = node_attribute(node, "disabled") ||
-                               text_is(attribute_text(node, "type"), "file");
-        if (control->type == CONTROL_FIELD || control->type == CONTROL_PASSWORD)
-            control->field = arena_get(&page->arena, sizeof(*control->field));
-        if (control->type == CONTROL_TEXT_AREA)
-            control->text = arena_get(&page->arena, MAX_TEXT_AREA);
-        node->control = control;
-        set_initial(node);
+    for (struct node *node = page->root; node; node = node_next(node, page->root))
+        start_control(page, node);
+}
+
+void control_update(struct page *page, struct node *node)
+{
+    struct control *control = node->control;
+    if (!control) {
+        start_control(page, node);
+        return;
     }
+    update_type(page, node);
+    bool has_choice = control->type == CONTROL_SELECT && control->chosen &&
+                      node_above(control->chosen, TAG_SELECT) == node;
+    if (!control->is_changed || (control->type == CONTROL_SELECT && !has_choice)) {
+        bool is_changed = control->is_changed;
+        set_initial(node);
+        control->is_changed = is_changed;
+    }
+}
+
+struct text control_text(struct page *page, const struct node *node)
+{
+    const struct control *control = node->control;
+    if (control->type == CONTROL_TEXT_AREA)
+        return (struct text){ control->text, (size_t)control->length };
+    if (control->type != CONTROL_SELECT && control->type != CONTROL_HIDDEN &&
+        control->type != CONTROL_BUTTON && control->field)
+        return (struct text){ control->field->text, (size_t)control->field->length };
+    if (control->type == CONTROL_SELECT) {
+        if (!control->chosen)
+            return (struct text){ "", 0 };
+        if (!node_attribute(control->chosen, "value")) {
+            const char *text = node_text(&page->layout, control->chosen);
+            return (struct text){ text, strlen(text) };
+        }
+        return attribute_text(control->chosen, "value");
+    }
+    bool is_switch = control->type == CONTROL_CHECK_BOX || control->type == CONTROL_RADIO;
+    if (is_switch && !node_attribute(node, "value"))
+        return (struct text){ "on", 2 };
+    return attribute_text(node, "value");
+}
+
+void control_set_text(struct page *page, struct node *node, const char *text)
+{
+    struct control *control = node->control;
+    if (control->type == CONTROL_TEXT_AREA) {
+        control->length = control->cursor = control->scroll = 0;
+        control->text[0] = '\0';
+        control_insert(node, text, strlen(text));
+    } else if (control->type == CONTROL_SELECT) {
+        struct text wanted = { text, strlen(text) };
+        struct node *option;
+        for (int i = 0; (option = select_option(node, i)); i++) {
+            control->chosen = option;
+            struct text value = control_text(page, node);
+            if (value.length == wanted.length &&
+                memcmp(value.start, wanted.start, wanted.length) == 0)
+                break;
+        }
+        control->chosen = option; /* or NULL, so nothing is chosen */
+    } else if (control->type == CONTROL_FIELD || control->type == CONTROL_PASSWORD) {
+        field_set(control->field, text);
+        control->field->selected = false;
+    } else {
+        node_set_attribute(page, node, "value", text);
+        return;
+    }
+    control->is_changed = true;
 }
 
 struct node *control_form(struct page *page, struct node *node)
@@ -399,6 +480,7 @@ void control_draw(const struct node *node, struct area area, bool has_focus)
 void control_insert(struct node *node, const char *text, size_t length)
 {
     struct control *control = node->control;
+    control->is_changed = true;
     if (control->field) {
         size_t line = 0; /* there is only one in a field */
         while (line < length && text[line] != '\n')
@@ -513,6 +595,7 @@ bool control_key(struct node *node, const struct key *key)
 {
     if (!control_takes_text(node))
         return false;
+    node->control->is_changed = true;
     if (node->control->type == CONTROL_TEXT_AREA)
         return edit_text_area(node, key);
     field_key(node->control->field, key);
@@ -537,6 +620,21 @@ static void click_text_area(struct control *control, struct area area,
         position = next;
     }
     control->cursor = position;
+}
+
+void control_choose(struct page *page, struct node *node)
+{
+    const char *name = node_attribute(node, "name");
+    const struct node *form = control_form(page, node);
+    for (struct node *other = page->root; other && name; other = node_next(other, page->root)) {
+        const char *other_name = other->control && other->control->type == CONTROL_RADIO
+                                     ? node_attribute(other, "name") : NULL;
+        if (other_name && strcmp(name, other_name) == 0 && control_form(page, other) == form) {
+            other->control->is_checked = false;
+            other->control->is_changed = true;
+        }
+    }
+    node->control->is_checked = node->control->is_changed = true;
 }
 
 bool control_click(struct page *page, struct node *node, struct area area,
@@ -567,20 +665,11 @@ bool control_click(struct page *page, struct node *node, struct area area,
         return true;
     case CONTROL_CHECK_BOX:
         control->is_checked = !control->is_checked;
+        control->is_changed = true;
         return true;
-    case CONTROL_RADIO: {
-        const char *name = node_attribute(node, "name");
-        const struct node *form = control_form(page, node);
-        for (struct node *other = page->root; other && name;
-             other = node_next(other, page->root)) {
-            const char *other_name = other->control && other->control->type == CONTROL_RADIO
-                                         ? node_attribute(other, "name") : NULL;
-            if (other_name && strcmp(name, other_name) == 0 && control_form(page, other) == form)
-                other->control->is_checked = false;
-        }
-        control->is_checked = true;
+    case CONTROL_RADIO:
+        control_choose(page, node);
         return true;
-    }
     default:
         return false;
     }
@@ -630,29 +719,13 @@ static bool control_value(struct page *page, const struct node *node, const stru
                           struct text *value)
 {
     const struct control *control = node->control;
-    *value = attribute_text(node, "value");
+    *value = control_text(page, node);
     switch (control->type) {
-    case CONTROL_FIELD:
-    case CONTROL_PASSWORD:
-        *value = (struct text){ control->field->text, (size_t)control->field->length };
-        return true;
-    case CONTROL_TEXT_AREA:
-        *value = (struct text){ control->text, (size_t)control->length };
-        return true;
     case CONTROL_CHECK_BOX:
     case CONTROL_RADIO:
-        if (!node_attribute(node, "value"))
-            *value = (struct text){ "on", 2 };
         return control->is_checked;
     case CONTROL_SELECT:
-        if (!control->chosen)
-            return false;
-        *value = attribute_text(control->chosen, "value");
-        if (!node_attribute(control->chosen, "value")) {
-            const char *text = node_text(&page->layout, control->chosen);
-            *value = (struct text){ text, strlen(text) };
-        }
-        return true;
+        return control->chosen;
     case CONTROL_BUTTON:
         return node == button;
     default:

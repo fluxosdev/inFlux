@@ -293,7 +293,7 @@ struct menu_item {
     bool separated; /* with a line above it */
 };
 
-#define MAX_MENU_ITEMS 12
+#define MAX_MENU_ITEMS 13
 
 /* Show a menu at a position in a window, which is passed on to the actions. */
 void window_menu(struct window *window, int x, int y, const struct menu_item items[], int count);
@@ -342,6 +342,10 @@ void gui_start(const char *program);
 
 /* Let the user use the windows, until all are closed and all tasks are done. */
 void gui_run(const struct application *application);
+
+/* Do the same from within one of the functions that it calls, until all dialogs of a window are closed.
+ * Meanwhile, the functions of the application are not called, but those of its windows are. */
+void gui_wait_for_dialog(struct window *owner);
 
 /* The process that is the desktop. */
 int desktop_process(void);
@@ -474,12 +478,15 @@ void dialog_ask_to_save(struct window *owner, const char *message,
 void dialog_ask_to_keep(struct window *owner, const char *title, const char *message, int seconds,
                         void (*answered)(struct window *owner, bool keep));
 
+/* Tell the user something, which has nothing but a button to close it. */
+void dialog_tell(struct window *owner, const char *title, const char *message);
+
 /* Tell the user that something went wrong. The owner can be NULL. */
 void dialog_error(struct window *owner, const char *message);
 
 /* --- loader.c -------------------------------------------------------------- */
 
-/* A PNG or JPEG file that another process is reading, so that the window does not stand still. */
+/* A picture file that another process is reading, so that the window does not stand still. */
 struct picture_loader {
     int file; /* to wait for, or -1 if nothing more comes */
     int process;

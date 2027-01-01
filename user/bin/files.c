@@ -406,7 +406,8 @@ static void start_terminal(struct files *files, char *program)
 /* Whether it is a page or a picture. */
 static bool is_for_browser(const char *name)
 {
-    static const char *const endings[] = { ".html", ".htm", ".png", ".jpg", ".jpeg" };
+    static const char *const endings[] = { ".html", ".htm", ".png", ".jpg", ".jpeg", ".gif",
+                                           ".webp", ".svg" };
     size_t length = strlen(name);
     for (size_t i = 0; i < sizeof(endings) / sizeof(endings[0]); i++) {
         size_t size = strlen(endings[i]);

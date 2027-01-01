@@ -1,6 +1,7 @@
 #pragma once
 
 #include <gui.h>
+#include <page_font.h>
 #include <picture_file.h>
 #include <http.h>
 
@@ -15,13 +16,17 @@
  *   style.c     finds out which rules apply to which elements, and so what those look like
  *   boxes.c     makes boxes for the elements that can be seen
  *   layout.c    decides where the boxes go, with lines.c for text, tables.c, flex.c and grid.c
+ *   drawing.c   makes pictures of the drawings in the page itself
  *   picture.c   finds out which pictures are needed, which the library in user/picture reads
  *   effects.c   draws round corners, shadows and gradients for...
  *   paint.c     ...which draws what can be seen of them, and finds out what is at a position
  *
+ * script.c runs the scripts of the page with the library in user/javascript, and events.c, dom.c,
+ * elements.c, window.c and library.js are what they can use, see scripts.h.
+ *
  * controls.c is about the fields and buttons in forms, cookies.c about what servers want to be told
- * again, extract.c about the text of the page, for finding and copying, bookmarks.c and store.c about
- * files that are kept, and main.c about the window.
+ * again, extract.c about the text of the page, for finding and copying, bookmarks.c and store.c
+ * about files that are kept, and main.c about the window.
  */
 
 /* --- memory.c -------------------------------------------------------------- */
@@ -51,6 +56,8 @@ void arena_clear(struct arena *arena);
 /* Call a function. Returns false if it has been left early as there is not enough memory. Then what
  * it was working on is in an unknown state. */
 bool with_memory(void (*work)(void *context), void *context);
+/* Go back to there, with the same result. */
+_Noreturn void memory_leave(void);
 
 /* --- text.c ---------------------------------------------------------------- */
 
@@ -98,27 +105,8 @@ void put_escaped(struct output *output, const char *text, size_t length);
 
 /* --- fonts.c --------------------------------------------------------------- */
 
-enum family {
-    FAMILY_SERIF,
-    FAMILY_SANS,
-    FAMILY_MONO,
-    FAMILY_COUNT,
-};
-
-/* A font in one size. */
-struct page_font {
-    int ascent, descent; /* in pixels above and below the baseline */
-    int scale;           /* 2 if every pixel is drawn as four, for sizes without a font */
-    const uint8_t *file; /* see the README in /usr/share/fonts */
-    const struct glyph_entry *glyphs;
-    int count;
-};
-
 /* Read the fonts that are always needed. Ends the program if they are not there. */
 void fonts_start(void);
-
-/* Get the font that is closest to a size in pixels. */
-const struct page_font *font_get(enum family family, bool bold, bool italic, int size);
 
 /* The text is UTF-8. `spacing` is added after every character. */
 int font_width(const struct page_font *font, struct text text, int spacing);
@@ -142,6 +130,7 @@ enum tag {
     TAG_STRIKE, TAG_STRONG, TAG_STYLE, TAG_SUMMARY, TAG_SVG, TAG_TABLE, TAG_TBODY, TAG_TD,
     TAG_TEMPLATE, TAG_TEXTAREA, TAG_TFOOT, TAG_TH, TAG_THEAD, TAG_TITLE, TAG_TR, TAG_TRACK, TAG_TT,
     TAG_U, TAG_UL, TAG_WBR, TAG_XMP,
+    TAG_FRAGMENT, /* no element, but several that only scripts know. It is never in the page. */
     TAG_COUNT,
 };
 
@@ -152,6 +141,8 @@ struct atom {
     uint32_t hash;
     enum tag tag;
     struct entry *tag_rules, *class_rules, *id_rules; /* for style.c */
+    const struct node *element; /* the first one with this as its id, for drawing.c */
+    int round;                  /* when that was found out, see struct page */
     size_t length;
     char text[];
 };
@@ -160,6 +151,7 @@ struct attribute {
     struct attribute *next;
     const struct atom *name;
     const char *value;
+    size_t room; /* for the value, if a script has set it */
 };
 
 struct node {
@@ -170,7 +162,11 @@ struct node {
 
     /* For a text. */
     const char *text;
-    size_t length;
+    size_t length, room;
+    const char *comment; /* or NULL. The text is empty if this is not. */
+
+    struct target *target; /* what scripts have added to it, or NULL. See events.c. */
+    unsigned round;        /* for dom.c */
 
     /* For an element. This is also in the memory for a text, but NULL. */
     struct control *control; /* for those that can be used, see controls.c */
@@ -179,9 +175,12 @@ struct node {
     struct attribute *attributes;
     struct atom *id; /* or NULL */
     struct atom **classes;
-    int class_count;
+    int class_count, class_room;
+    bool has_run;         /* for a <script> */
+    struct node *content; /* for a <template>, see node_content() */
+    struct node *owner;   /* and for that, the <template> */
 
-    struct picture *picture; /* for an <img>, or NULL */
+    struct picture *picture; /* for an <img> or <svg>, or NULL */
 
     /* What it looks like now. */
     const struct style *style;
@@ -193,6 +192,9 @@ struct node {
 
 #define ATOM_LISTS 1024
 
+#define MAX_SHEETS      2000 /* drawings often have one of their own */
+#define MAX_SHEET_FILES 64
+
 /* A style sheet, in the order in which they apply. */
 struct sheet {
     struct sheet *next;
@@ -202,6 +204,8 @@ struct sheet {
     size_t length;
     const char *media; /* a condition for all of it, or NULL */
     int depth;         /* how many sheets import each other */
+    const struct node *node; /* the element that it is from */
+    bool is_new;             /* it has been loaded, and the element does not know yet */
 };
 
 #define PICTURE_LISTS 256
@@ -209,16 +213,20 @@ struct sheet {
 struct page {
     struct arena arena;  /* for all that comes from the files */
     struct arena layout; /* for what depends on the width of the window */
+    struct arena rules;  /* for what is in the style sheets */
     struct atom *atoms[ATOM_LISTS];
 
     char address[URL_SIZE]; /* of the page itself */
     char base[URL_SIZE];    /* what the addresses in it are relative to */
     struct node *root, *head, *body;
     bool is_old; /* it is for browsers from before the standards, as it does not name one */
+    bool runs_scripts;
+    unsigned version; /* another one after each change of the tree */
     const char *title;
     const char *refresh; /* where to go at once instead, or NULL */
     struct sheet *sheets;
-    int sheet_count;
+    bool needs_sheets; /* a script has changed something about them */
+    int sheet_count, sheet_file_count; /* the latter are not in the page itself */
     struct picture *pictures[PICTURE_LISTS]; /* see picture.c */
     int picture_count;
 
@@ -241,10 +249,26 @@ struct page {
 };
 
 struct atom *page_atom(struct page *page, struct text name);
+struct atom *tag_name(struct page *page, enum tag tag);
+/* Whether there is never anything in such an element. */
+bool tag_is_void(enum tag tag);
 
 /* The value of an attribute, or NULL if it is not there. */
 const char *node_attribute(const struct node *node, const char *name);
+/* The value is copied. If it is NULL, the attribute goes away. */
 void node_set_attribute(struct page *page, struct node *node, const char *name, const char *value);
+
+/* Make nodes that are not in the page yet. The list of attributes belongs to the new one, and so
+ * does the text. */
+struct node *node_new_element(struct page *page, struct atom *name, struct attribute *attributes);
+struct node *node_new_text(struct page *page, const char *text, size_t length);
+struct node *node_new_comment(struct page *page, const char *text, size_t length);
+/* Put a node with all that is in it into another one, before one that is there, or at the end if
+ * that is NULL. Returns false if the tree would be too deep. */
+bool node_insert(struct page *page, struct node *parent, struct node *node, struct node *before);
+void node_remove(struct page *page, struct node *node);
+/* What is in a <template> is no part of the page, so it goes into a fragment of its own. */
+struct node *node_content(struct page *page, struct node *node);
 
 /* The next node in the order of the file, below `top`. It is NULL after the last one. */
 struct node *node_next(const struct node *node, const struct node *top);
@@ -264,7 +288,12 @@ void builder_text(struct builder *builder, const char *text, size_t length);
 void builder_open(struct builder *builder, struct atom *name, struct attribute *attributes,
                   bool is_closed);
 void builder_close(struct builder *builder, struct atom *name);
+void builder_comment(struct builder *builder, const char *text, size_t length);
 void builder_finish(struct builder *builder);
+/* The same for what goes into an element, or a fragment, that is there already. The result is an
+ * element with all of it. */
+struct builder *builder_start_part(struct page *page, const struct node *around);
+struct node *builder_finish_part(struct builder *builder);
 /* Whether we are in an <svg> or <math>, where not all is as it is elsewhere. */
 bool builder_is_foreign(const struct builder *builder);
 
@@ -272,6 +301,11 @@ bool builder_is_foreign(const struct builder *builder);
 
 /* Read an HTML file. `type` is the content type from the server, which can be empty. */
 void html_parse(struct page *page, const char *text, size_t length, const char *type);
+
+/* Read a text with tags that a script puts into an element. The result is as for
+ * builder_finish_part(). */
+struct node *html_parse_part(struct page *page, const struct node *around, const char *text,
+                             size_t length);
 
 /* Replace codes such as &amp; by the characters that they stand for. */
 struct text html_decode(struct arena *arena, struct text text, bool is_attribute);
@@ -358,6 +392,14 @@ enum clip { CLIP_BORDER, CLIP_PADDING, CLIP_CONTENT, CLIP_TEXT }; /* where the b
 #define COLOUR_CURRENT 0x00000001u /* that of the text */
 
 /* What an element looks like. */
+/* Something that the library for SVG files reads, see drawing.c. */
+struct drawing {
+    const struct drawing *next; /* an older one, maybe of an element around this one */
+    int property;
+    bool is_opacity;
+    struct text value;
+};
+
 struct style {
     /* These are inherited by default. */
     uint32_t colour;
@@ -368,6 +410,7 @@ struct style {
     uint8_t align, white_space, transform, visibility, break_words;
     uint8_t list_type, list_inside, collapse, caption_bottom;
     bool is_transparent; /* so much that nothing can be seen */
+    const struct drawing *drawing; /* what only matters in an <svg>, or NULL */
 
     /* These are not. */
     uint8_t display, position, floating, clear, overflow, border_box;
@@ -468,6 +511,9 @@ struct context {
 /* The number of the property with this name, or -1. */
 int property_find(struct text name);
 int property_count(void);
+const char *property_name(int property);
+struct text property_word(int property, int index); /* one that it can be, such as "auto" */
+bool property_is_inherited(int property);
 
 /* Read the value of a property, which can be one that stands for several, and add what it means to
  * the list. Returns false if it is not valid. */
@@ -540,8 +586,18 @@ void css_find_imports(struct page *page, struct sheet *sheet);
 /* Put a sheet into the list of the page before another one, or at the end if that is NULL. */
 struct sheet *page_add_sheet(struct page *page, struct sheet *before);
 
-/* Read all style sheets. This is to be done once. */
+/* Read all style sheets, and forget what has been read before. */
 void css_parse_sheets(struct page *page);
+
+/* Read a list of selectors that a script looks for. Returns NULL if it is not valid. The result is
+ * only there until the next call. */
+const struct selector *css_read_selectors(struct page *page, struct text text);
+void css_forget_selectors(void); /* as the page is closed */
+/* Whether one of them fits an element. `scope` is where ":scope" is, or NULL. */
+bool selector_matches(const struct node *node, const struct selector *list,
+                      const struct node *scope);
+/* Whether a condition such as "(max-width: 600px)" is true now. */
+bool media_matches(struct page *page, struct text text);
 
 /* Find out the style of all elements for the width of the window. */
 void style_page(struct page *page);
@@ -550,6 +606,8 @@ void style_page(struct page *page);
 extern const char default_sheet[];
 /* This is added for old pages. */
 extern const char old_sheet[];
+/* And this for those with scripts. */
+extern const char script_sheet[];
 
 /* --- page.c ---------------------------------------------------------------- */
 
@@ -557,6 +615,13 @@ extern const char old_sheet[];
  * NULL if there is not enough memory. */
 struct page *page_open(const char *text, size_t length, const char *type, const char *address);
 void page_close(struct page *page);
+
+/* A script has put these nodes into the page, with all that is in them, or has changed them. */
+void page_use_nodes(struct page *page, struct node *top);
+void page_use_node(struct page *page, struct node *node); /* without those in it */
+void page_find_title(struct page *page);
+/* Look again which style sheets there are. Those that are already known are kept. */
+void page_find_sheets(struct page *page);
 
 /* Set the text of a style sheet that has been loaded, and look for others that it needs. */
 void page_load_sheet(struct page *page, struct sheet *sheet, const char *text, size_t length);
@@ -747,6 +812,7 @@ struct picture {
     const char *address; /* this can be a data: address with the picture itself */
     enum { PICTURE_NEW, PICTURE_LOADING, PICTURE_READY, PICTURE_FAILED } state;
     int width, height; /* or 0 if they are not known yet */
+    bool lacks_size;   /* only the proportions are known, so it gets as wide as possible */
 
     /* What is kept of it, which can be smaller by `factor`. Colours are 0xAARRGGBB, where the
      * three parts are already multiplied by the opacity. */
@@ -754,6 +820,17 @@ struct picture {
     int stored_width, stored_height, factor;
     bool is_opaque;
     bool is_reduced_always; /* it is too large to be kept as it is */
+    bool is_drawing;        /* it is loaded again for another size, so that it is always sharp */
+    bool is_wanted;         /* a script waits for it, so it does not matter where it is */
+    bool is_known;          /* the scripts have been told that it is there, or will not come */
+
+    /* For one that moves: what changes from one frame to the next, as in picture_file.h. This is in
+     * the same memory as the pixels, which are always those of the current frame. */
+    const uint8_t *changes, *next_change;
+    int change_count, rounds;
+    int frame, round;     /* the current ones, from 0 on */
+    uint64_t change_time; /* when the next change is, or 0 if that is not known yet */
+    struct area place;    /* where it can be seen, on the page */
 
     /* How large it is on the page, and how far away from what can be seen, or INT32_MAX. */
     int used_width, used_height, distance;
@@ -761,8 +838,12 @@ struct picture {
 
 /* Get the picture with an address. Returns NULL if there are too many. */
 struct picture *page_picture(struct page *page, struct text address);
+/* Whether we can show files of this type. */
+bool is_picture_type(struct text type);
 /* Find out which one an element shows. */
 void picture_find(struct page *page, struct node *node);
+/* Make pictures of all <svg> in the page, for which the styles have to be known. See drawing.c. */
+void drawings_find(struct page *page);
 /* Whether there is a box for it, and not a text in its place. */
 bool picture_is_shown(const struct node *node);
 
@@ -787,6 +868,11 @@ void pictures_look(struct page *page, int top, int height);
 struct picture *pictures_next(struct page *page, int most_distance);
 /* Keep less of those that are shown much smaller than they are. */
 void pictures_reduce(struct page *page);
+/* Show the next frames of those that move and can be seen, if it is time for that. `moved` is called
+ * for each area of the page that has changed. Returns whether there are any that move. */
+bool pictures_move(struct page *page, uint64_t now, void (*moved)(struct area area));
+/* Use the data of a picture that has been loaded. This takes over the memory. */
+void picture_take(struct picture *picture, const struct decoded *decoded, void *data);
 /* Forget those that are at least so far away. Returns whether there were any. */
 bool pictures_drop(struct page *page, int distance);
 /* Keep its size for the next time that a page has it. */
@@ -852,6 +938,7 @@ struct control {
     } type;
     bool is_checked;
     bool is_disabled;
+    bool is_changed; /* by the user or a script, so the attributes do not matter any more */
     struct text_field *field; /* for a field or password */
     char *text;               /* for a text area, with MAX_TEXT_AREA bytes */
     int length, cursor, scroll;
@@ -860,6 +947,14 @@ struct control {
 
 /* Find the controls in a new page. */
 void controls_start(struct page *page);
+/* The same for one element, if it is one of them, and what follows from its attributes and from
+ * what is in it. A script can have changed these. */
+void control_update(struct page *page, struct node *node);
+/* The text in it, or that of its choice. It is there until the next change or layout. */
+struct text control_text(struct page *page, const struct node *node);
+void control_set_text(struct page *page, struct node *node, const char *text);
+/* Choose one of several, so the others are not. */
+void control_choose(struct page *page, struct node *node);
 /* Go back to what the page had at first. */
 void controls_reset(struct page *page, struct node *form);
 
@@ -992,6 +1087,9 @@ void cookies_take(char *text);
 void cookies_save(void);
 int cookies_count(void);
 void cookies_clear(void);
+/* For the scripts of a page with this address. */
+void cookies_for_script(const char *address, char text[MAX_COOKIES_SENT]);
+void cookies_from_script(const char *address, const char *text);
 
 /* For the process that gets a file. First take the text with all of them, which is changed for that,
  * and then say what the file is for: a part of this page, or something that it has sent us to, in
@@ -1012,7 +1110,7 @@ struct part {
         PART_STATUS,  /* the answer of the server, as a text */
         PART_COOKIE,  /* a new one, as in cookies.c */
         PART_NO_MEMORY, /* a problem too, but it could work later */
-        PART_PICTURE, /* a struct decoded. What follows as data are the colours then. */
+        PART_PICTURE, /* a struct decoded. The data are the colours then, and the changes. */
         PART_DATA,
         PART_PROBLEM, /* what has gone wrong. This is the last one, or... */
         PART_END,     /* ...this one */
@@ -1055,7 +1153,7 @@ struct transfer {
  * sent us there, or NULL if it was the user. */
 void transfer_start(struct transfer *transfer, const char *address, const char *form,
                     size_t form_length, const char *page);
-/* The same for a part of a page. For a picture, the colours are the data then. */
+/* The same for a part of a page. For a picture, the data are the colours, and then the changes. */
 void transfer_start_sheet(struct transfer *transfer, const char *address, const char *page);
 void transfer_start_picture(struct transfer *transfer, const char *address, int width, int height,
                             const char *page);
@@ -1068,3 +1166,98 @@ void transfer_clear(struct transfer *transfer);
 
 /* The main function of the other process. */
 int fetch(void);
+
+/* --- script.c and events.c ------------------------------------------------- */
+
+/* Whether the user wants that pages can run scripts. */
+bool scripts_are_on(void);
+void scripts_switch(bool is_on);
+
+/* Scripts can use this part of the stack, which has to end where that of the process starts. */
+void scripts_set_stack(char *start, char *end);
+
+/* The page is there, so run those scripts that do not have to be loaded. If there are any, they
+ * stay until scripts_close(), which has to come before page_close(). */
+void scripts_open(struct page *page);
+void scripts_close(void);
+/* Whether one is running, so nothing must be closed now. */
+bool scripts_are_running(void);
+
+/* A script that is in a file of its own. */
+struct script;
+/* The next one to load, or NULL. */
+struct script *scripts_next(void);
+const char *script_address(const struct script *script);
+/* It is not being loaded any more, but could be again. */
+void script_not_loaded(struct script *script);
+/* None of those that are not there yet will come. */
+void scripts_load_no_more(void);
+/* It is there, or it will not come if the text is NULL. */
+void script_loaded(struct script *script, const char *text, size_t length);
+/* Whether some are still to be loaded or run. */
+bool scripts_are_missing(void);
+
+/* To be called many times a second as long as this returns true. */
+bool scripts_step(void);
+/* Nothing is being loaded any more. */
+void scripts_all_loaded(void);
+
+/* Run the text after "javascript:" in an address. */
+void script_run_address(const char *address);
+
+/* Tell the scripts that something has happened to an element, or to the window if that is NULL.
+ * These return false if a script does not want that what usually follows happens. */
+#define EVENT_GOES_UP          1 /* also to what the element is in */
+#define EVENT_CAN_BE_PREVENTED 2
+#define EVENT_FOR_DOCUMENT     4
+bool event_simple(const char *type, struct node *node, int flags);
+/* The position is on the page. `related` is the element that the pointer comes from or goes to. */
+bool event_pointer(const char *type, struct node *node, int flags, const struct pointer *pointer,
+                   int x, int y, struct node *related);
+bool event_key(const char *type, struct node *node, const struct key *key);
+/* Tell each <img> with this picture that it is there, or will not come. */
+void event_picture(const struct picture *picture);
+/* Whether any script wants to know where the pointer is. */
+bool events_follow_mouse(void);
+
+/* --- main.c ---------------------------------------------------------------- */
+
+/* What scripts can do with the window. None of these closes the page, as scripts are still running:
+ * what would do that is done later. */
+
+/* The page looks different now, so there has to be a layout before it is used. */
+void browser_changed(void);
+/* The same if everything stays where it is. */
+void browser_redraw(void);
+/* Do the layout if it is needed. */
+void browser_layout(void);
+void browser_title_changed(void);
+/* These nodes are about to leave the page. */
+void browser_forget(const struct node *top);
+
+/* Where the page is scrolled to, in pixels of the screen. */
+void browser_position(int *x, int *y);
+void browser_scroll(int x, int y);
+
+/* Go to an address. With `replaces`, one cannot go back from there to this page. */
+void browser_go(const char *address, bool replaces);
+void browser_go_by(int steps); /* in the history, where 0 loads the page again */
+int browser_history_length(void);
+/* A number for where we are in the history. It is the same again after going back there. */
+int browser_entry(void);
+/* Only show another address for the same page. */
+void browser_set_address(const char *address, bool replaces);
+
+struct node *browser_focus(void);
+void browser_set_focus(struct node *node); /* or NULL */
+/* Do what a click on an element does. */
+void browser_click(struct node *node);
+void browser_send(struct node *form, struct node *button);
+
+enum question { QUESTION_ALERT, QUESTION_CONFIRM, QUESTION_PROMPT };
+/* Ask the user something, and wait for the answer. Returns false if that is no. */
+bool browser_ask(enum question question, const char *message, const char *input,
+                 char answer[NAME_MAX + 1]);
+void browser_tell(const char *text); /* in the status bar */
+/* A picture that a script waits for has to be loaded. */
+void browser_want_pictures(void);

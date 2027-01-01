@@ -42,7 +42,7 @@ static struct {
 
 static bool is_picture(const char *name)
 {
-    static const char *const endings[] = { ".png", ".jpg", ".jpeg" };
+    static const char *const endings[] = { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg" };
     size_t length = strlen(name);
     for (size_t i = 0; i < sizeof(endings) / sizeof(endings[0]); i++) {
         size_t size = strlen(endings[i]), same = 0;

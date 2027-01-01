@@ -1,4 +1,4 @@
-The fonts for web pages: "Times", "Helvetica" and "Courier" as serif, sans and mono, in ten sizes
+The fonts for web pages and SVG drawings: "Times", "Helvetica" and "Courier" as serif, sans and mono, in ten sizes
 from 10 to 34 pixels. They come with the X Window System, in font-adobe-75dpi 1.0.4 and
 font-adobe-100dpi 1.0.4:
 

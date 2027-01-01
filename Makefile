@@ -99,12 +99,17 @@ GL_LIB  := $(USER_BUILD)/gl.a
 PICTURE_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/picture/*.c))
 PICTURE_LIB  := $(USER_BUILD)/picture.a
 
+# And for running JavaScript.
+JAVASCRIPT_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/javascript/*.c))
+JAVASCRIPT_LIB  := $(USER_BUILD)/javascript.a
+
 # And for compressed data, which the ones for pictures and web servers use.
 INFLATE_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/inflate/*.c))
 INFLATE_LIB  := $(USER_BUILD)/inflate.a
 
 # In the order in which they need each other.
-USER_LIBS := $(GUI_LIB) $(PICTURE_LIB) $(GL_LIB) $(HTTP_LIB) $(TLS_LIB) $(INFLATE_LIB)
+USER_LIBS := $(GUI_LIB) $(JAVASCRIPT_LIB) $(PICTURE_LIB) $(GL_LIB) $(HTTP_LIB) $(TLS_LIB) \
+	$(INFLATE_LIB)
 
 USER_BINARIES := $(USER_PROGRAMS:%=$(USER_BUILD)/bin/%)
 
@@ -198,6 +203,9 @@ $(USER_BUILD)/%.asm.o: %.asm Makefile
 $(USER_BUILD)/user/bin/install.c.o: $(LIMINE_STAMP)
 $(USER_BUILD)/user/bin/install.c.o: USER_CFLAGS += -isystem $(LIMINE_DIR)
 
+# This has a script in it.
+$(USER_BUILD)/user/bin/browser/library.c.o: user/bin/browser/library.js
+
 .SECONDEXPANSION:
 $(USER_BINARIES): $(USER_BUILD)/bin/%: \
 		$$(addprefix $(USER_BUILD)/,$$(addsuffix .o,$$(wildcard \
@@ -209,6 +217,10 @@ $(USER_BINARIES): $(USER_BUILD)/bin/%: \
 $(GUI_LIB): $(GUI_OBJS) user/gui
 	rm -f $@
 	$(AR) rcs $@ $(GUI_OBJS)
+
+$(JAVASCRIPT_LIB): $(JAVASCRIPT_OBJS) user/javascript
+	rm -f $@
+	$(AR) rcs $@ $(JAVASCRIPT_OBJS)
 
 $(PICTURE_LIB): $(PICTURE_OBJS) user/picture
 	rm -f $@
@@ -232,7 +244,7 @@ $(INFLATE_LIB): $(INFLATE_OBJS) user/inflate
 
 -include $(USER_BIN_OBJS:.o=.d) $(filter %.c.d,$(USER_LIB_OBJS:.o=.d)) \
 	$(GUI_OBJS:.o=.d) $(PICTURE_OBJS:.o=.d) $(GL_OBJS:.o=.d) $(TLS_OBJS:.o=.d) $(HTTP_OBJS:.o=.d) \
-	$(INFLATE_OBJS:.o=.d)
+	$(INFLATE_OBJS:.o=.d) $(JAVASCRIPT_OBJS:.o=.d)
 
 # --- Limine ------------------------------------------------------------------
 

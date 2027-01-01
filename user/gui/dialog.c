@@ -249,9 +249,19 @@ void dialog_ask_to_keep(struct window *owner, const char *title, const char *mes
     window_open(&dialog->window, &type, WIDTH, content_height(dialog), title, owner);
 }
 
+static void tell(struct window *owner, enum icon_name icon, const char *title, const char *message)
+{
+    struct dialog *dialog = create(icon, message, "OK");
+    if (dialog)
+        window_open(&dialog->window, &type, WIDTH, content_height(dialog), title, owner);
+}
+
+void dialog_tell(struct window *owner, const char *title, const char *message)
+{
+    tell(owner, ICON_WARNING, title, message);
+}
+
 void dialog_error(struct window *owner, const char *message)
 {
-    struct dialog *dialog = create(ICON_ERROR, message, "OK");
-    if (dialog)
-        window_open(&dialog->window, &type, WIDTH, content_height(dialog), "Error", owner);
+    tell(owner, ICON_ERROR, "Error", message);
 }

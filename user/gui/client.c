@@ -425,7 +425,8 @@ static void tick_windows(void)
     }
 }
 
-void gui_run(const struct application *application)
+/* Do this until all windows are closed or, if `owner` is not NULL, until nothing belongs to it. */
+static void run(const struct application *application, struct window *owner)
 {
     uint64_t next_update = uptime() + UPDATE_INTERVAL, next_frame = 0;
     for (;;) {
@@ -444,7 +445,7 @@ void gui_run(const struct application *application)
             application->frame();
         }
         bool has_tasks = tasks_update();
-        if (!windows && !has_tasks)
+        if ((!windows && !has_tasks) || (owner && !find_owned(owner)))
             return;
         draw_changes();
 
@@ -470,4 +471,15 @@ void gui_run(const struct application *application)
         if (ready >> 1 && windows)
             application->ready();
     }
+}
+
+void gui_run(const struct application *application)
+{
+    run(application, NULL);
+}
+
+void gui_wait_for_dialog(struct window *owner)
+{
+    static const struct application nothing;
+    run(&nothing, owner);
 }

@@ -420,7 +420,7 @@ static bool parse_pseudo_class(struct parser *parser, struct text name, bool has
     } simple[] = {
         { "first-child", TEST_NTH, 0, 1 }, { "last-child", TEST_NTH_LAST, 0, 1 },
         { "first-of-type", TEST_NTH_TYPE, 0, 1 }, { "last-of-type", TEST_NTH_LAST_TYPE, 0, 1 },
-        { "root", TEST_ROOT, 0, 0 }, { "scope", TEST_ROOT, 0, 0 }, { "empty", TEST_EMPTY, 0, 0 },
+        { "root", TEST_ROOT, 0, 0 }, { "scope", TEST_SCOPE, 0, 0 }, { "empty", TEST_EMPTY, 0, 0 },
         { "link", TEST_LINK, 0, 0 }, { "any-link", TEST_LINK, 0, 0 },
         { "-text-only", TEST_TEXT_ONLY, 0, 0 }, /* only for the sheet in defaults.c */
         { "checked", TEST_CHECKED, 0, 0 }, { "disabled", TEST_DISABLED, 0, 0 },
@@ -867,7 +867,8 @@ void css_find_imports(struct page *page, struct sheet *sheet)
         scanner.at += end != '\0';
         if (end == '{')
             return;
-        if (!text_is(token.text, "import") || sheet->depth >= 4 || page->sheet_count >= 64)
+        if (!text_is(token.text, "import") || sheet->depth >= 4 ||
+            page->sheet_file_count >= MAX_SHEET_FILES)
             continue;
         struct scanner inside = { rest.start, rest.start + rest.length, &page->arena };
         do {
@@ -880,6 +881,8 @@ void css_find_imports(struct page *page, struct sheet *sheet)
         if (!url_resolve(sheet->base, reference, address))
             continue;
         struct sheet *other = page_add_sheet(page, sheet);
+        other->node = sheet->node;
+        page->sheet_file_count++;
         other->address = other->base = arena_copy(&page->arena, address, strlen(address));
         other->depth = sheet->depth + 1;
         struct text condition = text_trim((struct text){ inside.at,
@@ -890,12 +893,32 @@ void css_find_imports(struct page *page, struct sheet *sheet)
     }
 }
 
+static void forget_rules(struct page *page)
+{
+    for (int i = 0; i < ATOM_LISTS; i++) {
+        for (struct atom *atom = page->atoms[i]; atom; atom = atom->next)
+            atom->tag_rules = atom->class_rules = atom->id_rules = NULL;
+    }
+    page->other_rules = NULL;
+    page->media = NULL;
+    page->rule_count = 0;
+    arena_clear(&page->rules);
+}
+
+static void parse_default(struct parser *parser, const char *sheet)
+{
+    parse_rules(parser, (struct text){ sheet, strlen(sheet) }, NULL, NULL);
+}
+
 void css_parse_sheets(struct page *page)
 {
-    struct parser parser = { .page = page, .arena = &page->arena, .is_default = true };
-    parse_rules(&parser, (struct text){ default_sheet, strlen(default_sheet) }, NULL, NULL);
+    forget_rules(page);
+    struct parser parser = { .page = page, .arena = &page->rules, .is_default = true };
+    parse_default(&parser, default_sheet);
     if (page->is_old)
-        parse_rules(&parser, (struct text){ old_sheet, strlen(old_sheet) }, NULL, NULL);
+        parse_default(&parser, old_sheet);
+    if (page->runs_scripts)
+        parse_default(&parser, script_sheet);
     parser.is_default = false;
     for (const struct sheet *sheet = page->sheets; sheet; sheet = sheet->next) {
         if (!sheet->text)
@@ -907,4 +930,50 @@ void css_parse_sheets(struct page *page)
         parser.base = sheet->base;
         parse_rules(&parser, (struct text){ sheet->text, sheet->length }, NULL, media);
     }
+}
+
+/* --- Selectors of scripts ------------------------------------------------------- */
+
+/* Most scripts use the same ones again and again. */
+#define KNOWN_SELECTORS 64
+#define MOST_SELECTORS  500 /* that are read before the memory is used again */
+
+static struct {
+    const struct page *page;
+    struct arena arena;
+    int count;
+    struct {
+        struct text text;
+        const struct selector *list;
+    } known[KNOWN_SELECTORS];
+} queries;
+
+void css_forget_selectors(void)
+{
+    arena_clear(&queries.arena);
+    memset(queries.known, 0, sizeof(queries.known));
+    queries.page = NULL;
+    queries.count = 0;
+}
+
+const struct selector *css_read_selectors(struct page *page, struct text text)
+{
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < text.length; i++)
+        hash = (hash ^ (uint8_t)text.start[i]) * 16777619u;
+    size_t index = hash % KNOWN_SELECTORS;
+    if (queries.page != page || queries.count == MOST_SELECTORS)
+        css_forget_selectors();
+    queries.page = page;
+    struct text known = queries.known[index].text;
+    if (known.start && known.length == text.length &&
+        memcmp(known.start, text.start, text.length) == 0)
+        return queries.known[index].list;
+    queries.count++;
+    text.start = arena_copy(&queries.arena, text.start, text.length);
+    struct parser parser = { .page = page, .arena = &queries.arena };
+    const struct selector *list = parse_selectors(&parser, text, NULL, false);
+    queries.known[index].text = text;
+    queries.known[index].list = list;
+    return list;
 }

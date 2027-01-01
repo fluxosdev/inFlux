@@ -260,7 +260,11 @@ int box_choose_width(struct box *box, int container, int available, bool shrink)
 {
     int width = box_wanted_width(box, container);
     if (width < 0 && box->type == BOX_PICTURE) {
+        bool is_item = box->parent && (box->parent->type == BOX_FLEX ||
+                                       box->parent->type == BOX_GRID);
         width = picture_width(box) + box_extra_width(box);
+        if (box->node->picture->lacks_size && !is_item && box_wanted_height(box) < 0)
+            width = available;
     } else if (width < 0) {
         width = available;
         if (shrink || box->type == BOX_TABLE || box->type == BOX_CONTROL) {

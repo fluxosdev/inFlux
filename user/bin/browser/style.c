@@ -60,12 +60,12 @@ static bool range_matches(struct page *page, struct text text)
 /* What is in brackets, such as "min-width: 600px". */
 static bool feature_matches(struct page *page, struct text text)
 {
-    static const struct {
+    const struct {
         const char *name, *value; /* that is true here */
     } known[] = {
         { "prefers-color-scheme", "light" }, { "prefers-reduced-motion", "reduce" },
         { "hover", "hover" }, { "any-hover", "hover" }, { "pointer", "fine" },
-        { "any-pointer", "fine" }, { "scripting", "none" }, { "update", "slow" },
+        { "any-pointer", "fine" }, { "scripting", page->runs_scripts ? "enabled" : "none" }, { "update", "slow" },
         { "display-mode", "browser" }, { "grid", "0" }, { "forced-colors", "none" },
         { "prefers-contrast", "no-preference" }, { "overflow-block", "scroll" },
     };
@@ -78,7 +78,8 @@ static bool feature_matches(struct page *page, struct text text)
             return range_matches(page, text);
         return text_is(name, "width") || text_is(name, "height") || text_is(name, "color") ||
                text_is(name, "hover") || text_is(name, "pointer") ||
-               text_is(name, "any-hover") || text_is(name, "prefers-reduced-motion");
+               text_is(name, "any-hover") || text_is(name, "prefers-reduced-motion") ||
+               (text_is(name, "scripting") && page->runs_scripts);
     }
     struct text value = text_trim((struct text){ text.start + colon + 1,
                                                  text.length - colon - 1 });
@@ -147,7 +148,7 @@ static bool query_matches(struct page *page, struct text text, int depth)
     }
 }
 
-static bool media_matches(struct page *page, struct text text)
+bool media_matches(struct page *page, struct text text)
 {
     for (;;) {
         size_t length = 0;
@@ -167,6 +168,8 @@ static bool media_matches(struct page *page, struct text text)
 /* When a selector does not match, this tells whether it can match further up. That keeps long
  * selectors from being tried with all combinations of elements. */
 enum match { MATCHES, FAILS_HERE, FAILS_FOR_SIBLINGS, FAILS_FOR_ALL };
+
+static const struct node *scope; /* for a script, or NULL */
 
 static bool is_element(const struct node *node)
 {
@@ -284,8 +287,10 @@ static bool test_matches(const struct node *node, const struct test *test, int d
     case TEST_NTH_TYPE:
     case TEST_NTH_LAST_TYPE:
         return position_matches(node, test);
+    case TEST_SCOPE:
+        return scope ? node == scope : !node->parent;
     case TEST_ROOT:
-        return !node->parent;
+        return !node->parent && node->tag == TAG_HTML;
     case TEST_EMPTY:
         for (const struct node *child = node->first; child; child = child->next) {
             if (is_element(child) || child->length > 0)
@@ -316,6 +321,8 @@ static bool test_matches(const struct node *node, const struct test *test, int d
 static enum match compound_matches(const struct node *node, const struct compound *compound,
                                    int depth)
 {
+    if (node->tag == TAG_FRAGMENT)
+        return FAILS_FOR_ALL;
     for (const struct test *test = compound->tests; test; test = test->next) {
         if (!test_matches(node, test, depth))
             return FAILS_HERE;
@@ -359,6 +366,15 @@ static bool list_matches(const struct node *node, const struct selector *list, i
             return true;
     }
     return false;
+}
+
+bool selector_matches(const struct node *node, const struct selector *list,
+                      const struct node *of_scope)
+{
+    scope = of_scope;
+    bool result = list_matches(node, list, 0);
+    scope = NULL;
+    return result;
 }
 
 /* --- Rules for an element --------------------------------------------------- */
@@ -555,6 +571,28 @@ static void picture_hints(struct declarations *list, const struct node *node)
         hint(list, "vertical-align", "top");
 }
 
+/* The size of an <svg>, which can have any unit. */
+static void drawing_hint(struct declarations *list, const char *property, const char *value)
+{
+    char text[32];
+    size_t length = value ? strlen(value) : 0;
+    if (length == 0 || length > sizeof(text) - 3)
+        return;
+    bool has_unit = !is_digit(value[length - 1]) && value[length - 1] != '.';
+    snprintf(text, sizeof(text), "%s%s", value, has_unit ? "" : "px");
+    hint(list, property, arena_copy(list->arena, text, strlen(text)));
+}
+
+static void drawing_hints(struct declarations *list, const struct node *node)
+{
+    const char *width = node_attribute(node, "width"), *height = node_attribute(node, "height");
+    bool has_proportions = node_attribute(node, "viewbox");
+    if (node_above(node->parent, TAG_SVG))
+        return;
+    drawing_hint(list, "width", width ? width : height && !has_proportions ? "300" : NULL);
+    drawing_hint(list, "height", height ? height : width && !has_proportions ? "150" : NULL);
+}
+
 /* What an element looks like because of attributes from before there was CSS. */
 static const struct declaration *find_hints(struct page *page, struct node *node)
 {
@@ -595,6 +633,17 @@ static const struct declaration *find_hints(struct page *page, struct node *node
     case TAG_IMG:
     case TAG_INPUT:
         picture_hints(&list, node);
+        break;
+    case TAG_SVG:
+        drawing_hints(&list, node);
+        break;
+    case TAG_OTHER: /* in drawings, attributes can have variables */
+        for (const struct attribute *a = node->attributes; a; a = a->next) {
+            struct text name = { a->name->text, a->name->length };
+            if (strncmp(a->value, "var(", 4) == 0 && property_find(name) >= 0 &&
+                node_above(node, TAG_SVG))
+                hint(&list, a->name->text, a->value);
+        }
         break;
     case TAG_P:
     case TAG_H1:
@@ -1075,6 +1124,11 @@ void style_page(struct page *page)
             continue;
         node->style = node->before = node->after = NULL;
         node->box = NULL;
+        if (node->id && node->id->round != page->round) {
+            struct atom *id = node->id;
+            id->element = node;
+            id->round = page->round;
+        }
     }
     memset(shared, 0, sizeof(shared)); /* the memory of the last styles is gone */
     for (struct node *node = page->root; node;) {
@@ -1087,4 +1141,5 @@ void style_page(struct page *page)
                          node->tag == TAG_TEXTAREA;
         node = is_hidden ? node_skip(node, page->root) : node_next(node, page->root);
     }
+    drawings_find(page);
 }

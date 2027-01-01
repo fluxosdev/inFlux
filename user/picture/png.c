@@ -100,17 +100,6 @@ static bool undo_filter(struct png *png)
     }
 }
 
-/* Put a colour together, with the parts multiplied by the opacity. */
-static uint32_t make_colour(uint32_t red, uint32_t green, uint32_t blue, uint32_t opacity)
-{
-    if (opacity == 0xFF)
-        return 0xFF000000 | red << 16 | green << 8 | blue;
-    red = (red * opacity + 127) / 255;
-    green = (green * opacity + 127) / 255;
-    blue = (blue * opacity + 127) / 255;
-    return opacity << 24 | red << 16 | green << 8 | blue;
-}
-
 static uint32_t read_colour(const struct png *png, int x)
 {
     const uint8_t *row = png->row + 1;
@@ -120,7 +109,7 @@ static uint32_t read_colour(const struct png *png, int x)
         if (png->type == PALETTE)
             return png->palette[value];
         uint32_t grey = (uint32_t)(value * 255 / most);
-        return make_colour(grey, grey, grey, png->has_key && value == png->key[0] ? 0 : 0xFF);
+        return picture_colour(grey, grey, grey, png->has_key && value == png->key[0] ? 0 : 0xFF);
     }
     size_t size = (size_t)png->depth / 8;
     row += (size_t)x * (size_t)png->channels * size;
@@ -138,7 +127,7 @@ static uint32_t read_colour(const struct png *png, int x)
         }
         opacity = is_key ? 0 : 0xFF;
     }
-    return make_colour(row[0], row[is_grey ? 0 : size], row[is_grey ? 0 : 2 * size], opacity);
+    return picture_colour(row[0], row[is_grey ? 0 : size], row[is_grey ? 0 : 2 * size], opacity);
 }
 
 static const struct {
@@ -247,8 +236,8 @@ static void read_transparency(struct png *png, const uint8_t *data, uint32_t len
 {
     for (uint32_t i = 0; i < length && i < 256 && png->type == PALETTE; i++) {
         uint32_t colour = png->palette[i];
-        png->palette[i] = make_colour(colour >> 16 & 0xFF, colour >> 8 & 0xFF, colour & 0xFF,
-                                      data[i]);
+        png->palette[i] = picture_colour(colour >> 16 & 0xFF, colour >> 8 & 0xFF, colour & 0xFF,
+                                         data[i]);
     }
     int parts = png->type == GREY ? 1 : png->type == RGB ? 3 : 0;
     if (parts == 0 || length < 2u * (uint32_t)parts)
@@ -284,7 +273,8 @@ static const char *read_file(struct png *png)
             has_header = true;
         } else if (memcmp(type, "PLTE", 4) == 0) {
             for (uint32_t i = 0; i < length / 3 && i < 256; i++)
-                png->palette[i] = make_colour(data[3 * i], data[3 * i + 1], data[3 * i + 2], 0xFF);
+                png->palette[i] = picture_colour(data[3 * i], data[3 * i + 1], data[3 * i + 2],
+                                                 0xFF);
         } else if (memcmp(type, "tRNS", 4) == 0 && has_header) {
             read_transparency(png, data, length);
         }
