@@ -1,16 +1,13 @@
-#include <gui.h>
+#include "settings.h"
+
 #include <network.h>
 
 /*
- * A window for the settings of the network: network
- *
- * It lists the network cards, and shows and changes where the selected one has its addresses from,
- * as ifconfig does. What is typed only has an effect after a click on "Apply". There is only one
- * such window.
+ * The page for the network. It lists the network cards, and shows and changes where the selected one
+ * has its addresses from, as ifconfig does. What is typed only has an effect after a click on
+ * "Apply".
  */
 
-#define MARGIN        10
-#define WIDTH         420
 #define ROW_HEIGHT    42
 #define MAX_ROWS      3 /* of the list that can be seen at the same time */
 #define MAX_CARDS     10
@@ -19,9 +16,6 @@
 #define FIELD_WIDTH   150
 #define FIELD_HEIGHT  24
 #define FIELD_STEP    28
-#define LINE_HEIGHT   18
-#define BUTTON_WIDTH  84
-#define BUTTON_HEIGHT 26
 
 enum field {
     FIELD_ADDRESS,
@@ -55,9 +49,6 @@ static const struct {
 enum { BUTTON_APPLY, BUTTON_REVERT, BUTTON_COUNT }; /* from the right */
 
 static struct {
-    struct window window;
-    bool is_open;
-
     struct network_info cards[MAX_CARDS];
     int count, selected;  /* the latter is 0 if there are none */
     int wanted;           /* the card that the user is asked about */
@@ -67,8 +58,6 @@ static struct {
     enum network_mode mode;        /* what the user has chosen */
     struct text_field fields[FIELD_COUNT];
     int focus; /* a field */
-
-    int used, pressed; /* buttons, or -1 */
 } network;
 
 /* --- Places ---------------------------------------------------------------- */
@@ -81,13 +70,13 @@ static int row_count(void)
 static struct area list_area(void)
 {
     int bar_width = network.count > MAX_ROWS ? SCROLLBAR_WIDTH : 0;
-    return (struct area){ 0, 0, WIDTH - bar_width, row_count() * ROW_HEIGHT + 2 };
+    return (struct area){ 0, 0, PAGE_WIDTH - bar_width, row_count() * ROW_HEIGHT + 2 };
 }
 
 static struct area bar_area(void)
 {
     struct area list = list_area();
-    return (struct area){ list.width, 0, WIDTH - list.width, list.height };
+    return (struct area){ list.width, 0, PAGE_WIDTH - list.width, list.height };
 }
 
 static struct area option_area(int option)
@@ -95,7 +84,7 @@ static struct area option_area(int option)
     int y = list_area().height + MARGIN + option * OPTION_HEIGHT;
     if (options[option].mode == NETWORK_OFF)
         y += FIELD_COUNT * FIELD_STEP + 4;
-    return (struct area){ MARGIN, y, WIDTH - 2 * MARGIN, OPTION_HEIGHT };
+    return (struct area){ MARGIN, y, PAGE_WIDTH - 2 * MARGIN, OPTION_HEIGHT };
 }
 
 static struct area field_area(int field)
@@ -113,11 +102,11 @@ static int details_y(void)
 
 static struct area button_area(int button)
 {
-    return (struct area){ WIDTH - MARGIN - (button + 1) * BUTTON_WIDTH - button * 8,
+    return (struct area){ PAGE_WIDTH - MARGIN - (button + 1) * BUTTON_WIDTH - button * 8,
                           details_y() + 2 * LINE_HEIGHT + MARGIN, BUTTON_WIDTH, BUTTON_HEIGHT };
 }
 
-static int content_height(void)
+static int page_height(void)
 {
     struct area button = button_area(0);
     return button.y + button.height + MARGIN;
@@ -183,7 +172,7 @@ static void show_settings(void)
         field_set(&network.fields[i], text);
     }
     set_focus(FIELD_ADDRESS);
-    window_changed(&network.window);
+    page_changed();
 }
 
 /* Get all cards. Returns how many there are. */
@@ -212,20 +201,15 @@ static void refresh(void)
     if (!was_changed &&
         memcmp(&network.shown, &selected_card()->settings, sizeof(network.shown)) != 0)
         show_settings();
-    window_changed(&network.window);
+    page_changed();
 }
 
-static void update(void)
-{
-    if (network.is_open)
-        refresh();
-}
-
-static void complain_about(int field, const char *message)
+/* Tell the user what is wrong with a field. */
+static void reject(int field, const char *message)
 {
     set_focus(field);
-    window_changed(&network.window);
-    dialog_error(&network.window, message);
+    page_changed();
+    dialog_error(settings_window(), message);
 }
 
 /* A mask can also be given as the number of its bits. */
@@ -243,13 +227,13 @@ static bool parse_mask(const char *text, uint32_t *mask)
 static bool read_fields(struct network_settings *settings)
 {
     if (!parse_address(network.fields[FIELD_ADDRESS].text, &settings->address)) {
-        complain_about(FIELD_ADDRESS, "The address has to consist of four numbers up to 255, such "
-                                      "as 192.168.1.20.");
+        reject(FIELD_ADDRESS, "The address has to consist of four numbers up to 255, such as "
+                              "192.168.1.20.");
         return false;
     }
     if (!parse_mask(network.fields[FIELD_MASK].text, &settings->mask)) {
-        complain_about(FIELD_MASK, "The network mask has to be like 255.255.255.0, or a number of "
-                                   "bits, such as 24.");
+        reject(FIELD_MASK, "The network mask has to be like 255.255.255.0, or a number of bits, such "
+                           "as 24.");
         return false;
     }
     uint32_t *const others[FIELD_COUNT] = {
@@ -260,15 +244,14 @@ static bool read_fields(struct network_settings *settings)
     for (int i = FIELD_GATEWAY; i < FIELD_COUNT; i++) {
         const char *text = network.fields[i].text;
         if (text[0] && !parse_address(text, others[i])) {
-            complain_about(i, "This has to be an address, such as 192.168.1.1, or empty if there "
-                              "is none.");
+            reject(i, "This has to be an address, such as 192.168.1.1, or empty if there is none.");
             return false;
         }
     }
     if (settings->gateway != ADDRESS_ANY &&
         (settings->gateway & settings->mask) != (settings->address & settings->mask)) {
-        complain_about(FIELD_GATEWAY, "The gateway has to be on the same network as the address, "
-                                      "as the network mask tells.");
+        reject(FIELD_GATEWAY, "The gateway has to be on the same network as the address, as the "
+                              "network mask tells.");
         return false;
     }
     return true;
@@ -283,15 +266,14 @@ static void apply(void)
         return;
     int error = configure_network(selected_card()->name, &settings);
     if (error == -EINVAL) {
-        complain_about(FIELD_ADDRESS, "No computer can have this address on this network, or "
-                                      "another card has it already.");
+        reject(FIELD_ADDRESS, "No computer can have this address on this network, or another card "
+                              "has it already.");
         return;
     }
     if (error) {
-        char message[128];
-        snprintf(message, sizeof(message), "The settings of %s cannot be changed: %s.",
-                 selected_card()->name, error_text(error));
-        dialog_error(&network.window, message);
+        char what[64];
+        snprintf(what, sizeof(what), "The settings of %s cannot be changed", selected_card()->name);
+        complain_about(what, error);
         return;
     }
     refresh();
@@ -327,18 +309,10 @@ static void ask_to_select(int index)
     char message[128];
     snprintf(message, sizeof(message), "The changes for %s have not been applied. Discard them?",
              selected_card()->name);
-    dialog_ask(&network.window, "Network", message, NULL, "Discard", select_wanted);
+    dialog_ask(settings_window(), "Network", message, NULL, "Discard", select_wanted);
 }
 
 /* --- Drawing --------------------------------------------------------------- */
-
-static void draw_line(const struct font *font, int x, int y, const char *text, int width,
-                      uint32_t colour)
-{
-    char shown[128];
-    shorten_text(font, text, width, shown, sizeof(shown));
-    draw_text(font, x, y, shown, strlen(shown), colour);
-}
 
 static void draw_card(int index, int y, int width)
 {
@@ -407,21 +381,35 @@ static void draw_details(void)
     char text[128], received[24], sent[24];
     snprintf(text, sizeof(text), "Hardware address: %02x:%02x:%02x:%02x:%02x:%02x", hardware[0],
              hardware[1], hardware[2], hardware[3], hardware[4], hardware[5]);
-    draw_line(&font_regular, MARGIN, details_y(), text, WIDTH - 2 * MARGIN, COLOUR_TEXT);
+    draw_line(&font_regular, MARGIN, details_y(), text, PAGE_WIDTH - 2 * MARGIN, COLOUR_TEXT);
     format_size(received, sizeof(received), card->received_bytes);
     format_size(sent, sizeof(sent), card->sent_bytes);
     snprintf(text, sizeof(text), "Received: %s     Sent: %s     Errors: %lu", received, sent,
              card->errors);
-    draw_line(&font_regular, MARGIN, details_y() + LINE_HEIGHT, text, WIDTH - 2 * MARGIN,
+    draw_line(&font_regular, MARGIN, details_y() + LINE_HEIGHT, text, PAGE_WIDTH - 2 * MARGIN,
               COLOUR_TEXT);
 }
 
-static void draw(struct window *window, int width, int height)
+static void click(int button)
 {
-    (void)window;
+    if (button == BUTTON_APPLY)
+        apply();
+    else
+        show_settings();
+}
+
+static struct buttons buttons = {
+    .count = BUTTON_COUNT,
+    .area = button_area,
+    .clicked = click,
+    .used = -1,
+    .pressed = -1,
+};
+
+static void draw(void)
+{
     static const char *const names[BUTTON_COUNT] = { "Apply", "Revert" };
     bool enabled = is_changed();
-    fill(0, 0, width, height, COLOUR_FACE);
     draw_list();
     for (int i = 0; i < OPTION_COUNT; i++) {
         struct area area = option_area(i);
@@ -432,7 +420,7 @@ static void draw(struct window *window, int width, int height)
         draw_field(i);
     draw_details();
     for (int i = 0; i < BUTTON_COUNT; i++)
-        button_draw(button_area(i), names[i], i == BUTTON_APPLY, enabled && i == network.pressed,
+        button_draw(button_area(i), names[i], i == BUTTON_APPLY, enabled && i == buttons.pressed,
                     enabled);
 }
 
@@ -443,10 +431,10 @@ static void choose_mode(enum network_mode mode)
     network.mode = mode;
     if (mode == NETWORK_MANUAL)
         set_focus(network.focus);
-    window_changed(&network.window);
+    page_changed();
 }
 
-static void handle_key(struct window *window, const struct key *key)
+static void handle_key(const struct key *key)
 {
     bool can_type = network.count > 0 && network.mode == NETWORK_MANUAL;
     switch (key->code) {
@@ -466,46 +454,19 @@ static void handle_key(struct window *window, const struct key *key)
         if (can_type)
             field_key(&network.fields[network.focus], key);
     }
-    window_changed(window);
+    page_changed();
 }
 
-/* Let the buttons react to the pointer. Returns whether it is about them. */
-static bool use_buttons(const struct pointer *pointer)
+static void handle_pointer(const struct pointer *pointer)
 {
-    int button = -1;
-    for (int i = 0; i < BUTTON_COUNT && pointer->action != POINTER_LEFT; i++) {
-        if (area_contains(button_area(i), pointer->x, pointer->y))
-            button = i;
-    }
-    bool is_left = pointer->button == BUTTON_LEFT;
-    if (pointer->action == POINTER_PRESSED && is_left)
-        network.used = button;
-    int pressed = pointer->held & BUTTON_LEFT && button == network.used ? button : -1;
-    if (pressed != network.pressed)
-        window_changed(&network.window);
-    network.pressed = pressed;
-    if (pointer->action == POINTER_RELEASED && is_left && network.used >= 0) {
-        int used = network.used;
-        network.used = -1;
-        if (used == button && button == BUTTON_APPLY)
-            apply();
-        else if (used == button)
-            show_settings();
-        return true;
-    }
-    return button >= 0 || network.used >= 0;
-}
-
-static void handle_pointer(struct window *window, const struct pointer *pointer)
-{
-    if (!network.bar.dragging && use_buttons(pointer))
+    if (!network.bar.dragging && buttons_pointer(&buttons, pointer))
         return;
     if (network.count == 0 || pointer->action == POINTER_LEFT)
         return;
     int before = network.bar.position;
     if (network.count > MAX_ROWS && scrollbar_pointer(&network.bar, bar_area(), pointer)) {
         if (network.bar.position != before)
-            window_changed(window);
+            page_changed();
         return;
     }
     if (pointer->action != POINTER_PRESSED || pointer->button != BUTTON_LEFT)
@@ -527,42 +488,27 @@ static void handle_pointer(struct window *window, const struct pointer *pointer)
             choose_mode(NETWORK_MANUAL);
         }
         field_pointer(&network.fields[i], area, pointer);
-        window_changed(window);
+        page_changed();
     }
 }
 
-/* --- The window ------------------------------------------------------------ */
+/* --- The page -------------------------------------------------------------- */
 
-static void closed(struct window *window)
+static void start(void)
 {
-    (void)window;
-    network.is_open = false;
+    network.count = network.bar.total = read_cards(network.cards);
+    network.bar.visible = row_count();
+    show_settings();
 }
 
-static const struct window_type type = {
+const struct page network_page = {
+    .name = "network",
+    .title = "Network",
+    .icon = ICON_NETWORK,
+    .start = start,
+    .height = page_height,
+    .update = refresh,
     .draw = draw,
     .key = handle_key,
     .pointer = handle_pointer,
-    .closed = closed,
 };
-
-int main(int argc, char **argv)
-{
-    (void)argv;
-    if (argc > 1) {
-        fdprintf(STDERR, "usage: network\n");
-        return 2;
-    }
-    gui_start("network");
-    if (show_window("network"))
-        return 0;
-    network.used = network.pressed = -1;
-    network.is_open = true;
-    network.count = network.bar.total = read_cards(network.cards);
-    network.bar.visible = row_count();
-    window_open(&network.window, &type, WIDTH, content_height(), "Network", NULL);
-    window_set_identity(&network.window, "network");
-    show_settings();
-    gui_run(&(struct application){ .update = update });
-    return 0;
-}

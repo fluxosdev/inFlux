@@ -163,6 +163,13 @@ int display_open(struct file **result)
     return vfs_open_inode(&display, O_RDONLY, result); /* if this fails, it releases it */
 }
 
+int display_resize(int64_t width, int64_t height)
+{
+    int error = screen_resize(width, height);
+    input_limit_pointer();
+    return error;
+}
+
 bool display_is(const struct file *file)
 {
     return file->inode == &display;

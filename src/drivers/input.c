@@ -37,6 +37,14 @@ void input_center_pointer(void)
     spin_unlock(&lock, flags);
 }
 
+void input_limit_pointer(void)
+{
+    uint64_t flags = spin_lock(&lock);
+    pointer_x = limit(pointer_x, screen_width());
+    pointer_y = limit(pointer_y, screen_height());
+    spin_unlock(&lock, flags);
+}
+
 void input_mouse_moved(int x, int y, unsigned buttons, int wheel)
 {
     uint64_t flags = spin_lock(&lock);

@@ -11,13 +11,24 @@
 
 /* --- screen.c -------------------------------------------------------------- */
 
+/* In the units of everything that is drawn, which can be more than one pixel large. */
 extern int screen_width, screen_height;
+
+/* The colour behind the windows. */
+extern uint32_t background;
 
 /* The file for events; see display_event(). */
 extern int display;
 
-/* Take the screen. Returns 0 or an error. */
+/* Take the screen, and use the settings that are kept in a file. Returns 0 or an error. */
 int screen_init(void);
+
+/* Use other settings, and draw everything again. Nothing is different if this returns an error. */
+int screen_configure(const struct display_preferences *preferences);
+
+/* Say where the pointer is in pixels, and get that in the units from above. */
+void screen_set_pointer(int x, int y);
+void screen_get_pointer(int *x, int *y);
 
 /* Let the functions of the library draw on the screen, as they usually do here. */
 void draw_on_screen(void);
@@ -37,6 +48,11 @@ void draw_now(void (*draw)(struct area area), void (*cover)(void), void (*uncove
 void picture_save(struct area area, uint32_t *pixels);
 void picture_restore(struct area area, const uint32_t *pixels);
 
+/* --- main.c ---------------------------------------------------------------- */
+
+/* Use other settings for the screen. Returns 0 or an error. */
+int configure(const struct display_preferences *preferences);
+
 /* --- windows.c ------------------------------------------------------------- */
 
 /* Many functions of this are in gui.h. */
@@ -45,6 +61,10 @@ void picture_restore(struct area area, const uint32_t *pixels);
 struct area window_content(const struct window *window);
 
 void windows_draw(struct area area);
+
+/* Move the windows, and make them smaller if possible, until they are on the screen again. */
+void windows_fit(void);
+
 void windows_key(const struct key *key);
 
 /* Returns false if there is no window at this place. */
@@ -116,8 +136,7 @@ void action_terminal(struct window *window);
 void action_browser(struct window *window);
 void action_editor(struct window *window);
 void action_disks(struct window *window);
-void action_network(struct window *window);
-void action_sound(struct window *window);
+void action_settings(struct window *window);
 void action_processes(struct window *window);
 void action_gears(struct window *window);
 void action_install(struct window *window);
@@ -126,6 +145,10 @@ void action_restart(struct window *window);
 
 /* Play the sound for the start of the desktop, unless the user has switched that off. */
 void play_startup_sound(void);
+
+/* If the computer has been started with another resolution to try that, ask whether to keep it. Returns
+ * whether that is so. */
+bool finish_trial(void);
 
 /* --- programs.c ------------------------------------------------------------ */
 

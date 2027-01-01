@@ -1,10 +1,14 @@
 #include "drivers/screen.h"
 
+#include "abi/errno.h"
+#include "drivers/edid.h"
 #include "drivers/font.h"
 #include "drivers/terminal.h"
 #include "kernel/boot.h"
 #include "kernel/panic.h"
+#include "lib/kprintf.h"
 #include "lib/string.h"
+#include "mm/vmm.h"
 #include "proc/mutex.h"
 #include "proc/spinlock.h"
 #include "proc/thread.h"
@@ -24,7 +28,7 @@ static bool changed; /* since the screen was last drawn */
 
 /* Protects the framebuffer, except in a panic, and before there are threads. */
 static struct mutex drawing_mutex;
-static bool taken;
+static bool taken; /* by a program */
 
 static uint8_t *framebuffer;   /* NULL if there is none that can be used */
 static unsigned width, height; /* in pixels */
@@ -46,6 +50,22 @@ static enum {
     DRAW_IN_BACKGROUND,
     DRAW_IN_PANIC,
 } drawing;
+
+/* The resolutions. Programs expect that there is room for their windows, so that the smallest ones
+ * are left out. */
+#define MIN_WIDTH  640
+#define MIN_HEIGHT 480
+
+static struct display_mode modes[BOOT_MAX_MODES];
+static size_t mode_count;
+static struct edid monitor;
+static screen_set_mode *driver; /* NULL if the resolution cannot be changed */
+static uint8_t *driver_memory;  /* the picture, for any resolution */
+static struct {                 /* what the bootloader has set up */
+    uint8_t *framebuffer;
+    struct display_mode mode;
+    uint64_t pitch;
+} first;
 
 /* Convert an 8-bit colour component to the framebuffer's format. */
 static uint32_t convert_component(uint32_t value, struct component format)
@@ -146,6 +166,129 @@ static void draw_in_background(void *argument)
     }
 }
 
+/* --- Resolutions ----------------------------------------------------------- */
+
+static bool same_mode(const struct display_mode *a, const struct display_mode *b)
+{
+    return a->width == b->width && a->height == b->height;
+}
+
+/* Put a resolution in its place in the list, unless it is there already. */
+static void add_mode(const struct display_mode *mode)
+{
+    size_t place = 0;
+    while (place < mode_count &&
+           (modes[place].width < mode->width ||
+            (modes[place].width == mode->width && modes[place].height < mode->height)))
+        place++;
+    if (mode_count == BOOT_MAX_MODES ||
+        (place < mode_count && same_mode(&modes[place], mode)))
+        return;
+    memmove(modes + place + 1, modes + place, (mode_count - place) * sizeof(modes[0]));
+    modes[place] = *mode;
+    mode_count++;
+}
+
+static void find_modes(const struct boot_info *boot)
+{
+    const uint32_t most = 16384; /* as more makes no sense */
+    add_mode(&first.mode); /* also if there are too many */
+    for (size_t i = 0; i < boot->mode_count; i++) {
+        const struct boot_mode *source = &boot->modes[i];
+        if (source->width >= MIN_WIDTH && source->height >= MIN_HEIGHT && source->width <= most &&
+            source->height <= most)
+            add_mode(&(struct display_mode){ (int)source->width, (int)source->height });
+    }
+    _Static_assert(BOOT_EDID_SIZE == EDID_SIZE, "size of what the monitor tells");
+    edid_read(boot->edid, &monitor);
+}
+
+/* These need the mutex, except in a panic. */
+
+static void use_mode(const struct display_mode *mode, uint64_t new_pitch, uint8_t *memory)
+{
+    framebuffer = memory;
+    width = (unsigned)mode->width;
+    height = (unsigned)mode->height;
+    pitch = new_pitch;
+}
+
+static void restore_mode(void)
+{
+    if (width == (unsigned)first.mode.width && height == (unsigned)first.mode.height)
+        return;
+    driver(&first.mode, first.pitch); /* it has worked before */
+    use_mode(&first.mode, first.pitch, first.framebuffer);
+}
+
+void screen_add_driver(screen_set_mode *set_mode, uint64_t address, uint64_t size)
+{
+    /* Only use as much of the memory as it takes, as there can be a lot. */
+    size_t count = 0;
+    uint64_t needed = 0;
+    for (size_t i = 0; i < mode_count; i++) {
+        uint64_t picture = (uint64_t)modes[i].width * (uint64_t)modes[i].height * sizeof(uint32_t);
+        if (picture > size && !same_mode(&modes[i], &first.mode))
+            continue;
+        modes[count++] = modes[i];
+        if (picture > needed)
+            needed = picture;
+    }
+    mode_count = count;
+    driver_memory = vmm_map_picture(address, needed);
+    if (!driver_memory) {
+        kprintf("screen: out of memory, so the resolution stays as it is\n");
+        return;
+    }
+    driver = set_mode;
+}
+
+void screen_get_status(struct display_status *status)
+{
+    memset(status, 0, sizeof(*status));
+    mutex_lock(&drawing_mutex);
+    status->now = (struct display_mode){ (int)width, (int)height };
+    status->first = first.mode;
+    status->best = monitor.best;
+    status->can_change = driver != NULL;
+    strcpy(status->monitor, monitor.name);
+    mutex_unlock(&drawing_mutex);
+}
+
+bool screen_get_mode(uint64_t index, struct display_mode *mode)
+{
+    if (!framebuffer || index >= mode_count)
+        return false;
+    *mode = modes[index];
+    return true;
+}
+
+int screen_resize(int64_t new_width, int64_t new_height)
+{
+    const struct display_mode *mode = NULL;
+    for (size_t i = 0; i < mode_count; i++) {
+        if (modes[i].width == new_width && modes[i].height == new_height)
+            mode = &modes[i];
+    }
+    if (!driver)
+        return -ENOSYS;
+    if (!mode)
+        return -EINVAL;
+
+    int error = 0;
+    bool is_first = same_mode(mode, &first.mode);
+    uint64_t new_pitch = is_first ? first.pitch : (uint64_t)mode->width * sizeof(uint32_t);
+    mutex_lock(&drawing_mutex);
+    if (driver(mode, new_pitch)) {
+        use_mode(mode, new_pitch, is_first ? first.framebuffer : driver_memory);
+    } else {
+        driver(&(struct display_mode){ (int)width, (int)height }, pitch);
+        error = -EIO;
+    }
+    mutex_unlock(&drawing_mutex);
+    return error;
+}
+
 /* --- Interface ------------------------------------------------------------- */
 
 static void set_up_framebuffer(const struct boot_info *boot)
@@ -161,6 +304,10 @@ static void set_up_framebuffer(const struct boot_info *boot)
     width = (unsigned)boot->framebuffer.width;
     height = (unsigned)boot->framebuffer.height;
     pitch = boot->framebuffer.pitch;
+    first.framebuffer = framebuffer;
+    first.mode = (struct display_mode){ (int)width, (int)height };
+    first.pitch = pitch;
+    find_modes(boot);
     red = (struct component){ boot->framebuffer.red_mask_size, boot->framebuffer.red_mask_shift };
     green = (struct component){ boot->framebuffer.green_mask_size,
                                 boot->framebuffer.green_mask_shift };
@@ -200,6 +347,7 @@ void screen_start(void)
 void screen_enter_panic(void)
 {
     drawing = DRAW_IN_PANIC;
+    restore_mode();
     terminal_reset(&terminal);
     start_drawing(); /* drawing may have been interrupted at any point */
 }
@@ -255,6 +403,7 @@ void screen_give_back(void)
 {
     mutex_lock(&drawing_mutex);
     taken = false;
+    restore_mode();
     start_drawing();
     __atomic_store_n(&changed, true, __ATOMIC_RELEASE);
     mutex_unlock(&drawing_mutex);
@@ -264,9 +413,11 @@ void screen_draw(unsigned x, unsigned y, const uint32_t *colours, unsigned count
 {
     mutex_lock(&drawing_mutex);
     volatile uint32_t *pixels = pixels_at(x, y);
-    if (taken && same_format) {
+    if (!taken || y >= height || x > width || count > width - x) {
+        /* There is nothing to draw on. */
+    } else if (same_format) {
         memcpy((void *)pixels, colours, count * sizeof(*colours));
-    } else if (taken) {
+    } else {
         for (unsigned i = 0; i < count; i++)
             pixels[i] = convert(colours[i]);
     }

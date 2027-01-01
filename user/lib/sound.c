@@ -1,4 +1,4 @@
-#include <network.h>
+#include <preferences.h>
 #include <sound.h>
 
 /* start.asm */
@@ -21,39 +21,17 @@ int configure_sound(const struct sound_settings *settings)
 
 /* --- Preferences ----------------------------------------------------------- */
 
-/* A text file with one of them on each line, such as volume=75. The others are 0 or 1. */
+/* The volume is in percent, and the others are 0 or 1. */
 #define PREFERENCES "/etc/sound.conf"
-
-/* Read the value from a line if it is the one with this name. */
-static void take_value(const char *line, const char *name, uint32_t max, uint32_t *value)
-{
-    size_t length = strlen(name);
-    if (strncmp(line, name, length) == 0 && line[length] == '=')
-        parse_number(line + length + 1, max, value);
-}
 
 void load_sound_preferences(struct sound_preferences *preferences)
 {
     uint32_t volume = SOUND_USUAL_VOLUME, muted = 0, startup = 1;
-    char text[256];
-    int64_t length = 0;
-    int fd = open(PREFERENCES, O_RDONLY);
-    if (fd >= 0) {
-        length = read(fd, text, sizeof(text) - 1);
-        close(fd);
-    }
-    text[length > 0 ? length : 0] = '\0';
-    for (char *line = text; *line;) {
-        char *end = line;
-        while (*end && *end != '\n')
-            end++;
-        char *next = *end ? end + 1 : end;
-        *end = '\0';
-        take_value(line, "volume", SOUND_MAX_VOLUME, &volume);
-        take_value(line, "muted", 1, &muted);
-        take_value(line, "startup", 1, &startup);
-        line = next;
-    }
+    char text[PREFERENCES_SIZE];
+    load_preferences(PREFERENCES, text);
+    take_preference(text, "volume", SOUND_MAX_VOLUME, &volume);
+    take_preference(text, "muted", 1, &muted);
+    take_preference(text, "startup", 1, &startup);
     *preferences = (struct sound_preferences){
         .settings = { .volume = (int)volume, .is_muted = (int)muted },
         .has_startup_sound = startup,
@@ -62,14 +40,9 @@ void load_sound_preferences(struct sound_preferences *preferences)
 
 int save_sound_preferences(const struct sound_preferences *preferences)
 {
-    char text[64];
-    int length = snprintf(text, sizeof(text), "volume=%d\nmuted=%d\nstartup=%d\n",
-                          preferences->settings.volume, preferences->settings.is_muted,
-                          preferences->has_startup_sound);
-    int fd = open(PREFERENCES, O_WRONLY | O_CREAT | O_TRUNC);
-    if (fd < 0)
-        return fd;
-    int error = write_all(fd, text, (size_t)length);
-    int close_error = close(fd);
-    return error ? error : close_error;
+    char text[PREFERENCES_SIZE];
+    snprintf(text, sizeof(text), "volume=%d\nmuted=%d\nstartup=%d\n",
+             preferences->settings.volume, preferences->settings.is_muted,
+             preferences->has_startup_sound);
+    return save_preferences(PREFERENCES, text);
 }

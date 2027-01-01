@@ -87,6 +87,16 @@ static void copy_memmap(struct boot_info *info)
         info->memmap[i] = *memmap->entries[i];
 }
 
+static void copy_modes(struct boot_info *info, const struct limine_framebuffer *source)
+{
+    for (uint64_t i = 0; i < source->mode_count && info->mode_count < BOOT_MAX_MODES; i++) {
+        const struct limine_video_mode *mode = source->modes[i];
+        if (mode->bpp == 32 && mode->memory_model == LIMINE_FRAMEBUFFER_RGB)
+            info->modes[info->mode_count++] =
+                (struct boot_mode){ (uint32_t)mode->width, (uint32_t)mode->height };
+    }
+}
+
 static void copy_framebuffer(struct boot_info *info)
 {
     const struct limine_framebuffer_response *response = framebuffer_request.response;
@@ -106,6 +116,10 @@ static void copy_framebuffer(struct boot_info *info)
     info->framebuffer.green_mask_shift = source->green_mask_shift;
     info->framebuffer.blue_mask_size = source->blue_mask_size;
     info->framebuffer.blue_mask_shift = source->blue_mask_shift;
+    if (response->revision >= 1)
+        copy_modes(info, source);
+    if (source->edid && source->edid_size >= sizeof(info->edid))
+        __builtin_memcpy(info->edid, source->edid, sizeof(info->edid));
 }
 
 void boot_info_init(struct boot_info *info)

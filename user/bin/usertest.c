@@ -1,4 +1,5 @@
 #include <abi/gpu.h>
+#include <display.h>
 #include <http.h>
 #include <network.h>
 #include <sound.h>
@@ -350,7 +351,7 @@ static void test_flags(void)
 
 static bool file_contains(const char *path, const char *text)
 {
-    char buffer[128];
+    char buffer[1024];
     int fd = open(path, O_RDONLY);
     CHECK(fd >= 0);
     int64_t count = read(fd, buffer, sizeof(buffer));
@@ -1475,6 +1476,198 @@ static void test_connections(int display)
     CHECK(read(own, scratch, 1) == 0 && close(own) == 0 && desktop_connect() == -ENODEV);
 }
 
+static bool is_now(struct display_mode mode)
+{
+    struct display_status status;
+    CHECK(display_status(&status) == 0);
+    return is_same_mode(status.now, mode);
+}
+
+/* Draw all of the screen, and one pixel too much. */
+static void draw_with(int display, struct display_mode mode, const uint32_t *colours)
+{
+    struct display_area all = { 0, 0, mode.width, mode.height }, wrong = all;
+    CHECK(display_draw(display, colours, &all) == 0);
+    wrong.width++;
+    CHECK(display_draw(display, colours, &wrong) == -EINVAL);
+    wrong = all;
+    wrong.height++;
+    CHECK(display_draw(display, colours, &wrong) == -EINVAL);
+}
+
+/* Go through the resolutions, if they can be changed. Returns whether that is so. */
+static bool test_resolutions(int display)
+{
+    struct display_status status;
+    struct display_mode mode, largest = { 0, 0 };
+    CHECK(display_status(&status) == 0 && is_mode(status.first) && is_now(status.first));
+    CHECK(display_status(UNMAPPED) == -EFAULT && display_status(KERNEL_ADDRESS) == -EFAULT);
+    CHECK(display_mode(0, UNMAPPED) == -EFAULT && display_mode(0, KERNEL_ADDRESS) == -EFAULT);
+    CHECK(strlen(status.monitor) < sizeof(status.monitor));
+    CHECK(display_resize(99, status.first.width, status.first.height) == -EBADF);
+    CHECK(display_resize(STDOUT, status.first.width, status.first.height) == -EINVAL);
+
+    unsigned count = 0;
+    bool has_first = false;
+    while (display_mode(count, &mode) == 1) {
+        CHECK(mode.width > largest.width ||
+              (mode.width == largest.width && mode.height > largest.height));
+        has_first |= is_same_mode(mode, status.first);
+        largest = mode;
+        count++;
+    }
+    CHECK(has_first && display_mode(count, &mode) == 0 && display_mode(UINT32_MAX, &mode) == 0);
+    if (!status.can_change) {
+        CHECK(display_resize(display, status.first.width, status.first.height) == -ENOSYS);
+        return false;
+    }
+
+    size_t size = 0;
+    for (unsigned i = 0; display_mode(i, &mode) == 1; i++) {
+        size_t needed = (size_t)(mode.width + 1) * (size_t)(mode.height + 1) * sizeof(uint32_t);
+        if (needed > size)
+            size = needed;
+    }
+    uint32_t *colours = malloc(size);
+    CHECK(colours);
+    memset(colours, 0xAA, size);
+    for (unsigned i = 0; display_mode(i, &mode) == 1; i++) {
+        CHECK(display_resize(display, mode.width, mode.height) == 0 && is_now(mode));
+        draw_with(display, mode, colours);
+    }
+    free(colours);
+
+    /* What is not in the list changes nothing. */
+    CHECK(display_resize(display, largest.width + 1, largest.height) == -EINVAL);
+    CHECK(display_resize(display, 0, 0) == -EINVAL && display_resize(display, -1, -1) == -EINVAL);
+    CHECK(system_call(SYS_DISPLAY_RESIZE, (uint64_t)display,
+                      (uint64_t)largest.width | 1ull << 32, (uint64_t)largest.height, 0) ==
+          -EINVAL);
+    CHECK(is_now(largest));
+    return true;
+}
+
+static void write_text(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC);
+    CHECK(fd >= 0 && write_all(fd, text, strlen(text)) == 0 && close(fd) == 0);
+}
+
+static bool is_mode_of(struct display_mode mode, int width, int height)
+{
+    return mode.width == width && mode.height == height;
+}
+
+/* The file in which the settings are kept. */
+static void test_display_preferences(void)
+{
+    struct display_preferences before, now;
+    load_display_preferences(&before);
+    now = (struct display_preferences){ { 1280, 1024 }, 2, 0x0A0B0C, { 16384, 1 } };
+    CHECK(save_display_preferences(&now) == 0);
+    memset(&now, 0, sizeof(now));
+    load_display_preferences(&now);
+    CHECK(is_mode_of(now.mode, 1280, 1024) && now.scale == 2 && now.background == 0x0A0B0C);
+    CHECK(is_mode_of(now.trial, 16384, 1));
+
+    /* Without a resolution, there is no line for it, and the last one of several counts. */
+    now.mode = now.trial = (struct display_mode){ 0, 0 };
+    CHECK(save_display_preferences(&now) == 0);
+    CHECK(file_contains("/etc/display.conf", "scale=2\nbackground=0a0b0c\n"));
+    write_text("/etc/display.conf", "scale=2\nscale=3\n\nbackground=FfFfFf\nresolution=800x600");
+    load_display_preferences(&now);
+    CHECK(now.scale == 3 && now.background == 0xFFFFFF && is_mode_of(now.mode, 800, 600));
+    CHECK(!is_mode(now.trial));
+
+    static const char *const nonsense[] = {
+        "", "scale=0\nbackground=12345\nresolution=800\ntrial=x600",
+        "scale=4\nbackground=1234567\nresolution=800x\ntrial=800x600x32",
+        "scale=-1\nbackground=12345g\nresolution=16385x600\ntrial=-800x600",
+        "scale=\nbackground=\nresolution=\ntrial=", "scale=2 \n background=000000\nresolution",
+        "scale=4294967298\nresolution=0x0\ntrial=800X600",
+    };
+    for (size_t i = 0; i < sizeof(nonsense) / sizeof(nonsense[0]); i++) {
+        write_text("/etc/display.conf", nonsense[i]);
+        load_display_preferences(&now);
+        CHECK(now.scale == 1 && now.background == USUAL_BACKGROUND);
+        CHECK(!is_mode(now.mode) && !is_mode(now.trial));
+    }
+    CHECK(remove("/etc/display.conf") == 0);
+    load_display_preferences(&now);
+    CHECK(now.scale == 1 && now.background == USUAL_BACKGROUND && !is_mode(now.mode));
+    CHECK(save_display_preferences(&before) == 0);
+
+    CHECK(usable_scale((struct display_mode){ 1280, 960 }, 2) == 2);
+    CHECK(usable_scale((struct display_mode){ 1279, 960 }, 2) == 1);
+    CHECK(usable_scale((struct display_mode){ 1280, 959 }, 3) == 1);
+    CHECK(usable_scale((struct display_mode){ 1920, 1440 }, 99) == 3);
+    CHECK(usable_scale((struct display_mode){ 320, 200 }, -1) == 1);
+}
+
+#define BOOT_SETTINGS "/boot/limine/limine.conf"
+
+static bool is_boot_mode(int width, int height)
+{
+    struct display_mode mode;
+    return get_boot_mode(&mode) == 0 && is_mode_of(mode, width, height);
+}
+
+static bool starts_from_disk(void)
+{
+    static struct disk_info disk;
+    for (unsigned i = 0; disk_info(i, &disk) == 1; i++) {
+        if (strcmp(disk.path, "/") == 0)
+            return true;
+    }
+    return false;
+}
+
+/* The settings of the boot loader. This leaves those alone that are needed for the next start. */
+static void test_boot_settings(void)
+{
+    static char before[1024];
+    int fd = starts_from_disk() ? -1 : open(BOOT_SETTINGS, O_RDONLY);
+    if (fd < 0) {
+        printf("usertest: settings of the boot loader left out\n");
+        return;
+    }
+    int64_t length = read(fd, before, sizeof(before) - 1);
+    CHECK(length > 0 && close(fd) == 0);
+    before[length] = '\0';
+
+    /* Afterwards, everything is as it was. */
+    CHECK(is_boot_mode(0, 0) && set_boot_mode((struct display_mode){ 1024, 768 }) == 0);
+    CHECK(is_boot_mode(1024, 768) && set_boot_mode((struct display_mode){ 800, 600 }) == 0);
+    CHECK(is_boot_mode(800, 600) && set_boot_mode((struct display_mode){ 0, 0 }) == 0);
+    CHECK(is_boot_mode(0, 0) && file_contains(BOOT_SETTINGS, before));
+
+    /* Only the first entry for inFlux is changed. */
+    write_text(BOOT_SETTINGS, "resolution: 1x1x32\n/Other\n    protocol: efi\n    resolution: 2x2\n"
+                              "/inFlux\n  RESOLUTION : 640x480x32\n  Protocol: limine\n  path: a\n"
+                              "  resolution: 3x3\n/inFlux\n    protocol: limine\n");
+    CHECK(is_boot_mode(3, 3) && set_boot_mode((struct display_mode){ 800, 600 }) == 0);
+    CHECK(file_contains(BOOT_SETTINGS,
+                        "resolution: 1x1x32\n/Other\n    protocol: efi\n    resolution: 2x2\n"
+                        "/inFlux\n  Protocol: limine\n    resolution: 800x600x32\n  path: a\n"
+                        "/inFlux\n    protocol: limine\n"));
+
+    /* The last line may have no end. */
+    write_text(BOOT_SETTINGS, "/inFlux\nprotocol: limine");
+    CHECK(set_boot_mode((struct display_mode){ 800, 600 }) == 0 && is_boot_mode(800, 600));
+    CHECK(file_contains(BOOT_SETTINGS, "/inFlux\nprotocol: limine\n    resolution: 800x600x32\n"));
+
+    /* Without an entry for inFlux, nothing is changed. */
+    struct display_mode mode;
+    write_text(BOOT_SETTINGS, "timeout: 1\nprotocol: limine\n/Other\n    protocol: efi\n");
+    CHECK(get_boot_mode(&mode) == -EINVAL);
+    CHECK(set_boot_mode((struct display_mode){ 800, 600 }) == -EINVAL);
+    CHECK(file_contains(BOOT_SETTINGS, "timeout: 1\nprotocol: limine\n/Other\n    protocol: efi\n"));
+    CHECK(open("/boot/limine/limine.new", O_RDONLY) == -ENOENT);
+    CHECK(remove(BOOT_SETTINGS) == 0 && get_boot_mode(&mode) == -ENOENT);
+    CHECK(set_boot_mode((struct display_mode){ 800, 600 }) == -ENOENT);
+    write_text(BOOT_SETTINGS, before);
+}
+
 static void test_display(void)
 {
     struct display_info info;
@@ -1509,9 +1702,16 @@ static void test_display(void)
     uint64_t before = uptime();
     CHECK(display_event(fd, &event, 20) == 1 || uptime() - before >= 20);
 
+    /* This closes the display, and whoever opens it next gets the first resolution again. */
+    bool can_change = test_resolutions(fd);
     test_connections(fd);
-    CHECK(power(77) == -EINVAL);
-    printf("usertest: display ok\n");
+    CHECK(power(77) == -EINVAL && is_now((struct display_mode){ info.width, info.height }));
+    struct display_info again;
+    CHECK((fd = display_open(&again)) >= 0 && close(fd) == 0);
+    CHECK(again.width == info.width && again.height == info.height);
+    test_display_preferences();
+    test_boot_settings();
+    printf("usertest: display ok%s\n", can_change ? "" : ", with only one resolution");
 }
 
 /* --- The clock ----------------------------------------------------------- */

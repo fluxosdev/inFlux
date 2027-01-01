@@ -186,23 +186,41 @@ void window_set_identity(struct window *window, const char *identity)
     send_text(MESSAGE_IDENTITY, window, identity);
 }
 
-bool show_window(const char *identity)
+/* Send a message that gets an answer, and wait for that. */
+static int ask(struct message *question, const void *data, size_t length)
 {
     struct queued **end = &queue;
     while (*end)
         end = &(*end)->next;
-    send_text(MESSAGE_SHOW, NULL, identity);
+    send(question, data, length);
     for (;;) {
         struct message message;
         receive(&message);
         if (message.type == MESSAGE_ANSWER)
-            return message.yes;
+            return message.answer;
         *end = malloc(sizeof(**end));
         if (!*end)
             continue; /* there will be more serious problems than that */
         **end = (struct queued){ .message = message };
         end = &(*end)->next;
     }
+}
+
+bool show_window_part(const char *identity, int part)
+{
+    struct message message = { .type = MESSAGE_SHOW, .part = part };
+    return ask(&message, identity, strlen(identity));
+}
+
+bool show_window(const char *identity)
+{
+    return show_window_part(identity, -1);
+}
+
+int desktop_configure(const struct display_preferences *preferences)
+{
+    struct message message = { .type = MESSAGE_CONFIGURE, .preferences = *preferences };
+    return ask(&message, NULL, 0);
 }
 
 void window_menu(struct window *window, int x, int y, const struct menu_item items[], int count)
@@ -358,6 +376,10 @@ static void handle_message(const struct message *message)
     case MESSAGE_CHOICE:
         handle_choice(window, message->choice);
         break;
+    case MESSAGE_ASKED:
+        if (window->type->asked && !find_owned(window))
+            window->type->asked(window, message->part);
+        break;
     default:
         break;
     }
@@ -393,6 +415,16 @@ void gui_start(const char *program)
     desktop_id = message.process;
 }
 
+/* A window can close itself meanwhile, or open another one. */
+static void tick_windows(void)
+{
+    for (struct window *window = windows, *below; window; window = below) {
+        below = window->below;
+        if (window->type->tick)
+            window->type->tick(window);
+    }
+}
+
 void gui_run(const struct application *application)
 {
     uint64_t next_update = uptime() + UPDATE_INTERVAL, next_frame = 0;
@@ -401,6 +433,7 @@ void gui_run(const struct application *application)
         if (now >= next_update) {
             if (application->update && windows)
                 application->update();
+            tick_windows();
             next_update = now + UPDATE_INTERVAL;
         }
         if (application->frame && windows && now >= next_frame) {

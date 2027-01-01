@@ -40,3 +40,7 @@ void vmm_free_with_tables(struct address_space *space, uint64_t virt, uint64_t s
 /* Make the registers of a device accessible to the kernel, for ever. Returns NULL if memory is
  * exhausted. */
 volatile void *vmm_map_device(uint64_t phys, uint64_t size);
+
+/* The same for the memory of a graphics card, where the order of what is written does not matter,
+ * so that it is faster. */
+void *vmm_map_picture(uint64_t phys, uint64_t size);

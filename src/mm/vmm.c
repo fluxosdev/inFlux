@@ -179,7 +179,7 @@ void vmm_free_with_tables(struct address_space *space, uint64_t virt, uint64_t s
     }
 }
 
-volatile void *vmm_map_device(uint64_t phys, uint64_t size)
+static void *map_device(uint64_t phys, uint64_t size, unsigned caching)
 {
     static uint64_t next = KERNEL_DEVICES_BASE;
     uint64_t start = align_down(phys, PAGE_SIZE);
@@ -189,8 +189,18 @@ volatile void *vmm_map_device(uint64_t phys, uint64_t size)
         return NULL;
     for (uint64_t offset = 0; offset < length; offset += PAGE_SIZE) {
         if (!map_page(&kernel_space, virt + offset, start + offset,
-                      PAGE_WRITE | PAGE_NOEXEC | PAGE_UNCACHED))
+                      PAGE_WRITE | PAGE_NOEXEC | caching))
             return NULL;
     }
-    return (volatile void *)(virt + (phys - start));
+    return (void *)(virt + (phys - start));
+}
+
+volatile void *vmm_map_device(uint64_t phys, uint64_t size)
+{
+    return map_device(phys, size, PAGE_UNCACHED);
+}
+
+void *vmm_map_picture(uint64_t phys, uint64_t size)
+{
+    return map_device(phys, size, PAGE_WRITE_COMBINING);
 }

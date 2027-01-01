@@ -4,11 +4,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "abi/display.h"
+
 struct boot_info;
 
 /*
  * The screen, which is the framebuffer that the bootloader has set up. It shows a text terminal
- * for the output of the kernel, see terminal.h, unless a program has taken it to draw on it.
+ * for the output of the kernel, see terminal.h, unless a program has taken it to draw on it. Only
+ * then can it have another resolution, if there is a driver for that.
  *
  * Without a framebuffer the terminal still keeps track of what is written, but shows nothing.
  */
@@ -39,10 +42,28 @@ unsigned screen_height(void);
  * none. */
 void screen_find_memory(uint64_t *address, uint64_t *size);
 
-/* Stop showing the text, or show it again. */
+void screen_get_status(struct display_status *status);
+
+/* The resolutions that the screen can have, from the smallest to the largest. Returns false if there
+ * is none with this index. */
+bool screen_get_mode(uint64_t index, struct display_mode *mode);
+
+/* How a driver sets a resolution, where a row of the picture takes `pitch` bytes. It can be called
+ * in a panic, so it must not wait for anything. Returns false if that does not work. */
+typedef bool screen_set_mode(const struct display_mode *mode, uint64_t pitch);
+
+/* A driver has found the graphics card that shows the picture, and can change its resolution. The
+ * picture starts at the beginning of its memory, which has this size. */
+void screen_add_driver(screen_set_mode *set_mode, uint64_t address, uint64_t size);
+
+/* Change the resolution to one of those above, for the program that has taken the screen. Returns 0, -EINVAL if it
+ * is none of them, -ENOSYS if there is no driver, or -EIO if the card does not do it. */
+int screen_resize(int64_t width, int64_t height);
+
+/* Stop showing the text, or show it again, in the first resolution. */
 void screen_take(void);
 void screen_give_back(void);
 
-/* Draw a part of a row, while the screen is taken. The colours are 0xRRGGBB, and it has to be
- * within the screen. */
+/* Draw a part of a row, while the screen is taken. The colours are 0xRRGGBB. Nothing happens if it is
+ * not within the screen, as somebody may just have changed the resolution. */
 void screen_draw(unsigned x, unsigned y, const uint32_t *colours, unsigned count);

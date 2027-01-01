@@ -178,7 +178,7 @@ static void draw_from(const struct window *window, struct area area)
 {
     if (!window) {
         draw_within(area, 0, 0);
-        fill(area.x, area.y, area.width, area.height, COLOUR_DESKTOP);
+        fill(area.x, area.y, area.width, area.height, background);
         return;
     }
     if (!covers(window->frame, area))
@@ -414,6 +414,24 @@ static void fit_to_screen(struct window *window)
         frame.height = limit_size(dock_area().y, type->min_height, type->max_height, type->step_y,
                                   2 * BORDER + TITLE_HEIGHT);
     set_frame(window, frame);
+}
+
+void windows_fit(void)
+{
+    for (struct window *window = top; window; window = window->below) {
+        if (window->type->resized)
+            fit_to_screen(window);
+        struct area frame = window->frame;
+        if (frame.x + frame.width > screen_width)
+            frame.x = screen_width - frame.width;
+        if (frame.y + frame.height > dock_area().y)
+            frame.y = dock_area().y - frame.height;
+        if (frame.x < 0)
+            frame.x = 0;
+        if (frame.y < 0)
+            frame.y = 0;
+        set_frame(window, frame);
+    }
 }
 
 static void resize_by(struct window *window, int x, int y)

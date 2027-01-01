@@ -227,10 +227,13 @@ static bool is_double_click(const struct pointer *pointer, uint64_t time)
 static void handle_pointer(const struct event *event)
 {
     static unsigned held;
-    struct pointer pointer = { .x = event->x, .y = event->y, .held = held };
-    if (event->x != pointer_x || event->y != pointer_y) {
-        pointer_x = event->x;
-        pointer_y = event->y;
+    int x, y;
+    screen_set_pointer(event->x, event->y);
+    screen_get_pointer(&x, &y);
+    struct pointer pointer = { .x = x, .y = y, .held = held };
+    if (x != pointer_x || y != pointer_y) {
+        pointer_x = x;
+        pointer_y = y;
         pointer.action = POINTER_MOVED;
         send_pointer(&pointer);
     }
@@ -251,6 +254,17 @@ static void handle_pointer(const struct event *event)
         pointer.wheel = event->wheel;
         send_pointer(&pointer);
     }
+}
+
+int configure(const struct display_preferences *preferences)
+{
+    int error = screen_configure(preferences);
+    if (error)
+        return error;
+    menu_close();
+    windows_fit();
+    screen_get_pointer(&pointer_x, &pointer_y);
+    return 0;
 }
 
 /* --- Everything ------------------------------------------------------------ */
@@ -290,10 +304,9 @@ int main(void)
                  error == -ENODEV ? "there is none" : error_text(error));
         return 1;
     }
-    pointer_x = screen_width / 2;
-    pointer_y = screen_height / 2;
-    draw_later((struct area){ 0, 0, screen_width, screen_height });
-    action_terminal(NULL);
+    screen_get_pointer(&pointer_x, &pointer_y);
+    if (!finish_trial()) /* a terminal could open above the question */
+        action_terminal(NULL);
     play_startup_sound();
 
     uint64_t next_look = 0;

@@ -153,16 +153,26 @@ itself.
 **Install inFlux**, in the menu of the dock, puts inFlux on a hard disk or USB stick, so that it
 starts without the CD and keeps your files. See [below](#installing).
 
-**Network**, in the menu of the dock, shows the network cards and where they have their addresses
-from. That can be the network itself (DHCP), or you type them in, or switch the card off. Nothing
-changes before a click on *Apply*, and *Revert* goes back to what is used now. The network mask can
-also be a number of bits, such as 24. A restart brings back what it was at first.
+**Settings**, in the menu of the dock, has a list on the left with these pages. Page Up and Page Down
+go through them.
 
-**Sound**, in the menu of the dock, changes the volume, also with the arrow keys and the mouse
-wheel, or M to mute it, and switches the sound at the start of the desktop on or off. You can hear a
-change at once in what is being played. It also lists the outputs of the sound card, and most cards
-can tell whether something is plugged in there. If inFlux is [installed](#installing), it keeps
-these settings, and otherwise they are only valid until the next restart.
+*Display* changes the [resolution](#the-resolution) of the screen, the size in which everything is
+drawn, which is for screens with very small pixels, and the colour of the desktop. *Double* and
+*Triple* can only be chosen if windows still have enough room then, which takes 1280 x 960 or
+1920 x 1440 pixels.
+
+*Network* shows the network cards and where they have their addresses from. That can be the network
+itself (DHCP), or you type them in, or switch the card off. Nothing changes before a click on
+*Apply*, and *Revert* goes back to what is used now. The network mask can also be a number of bits,
+such as 24. A restart brings back what it was at first.
+
+*Sound* changes the volume, also with the arrow keys and the mouse wheel, or M to mute it, and
+switches the sound at the start of the desktop on or off. You can hear a change at once in what is
+being played. It also lists the outputs of the sound card, and most cards can tell whether something
+is plugged in there.
+
+If inFlux is [installed](#installing), it keeps the settings for the display and the sound, and
+otherwise they are only valid until the next restart.
 
 **The task manager**, in the menu of the dock, lists all processes, with the time of the processor
 and the memory that they use, and shows both for the whole computer. A click on the title of a
@@ -179,11 +189,30 @@ In a terminal, `top` shows the same list. The keys `c`, `m`, `t`, `n` and `i` so
 memory, time, name and number, and `q` quits.
 
 The programs with windows are also commands: `files [directory]`, `editor [file]`, `browser [address
-or file]`, `disks`, `network`, `sound`, `gears`, `installer`, `terminal` and `taskmanager`. With `&`
-at the end, as in `editor notes &`, the shell does not wait for them.
+or file]`, `settings [display | network | sound]`, `disks`, `gears`, `installer`, `terminal` and
+`taskmanager`. With `&` at the end, as in `editor notes &`, the shell does not wait for them.
 
 To get just a shell on the whole screen, choose *inFlux (text mode)* in the boot menu. That also
 happens if there is no screen that the desktop can draw on. Then QEMU's terminal shows all output.
+
+### The resolution
+
+At first, the boot loader chooses the resolution that the monitor is made for, if it can. How it can
+be changed depends on the graphics card:
+
+- With the standard card of QEMU, *Apply* changes it at once. Then there is a question whether to
+  keep it, and without an answer within 15 seconds, the old one comes back.
+- With all others, so also on real computers, only the boot loader can change it. Therefore inFlux has
+  to be [installed](#installing), and the computer has to be restarted. The desktop then asks whether
+  to keep the new resolution. Until you click on *Keep*, this is only a trial: if you cannot see
+  anything, switch the computer off and on again, and the old one is back.
+
+To choose a resolution without installing inFlux, press E in the boot menu, add a line such as
+`resolution: 1280x720x32`, and start with F10. This is valid for one start. If the firmware of the
+computer does not offer this resolution, the boot loader takes another one.
+
+The settings are in `/etc/display.conf`, and the resolution for the boot loader is in
+`/boot/limine/limine.conf`. The text mode always uses what the boot loader has chosen.
 
 ## Disks
 
@@ -303,7 +332,7 @@ index.html: 577 B, 563.4 KiB/s
 
 | Command | What it does |
 | --- | --- |
-| `ifconfig` | show the network cards and their addresses, as the window *Network* does |
+| `ifconfig` | show the network cards and their addresses, as the page *Network* of the settings does |
 | `ifconfig eth0 10.0.2.20/24 gateway 10.0.2.2 dns 10.0.2.3` | choose the addresses yourself |
 | `ifconfig eth0 dhcp` | get them from the network again |
 | `ifconfig eth0 off` | do not use this card |
@@ -372,8 +401,8 @@ most have, also those with processors from AMD. The sound comes out of the jacks
 headphones, and out of built-in speakers unless headphones are plugged in, but not over HDMI,
 DisplayPort or USB. `dmesg | grep hda` shows what inFlux has found.
 
-The window [*Sound*](#desktop) has the volume, which is 75 % at first. Each percent is 0.4 dB,
-and 100 % leaves the sound as it is in the file. The settings are in `/etc/sound.conf`.
+The page *Sound* of the [settings](#desktop) has the volume, which is 75 % at first. Each percent is
+0.4 dB, and 100 % leaves the sound as it is in the file. The settings are in `/etc/sound.conf`.
 
 To have another startup sound, replace `initramfs/usr/share/sounds/startup.wav`. If inFlux is
 [installed](#installing), you can do that in there, with the file `/usr/share/sounds/startup.wav`.
@@ -415,7 +444,7 @@ These commands show whether it works:
 
 **Programs and files**
 - Programs are ELF files that run in ring 3, each in its own address space, and talk to the
-  kernel through 67 system calls
+  kernel through 70 system calls
 - Each has its own floating-point registers (x87 and SSE), which the kernel itself does not use
 - New processes are started with `spawn` instead of `fork` and `exec`
 - A virtual file system with files and directories in memory, filled from an archive at boot, or on
@@ -427,8 +456,10 @@ These commands show whether it works:
 - Each window belongs to a process of its own, which draws the content and sends it to the desktop.
   If one crashes or hangs, the others go on
 - Windows that can be moved, resized and overlap, a dock, a clock, terminals, a file manager, a
-  window for disks, others for the network and the sound, a text editor, a web browser and a task
-  manager
+  window for disks, another one for the settings of the display, the network and the sound, a text
+  editor, a web browser and a task manager
+- Changing the resolution, at once or with the boot loader, and drawing everything two or three times
+  as large
 - The kernel gives the desktop the screen, passes on keys and the mouse, carries the messages
   between it and the programs, and does the work of a terminal. Mice can be PS/2 or USB ones
 
@@ -505,7 +536,8 @@ These commands show whether it works:
 - FAT12 and FAT16, and creating extended and logical partitions
 - Selecting text in a terminal, and choosing several files at once in the file manager
 - Recording, several programs that play sound at once, and other sound cards
-- Other graphics cards, programs for the card (shaders), and changing the resolution of the screen
+- Other graphics cards, programs for the card (shaders), and changing the resolution on real computers
+  without a restart
 - USB sound and so on, controllers older than USB 3 (EHCI, OHCI, UHCI), and noticing that a card is
   put into a card reader that is already plugged in
 - Showing when a file was changed

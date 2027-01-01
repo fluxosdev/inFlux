@@ -36,14 +36,9 @@ void action_disks(struct window *window)
     start(window, "disks");
 }
 
-void action_network(struct window *window)
+void action_settings(struct window *window)
 {
-    start(window, "network");
-}
-
-void action_sound(struct window *window)
-{
-    start(window, "sound");
+    start(window, "settings");
 }
 
 void action_processes(struct window *window)
@@ -70,6 +65,17 @@ void play_startup_sound(void)
     /* Without a sound card this ends with a message that nobody sees. */
     char *const arguments[] = { "play", "/usr/share/sounds/startup.wav", NULL };
     launch(NULL, arguments);
+}
+
+bool finish_trial(void)
+{
+    struct display_preferences preferences;
+    load_display_preferences(&preferences);
+    if (!is_mode(preferences.trial))
+        return false;
+    char *const arguments[] = { "settings", "--finish-trial", NULL };
+    launch(NULL, arguments);
+    return true;
 }
 
 static void use_power(enum power_action action)

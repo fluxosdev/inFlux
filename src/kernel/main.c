@@ -11,6 +11,7 @@
 #include "arch/x86_64/usermode.h"
 #include "drivers/ahci.h"
 #include "drivers/block.h"
+#include "drivers/bochs.h"
 #include "drivers/console.h"
 #include "drivers/hda/hda.h"
 #include "drivers/ide.h"
@@ -69,6 +70,7 @@ static void unpack_root(void)
 static void find_devices(void)
 {
     pci_init();
+    bochs_init();
     ide_init();
     ahci_init();
     nvme_init();

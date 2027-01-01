@@ -6,6 +6,8 @@
 #include <limine.h>
 
 #define BOOT_MAX_MEMMAP_ENTRIES 256
+#define BOOT_MAX_MODES          128
+#define BOOT_EDID_SIZE          128
 
 /* What the bootloader told us. This is a full copy: nothing in it points into
  * bootloader-reclaimable memory. */
@@ -41,6 +43,15 @@ struct boot_info {
         uint8_t green_mask_size, green_mask_shift;
         uint8_t blue_mask_size, blue_mask_shift;
     } framebuffer;
+
+    /* The resolutions that the firmware offers with 32 bits per pixel. Some can be there twice. */
+    struct boot_mode {
+        uint32_t width, height;
+    } modes[BOOT_MAX_MODES];
+    size_t mode_count;
+
+    /* What the monitor says about itself, or all zero; see drivers/edid.h. */
+    uint8_t edid[BOOT_EDID_SIZE];
 };
 
 /* Collect the bootloader's responses. Panics if a required one is missing. */

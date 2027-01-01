@@ -19,7 +19,10 @@ enum message_type {
     MESSAGE_MODIFIED,
     MESSAGE_DRAW,     /* followed by the colours of the area */
     MESSAGE_MENU,     /* followed by a structure for each item */
-    MESSAGE_SHOW,     /* followed by an identity; it is the only one that gets an answer */
+
+    /* These get an answer. The first one is followed by an identity. */
+    MESSAGE_SHOW,
+    MESSAGE_CONFIGURE,
 
     /* From the desktop to a program */
     MESSAGE_HELLO, /* the first one */
@@ -29,6 +32,7 @@ enum message_type {
     MESSAGE_POINTER,
     MESSAGE_CLOSING, /* the user wants to close the window, but the program decides */
     MESSAGE_CHOICE,  /* from the last menu */
+    MESSAGE_ASKED,   /* somebody wants to see this part of the window */
     MESSAGE_ANSWER,
 
     /* In both directions */
@@ -63,9 +67,12 @@ struct message {
             char text[EVENT_TEXT_SIZE];
         } key;
         struct pointer pointer;
+        struct display_preferences preferences; /* MESSAGE_CONFIGURE */
         int process; /* MESSAGE_HELLO */
         int choice;
-        int yes; /* MESSAGE_MODIFIED, MESSAGE_ACTIVE and MESSAGE_ANSWER */
+        int part;   /* MESSAGE_SHOW, where it is negative if that does not matter, and MESSAGE_ASKED */
+        int yes;    /* MESSAGE_MODIFIED and MESSAGE_ACTIVE */
+        int answer; /* to MESSAGE_SHOW whether there is such a window, or else 0 or an error */
     };
 };
 

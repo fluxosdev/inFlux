@@ -5,7 +5,8 @@
 /*
  * The screen, for a program that draws on all of it. While it has the display open, the kernel does
  * not show its own text there, and whatever is typed or done with the mouse becomes an event for
- * this program. The pointer starts in the middle.
+ * this program. The pointer starts in the middle. If the program changes the resolution, that lasts
+ * until it closes the display.
  *
  * Other programs can have windows there too. They get a file with SYS_DESKTOP_CONNECT, and the
  * program with the display another one with SYS_DESKTOP_ACCEPT. What is written to one of them is
@@ -15,6 +16,20 @@
 
 struct display_info {
     int width, height; /* in pixels */
+};
+
+/* For SYS_DISPLAY_MODE: a resolution that the screen can have. */
+struct display_mode {
+    int width, height;
+};
+
+/* For SYS_DISPLAY_STATUS. Like the one above, it can be used by every program. */
+struct display_status {
+    struct display_mode now;
+    struct display_mode first; /* what the boot loader has chosen */
+    struct display_mode best;  /* the one that the monitor is made for, or 0 if it does not tell */
+    int can_change;            /* SYS_DISPLAY_RESIZE works with this graphics card */
+    char monitor[16];          /* its name, or empty */
 };
 
 /* A part of the screen. */

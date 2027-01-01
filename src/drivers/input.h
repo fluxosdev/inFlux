@@ -19,6 +19,9 @@ void input_mouse_moved(int x, int y, unsigned buttons, int wheel);
 /* Put the pointer in the middle of the screen, where it is when the display is opened. */
 void input_center_pointer(void);
 
+/* The screen may have become smaller, so the pointer may have to move to its edge. */
+void input_limit_pointer(void);
+
 /* A device that knows its position, such as a tablet, has been moved there. The coordinates go up
  * to INPUT_POSITION_MAX at the right and at the bottom. */
 #define INPUT_POSITION_MAX 0xFFFF

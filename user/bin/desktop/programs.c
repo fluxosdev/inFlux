@@ -301,13 +301,20 @@ static struct remote *find_identity(const char *identity)
     return NULL;
 }
 
-static void show(const struct program *program, const char *identity)
+static void answer(const struct program *program, int answer)
+{
+    send(program, &(struct message){ .type = MESSAGE_ANSWER, .answer = answer });
+}
+
+static void show(const struct program *program, const char *identity, int part)
 {
     struct remote *found = find_identity(identity);
-    if (found)
+    if (found) {
         window_raise(&found->window);
-    struct message message = { .type = MESSAGE_ANSWER, .yes = found != NULL };
-    send(program, &message);
+        if (part >= 0)
+            send_to(found, &(struct message){ .type = MESSAGE_ASKED, .part = part });
+    }
+    answer(program, found != NULL);
 }
 
 static void announce_clipboard(const struct program *source)
@@ -327,7 +334,10 @@ static bool handle_message(struct program *program, const struct message *messag
     case MESSAGE_OPEN:
         return open_window(program, message, data);
     case MESSAGE_SHOW:
-        show(program, data);
+        show(program, data, message->part);
+        return true;
+    case MESSAGE_CONFIGURE:
+        answer(program, configure(&message->preferences));
         return true;
     case MESSAGE_CLIPBOARD:
         announce_clipboard(program);

@@ -1,21 +1,15 @@
-#include <gui.h>
+#include "settings.h"
+
 #include <sound.h>
 
 /*
- * A window for the settings of the sound: sound
- *
- * It shows the sound card with its outputs, and the volume. Changes can be heard at once, and are
- * kept for the next start in a file; see user/lib/sound.c. There is only one such window.
+ * The page for the sound. It shows the sound card with its outputs, and the volume. Changes can be
+ * heard at once, and are kept for the next start in a file; see user/lib/sound.c.
  */
 
-#define MARGIN        10
-#define WIDTH         380
-#define LINE_HEIGHT   18
 #define SLIDER_X      70
 #define PERCENT_WIDTH 48
 #define SWITCH_HEIGHT 24
-#define BUTTON_WIDTH  84
-#define BUTTON_HEIGHT 26
 #define KEY_STEP      5 /* percent, for keys and the wheel */
 
 /* From the top. */
@@ -27,16 +21,13 @@ static const char *const switch_names[SWITCH_COUNT] = {
 };
 
 static struct {
-    struct window window;
-    bool is_open;
     bool has_card;
-    bool is_kept; /* inFlux runs from a disk, and not from the CD, so files are still there later */
+    bool is_kept; /* after a restart */
     struct sound_info card;
     struct sound_preferences preferences;
     bool is_changed; /* the preferences have not been saved yet */
     struct slider slider;
     bool is_testing;
-    bool is_used, is_pressed; /* the button */
 } sound;
 
 /* --- Places ---------------------------------------------------------------- */
@@ -45,43 +36,38 @@ static struct area card_area(void)
 {
     int lines = 1 + (sound.has_card ? sound.card.output_count : 0);
     int height = lines * LINE_HEIGHT + 2 * MARGIN;
-    return (struct area){ 0, 0, WIDTH, height < 52 ? 52 : height };
+    return (struct area){ 0, 0, PAGE_WIDTH,
+                          height < MIN_HEADER_HEIGHT ? MIN_HEADER_HEIGHT : height };
 }
 
 static struct area slider_area(void)
 {
     return (struct area){ SLIDER_X, card_area().height + MARGIN + 4,
-                          WIDTH - SLIDER_X - PERCENT_WIDTH - MARGIN, SLIDER_HEIGHT };
+                          PAGE_WIDTH - SLIDER_X - PERCENT_WIDTH - MARGIN, SLIDER_HEIGHT };
 }
 
 static struct area switch_area(int index)
 {
     return (struct area){ MARGIN,
                           slider_area().y + SLIDER_HEIGHT + MARGIN + 4 + index * SWITCH_HEIGHT,
-                          WIDTH - 2 * MARGIN, SWITCH_HEIGHT };
+                          PAGE_WIDTH - 2 * MARGIN, SWITCH_HEIGHT };
 }
 
-static struct area button_area(void)
+static struct area button_area(int button)
 {
+    (void)button;
     struct area last = switch_area(SWITCH_COUNT - 1);
-    return (struct area){ WIDTH - MARGIN - BUTTON_WIDTH, last.y + last.height + MARGIN,
+    return (struct area){ PAGE_WIDTH - MARGIN - BUTTON_WIDTH, last.y + last.height + MARGIN,
                           BUTTON_WIDTH, BUTTON_HEIGHT };
 }
 
-static int content_height(void)
+static int page_height(void)
 {
-    struct area button = button_area();
+    struct area button = button_area(0);
     return button.y + button.height + MARGIN;
 }
 
 /* --- The settings ---------------------------------------------------------- */
-
-static void complain_about(const char *what, int error)
-{
-    char message[128];
-    snprintf(message, sizeof(message), "%s: %s.", what, error_text(error));
-    dialog_error(sound.is_open ? &sound.window : NULL, message);
-}
 
 static void save(void)
 {
@@ -103,13 +89,11 @@ static void refresh(void)
     sound.preferences.settings = card.settings;
     if (!sound.slider.dragging)
         sound.slider.value = card.settings.volume;
-    window_changed(&sound.window);
+    page_changed();
 }
 
 static void update(void)
 {
-    if (!sound.is_open)
-        return;
     refresh();
     if (!sound.slider.dragging)
         save();
@@ -149,7 +133,7 @@ static void use_switch(int index)
     } else {
         sound.preferences.has_startup_sound = !sound.preferences.has_startup_sound;
         sound.is_changed = true;
-        window_changed(&sound.window);
+        page_changed();
     }
     save();
 }
@@ -159,29 +143,33 @@ static void tested(struct window *window, const char *errors)
     sound.is_testing = false;
     if (!window)
         return;
-    window_changed(window);
+    page_changed();
     if (errors[0])
         dialog_error(window, errors);
 }
 
-static void test(void)
+static void test(int button)
 {
+    (void)button;
     if (!sound.has_card || sound.is_testing)
         return;
     char *const arguments[] = { "play", "/usr/share/sounds/startup.wav", NULL };
-    int error = task_start(arguments, &sound.window, tested);
+    int error = task_start(arguments, settings_window(), tested);
     sound.is_testing = !error;
-    window_changed(&sound.window);
+    page_changed();
     if (error)
         complain_about("The sound cannot be played", error);
 }
 
-/* --- Drawing --------------------------------------------------------------- */
+static struct buttons buttons = {
+    .count = 1,
+    .area = button_area,
+    .clicked = test,
+    .used = -1,
+    .pressed = -1,
+};
 
-static void draw_line(const struct font *font, int x, int y, const char *text, uint32_t colour)
-{
-    draw_text(font, x, y, text, strlen(text), colour);
-}
+/* --- Drawing --------------------------------------------------------------- */
 
 static void draw_output(int index, int x, int y)
 {
@@ -211,7 +199,7 @@ static void draw_output(int index, int x, int y)
     bool is_built_in = kind == SOUND_SPEAKER && state == SOUND_OUTPUT_READY;
     snprintf(text, sizeof(text), "%s%s%s", kinds[kind], suffix,
              is_built_in ? ": built in" : states[state]);
-    draw_line(&font_regular, x, y, text,
+    draw_line(&font_regular, x, y, text, PAGE_WIDTH - x - MARGIN,
               state == SOUND_OUTPUT_EMPTY || state == SOUND_OUTPUT_OFF ? COLOUR_SHADE
                                                                        : COLOUR_TEXT);
 }
@@ -219,63 +207,56 @@ static void draw_output(int index, int x, int y)
 static void draw_card(void)
 {
     struct area area = card_area();
-    int x = 56, y = MARGIN;
-    fill(area.x, area.y, area.width, area.height, COLOUR_PAPER);
-    draw_sunken(area.x, area.y, area.width, area.height);
-    draw_icon(ICON_SOUND, ICON_LARGE, 12, 10, sound.has_card);
+    int x = HEADER_TEXT_X, y = MARGIN, width = PAGE_WIDTH - x - MARGIN;
+    draw_header(area.height, ICON_SOUND, sound.has_card);
     if (!sound.has_card) {
         draw_line(&font_regular, x, (area.height - TEXT_HEIGHT) / 2, "There is no sound card.",
-                  COLOUR_TEXT);
+                  width, COLOUR_TEXT);
         return;
     }
     const char *maker = sound.card.maker[0] ? sound.card.maker : "Sound chip";
     char number[16];
     snprintf(number, sizeof(number), "%04x:%04x", sound.card.chip >> 16,
              sound.card.chip & 0xFFFF);
-    draw_line(&font_bold, x, y, maker, COLOUR_TEXT);
-    draw_line(&font_regular, x + text_width(&font_bold, maker, strlen(maker)) + 10, y, number,
-              COLOUR_TEXT);
+    int maker_width = text_width(&font_bold, maker, strlen(maker)) + 10;
+    draw_line(&font_bold, x, y, maker, width, COLOUR_TEXT);
+    draw_line(&font_regular, x + maker_width, y, number, width - maker_width, COLOUR_TEXT);
     for (int i = 0; i < sound.card.output_count; i++)
         draw_output(i, x, y + (i + 1) * LINE_HEIGHT);
 }
 
-static void draw(struct window *window, int width, int height)
+static void draw(void)
 {
-    (void)window;
-    fill(0, 0, width, height, COLOUR_FACE);
     draw_card();
 
-    struct area slider = slider_area(), button = button_area();
+    struct area slider = slider_area(), button = button_area(0);
     int text_y = slider.y + (slider.height - TEXT_HEIGHT) / 2;
-    draw_line(&font_regular, MARGIN, text_y, "Volume:", sound.has_card ? COLOUR_TEXT
-                                                                       : COLOUR_SHADE);
+    draw_line(&font_regular, MARGIN, text_y, "Volume:", SLIDER_X - MARGIN,
+              sound.has_card ? COLOUR_TEXT : COLOUR_SHADE);
     slider_draw(&sound.slider, slider, sound.has_card);
     if (sound.has_card) {
         char percent[16];
         snprintf(percent, sizeof(percent), "%d %%", sound.slider.value);
         draw_line(&font_regular,
-                  WIDTH - MARGIN - text_width(&font_regular, percent, strlen(percent)), text_y,
-                  percent, sound.card.settings.is_muted ? COLOUR_SHADE : COLOUR_TEXT);
+                  PAGE_WIDTH - MARGIN - text_width(&font_regular, percent, strlen(percent)),
+                  text_y, percent, PERCENT_WIDTH,
+                  sound.card.settings.is_muted ? COLOUR_SHADE : COLOUR_TEXT);
     }
     for (int i = 0; i < SWITCH_COUNT; i++) {
         struct area area = switch_area(i);
         checkbox_draw(area.x, area.y, switch_names[i], is_on(i), sound.has_card);
     }
-    if (sound.has_card && !sound.is_kept) {
-        draw_line(&font_regular, MARGIN, button.y - 2,
-                  "inFlux is not installed, so a restart brings", COLOUR_TEXT);
-        draw_line(&font_regular, MARGIN, button.y - 2 + TEXT_HEIGHT, "back the usual settings.",
-                  COLOUR_TEXT);
-    }
-    button_draw(button, "Test", true, sound.is_pressed && !sound.is_testing,
+    if (sound.has_card && !sound.is_kept)
+        draw_note(button.y - 2, "inFlux is not installed, so a restart brings back the usual "
+                  "settings.", button.x - 2 * MARGIN, 2);
+    button_draw(button, "Test", true, buttons.pressed == 0 && !sound.is_testing,
                 sound.has_card && !sound.is_testing);
 }
 
 /* --- Input ----------------------------------------------------------------- */
 
-static void handle_key(struct window *window, const struct key *key)
+static void handle_key(const struct key *key)
 {
-    (void)window;
     if (!sound.has_card)
         return;
     int volume = sound.card.settings.volume;
@@ -299,39 +280,18 @@ static void handle_key(struct window *window, const struct key *key)
         use_switch(SWITCH_MUTE);
         break;
     case KEY_ENTER:
-        test();
+        test(0);
         break;
     }
 }
 
-/* Let the button react to the pointer. Returns whether it is about that. */
-static bool use_button(const struct pointer *pointer)
+static void handle_pointer(const struct pointer *pointer)
 {
-    bool is_there = pointer->action != POINTER_LEFT &&
-                    area_contains(button_area(), pointer->x, pointer->y);
-    bool is_left = pointer->button == BUTTON_LEFT;
-    if (pointer->action == POINTER_PRESSED && is_left)
-        sound.is_used = is_there;
-    bool is_pressed = pointer->held & BUTTON_LEFT && sound.is_used && is_there;
-    if (is_pressed != sound.is_pressed)
-        window_changed(&sound.window);
-    sound.is_pressed = is_pressed;
-    if (pointer->action == POINTER_RELEASED && is_left && sound.is_used) {
-        sound.is_used = false;
-        if (is_there)
-            test();
-        return true;
-    }
-    return sound.is_used;
-}
-
-static void handle_pointer(struct window *window, const struct pointer *pointer)
-{
-    if (!sound.has_card || (!sound.slider.dragging && use_button(pointer)))
+    if (!sound.has_card || (!sound.slider.dragging && buttons_pointer(&buttons, pointer)))
         return;
     if (slider_pointer(&sound.slider, slider_area(), pointer)) {
         set_volume(sound.slider.value);
-        window_changed(window);
+        page_changed();
         if (!sound.slider.dragging)
             save();
         return;
@@ -346,42 +306,10 @@ static void handle_pointer(struct window *window, const struct pointer *pointer)
     }
 }
 
-/* --- The window ------------------------------------------------------------ */
+/* --- The page -------------------------------------------------------------- */
 
-static void closed(struct window *window)
+static void start(void)
 {
-    (void)window;
-    sound.is_open = false;
-    save();
-}
-
-static const struct window_type type = {
-    .draw = draw,
-    .key = handle_key,
-    .pointer = handle_pointer,
-    .closed = closed,
-};
-
-static bool is_installed(void)
-{
-    static struct disk_info disk;
-    for (unsigned i = 0; disk_info(i, &disk) == 1; i++) {
-        if (strcmp(disk.path, "/") == 0)
-            return true;
-    }
-    return false;
-}
-
-int main(int argc, char **argv)
-{
-    (void)argv;
-    if (argc > 1) {
-        fdprintf(STDERR, "usage: sound\n");
-        return 2;
-    }
-    gui_start("sound");
-    if (show_window("sound"))
-        return 0;
     load_sound_preferences(&sound.preferences);
     sound.has_card = sound_info(&sound.card) == 0;
     sound.is_kept = is_installed();
@@ -389,9 +317,17 @@ int main(int argc, char **argv)
         sound.preferences.settings = sound.card.settings;
     sound.slider = (struct slider){ .max = SOUND_MAX_VOLUME,
                                     .value = sound.preferences.settings.volume };
-    sound.is_open = true;
-    window_open(&sound.window, &type, WIDTH, content_height(), "Sound", NULL);
-    window_set_identity(&sound.window, "sound");
-    gui_run(&(struct application){ .update = update });
-    return 0;
 }
+
+const struct page sound_page = {
+    .name = "sound",
+    .title = "Sound",
+    .icon = ICON_SOUND,
+    .start = start,
+    .height = page_height,
+    .update = update,
+    .draw = draw,
+    .key = handle_key,
+    .pointer = handle_pointer,
+    .leave = save,
+};

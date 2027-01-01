@@ -19,6 +19,9 @@ int display_open(struct file **result);
 /* Whether an open file is the display. */
 bool display_is(const struct file *file);
 
+/* Change the resolution for the program that has it open; see screen_resize(). */
+int display_resize(int64_t width, int64_t height);
+
 /* Wait for the next event until timer_ticks() reaches `tick`. Returns 1, 0 if there is none, or
  * -EINTR if the process is being killed. */
 int display_get_event(struct event *event, uint64_t tick);

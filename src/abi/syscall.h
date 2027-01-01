@@ -113,6 +113,12 @@ enum syscall_number {
     SYS_GPU_DRAW,    /* (int fd, const struct gpu_draw *draws, unsigned draw_count,
                       *  const struct gpu_vertex *vertices, unsigned vertex_count) */
     SYS_GPU_READ,    /* (int fd, uint32_t *colours), 0xAARRGGBB row by row from the top */
+
+    /* See display.h. The last one only takes what the second one gives, and nothing is left of the
+     * picture then. It fails with -ENOSYS if the resolution cannot be changed. */
+    SYS_DISPLAY_STATUS, /* (struct display_status *status) */
+    SYS_DISPLAY_MODE,   /* (unsigned index, struct display_mode *mode) -> 1, or 0 if none */
+    SYS_DISPLAY_RESIZE, /* (int fd, int width, int height) */
 };
 
 /* Enough for some keys. */

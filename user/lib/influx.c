@@ -231,6 +231,22 @@ int display_draw(int fd, const uint32_t *colours, const struct display_area *are
     return (int)system_call(SYS_DISPLAY_DRAW, (uint64_t)fd, (uint64_t)colours, (uint64_t)area, 0);
 }
 
+int display_status(struct display_status *status)
+{
+    return (int)system_call(SYS_DISPLAY_STATUS, (uint64_t)status, 0, 0, 0);
+}
+
+int display_mode(unsigned index, struct display_mode *mode)
+{
+    return (int)system_call(SYS_DISPLAY_MODE, index, (uint64_t)mode, 0, 0);
+}
+
+int display_resize(int fd, int width, int height)
+{
+    return (int)system_call(SYS_DISPLAY_RESIZE, (uint64_t)fd, (uint64_t)width, (uint64_t)height,
+                            0);
+}
+
 int display_event(int fd, struct event *event, int64_t timeout)
 {
     return (int)system_call(SYS_DISPLAY_EVENT, (uint64_t)fd, (uint64_t)event, (uint64_t)timeout,

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <influx.h>
+#include <display.h>
 
 /*
  * The library for programs with windows, which is in user/gui. The desktop is a program that has
@@ -14,7 +14,6 @@
 
 /* --- draw.c ---------------------------------------------------------------- */
 
-#define COLOUR_DESKTOP   0x005555
 #define COLOUR_FACE      0xC0C0C0 /* windows, buttons and menus */
 #define COLOUR_LIGHT     0xFFFFFF /* their edges that face the light, at the top left */
 #define COLOUR_SHADE     0x808080 /* the other edges */
@@ -143,6 +142,8 @@ enum icon_name {
     ICON_MONITOR,
     ICON_NETWORK,
     ICON_SOUND,
+    ICON_DISPLAY,
+    ICON_SETTINGS,
     ICON_GEARS,
     ICON_REMOVABLE,
     ICON_DISC,
@@ -232,6 +233,12 @@ struct window_type {
     /* The window is not there any more, so its memory can be freed. */
     void (*closed)(struct window *window);
 
+    /* These two are not for windows of the desktop itself. Another program has asked for this part
+     * of the window with show_window_part(). */
+    void (*asked)(struct window *window, int part);
+    /* Called once a second. */
+    void (*tick)(struct window *window);
+
     int min_width, min_height; /* of the content, with which it is exactly right */
     int max_width, max_height; /* or 0 if there is no limit */
     int step_x, step_y;        /* and what has to be added to that at once, if not 0 */
@@ -297,6 +304,14 @@ void window_set_identity(struct window *window, const char *identity);
 /* Bring a window to the top that some program has given this identity. Returns whether there is
  * one. */
 bool show_window(const char *identity);
+
+/* The same for a window that consists of several parts, one of which is to be shown. What the numbers
+ * mean is up to that program. */
+bool show_window_part(const char *identity, int part);
+
+/* Have the desktop use these settings from now on. It does not store them. Nothing has changed if
+ * this returns an error, which is from display_resize(), or -ENOMEM. */
+int desktop_configure(const struct display_preferences *preferences);
 
 #define MAX_APPLICATION_FILES 4
 
@@ -445,6 +460,12 @@ void dialog_ask(struct window *owner, const char *title, const char *message, co
  * chooses "Cancel". */
 void dialog_ask_to_save(struct window *owner, const char *message,
                         void (*answered)(struct window *owner, bool save));
+
+/* Ask whether to keep a change that may have made the screen unreadable. The answer is no if there is
+ * none within some seconds, unless these are 0. The Enter key does nothing, as it may not have been
+ * meant for this. */
+void dialog_ask_to_keep(struct window *owner, const char *title, const char *message, int seconds,
+                        void (*answered)(struct window *owner, bool keep));
 
 /* Tell the user that something went wrong. The owner can be NULL. */
 void dialog_error(struct window *owner, const char *message);

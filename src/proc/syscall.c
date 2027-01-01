@@ -624,6 +624,29 @@ static int64_t sys_display_draw(uint64_t fd, uint64_t user_colours, uint64_t use
     return error;
 }
 
+static int64_t sys_display_status(uint64_t user_status)
+{
+    if (!screen_width())
+        return -ENODEV;
+    struct display_status status;
+    screen_get_status(&status);
+    return copy_to_user(user_status, &status, sizeof(status)) ? 0 : -EFAULT;
+}
+
+static int64_t sys_display_mode(uint64_t index, uint64_t user_mode)
+{
+    struct display_mode mode;
+    if (!screen_get_mode(index, &mode))
+        return 0;
+    return copy_to_user(user_mode, &mode, sizeof(mode)) ? 1 : -EFAULT;
+}
+
+static int64_t sys_display_resize(uint64_t fd, uint64_t width, uint64_t height)
+{
+    int error = check_display(fd);
+    return error ? error : display_resize((int64_t)width, (int64_t)height);
+}
+
 static int64_t sys_display_event(uint64_t fd, uint64_t user_event, uint64_t timeout)
 {
     int error = check_display(fd);
@@ -1259,6 +1282,12 @@ static int64_t dispatch(uint64_t number, const uint64_t *arguments)
                             arguments[4]);
     case SYS_GPU_READ:
         return sys_gpu_read(arguments[0], arguments[1]);
+    case SYS_DISPLAY_STATUS:
+        return sys_display_status(arguments[0]);
+    case SYS_DISPLAY_MODE:
+        return sys_display_mode(arguments[0], arguments[1]);
+    case SYS_DISPLAY_RESIZE:
+        return sys_display_resize(arguments[0], arguments[1], arguments[2]);
     default:
         return -ENOSYS;
     }

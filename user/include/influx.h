@@ -159,6 +159,14 @@ int display_open(struct display_info *info);
 int display_draw(int fd, const uint32_t *colours, const struct display_area *area);
 int display_event(int fd, struct event *event, int64_t timeout);
 
+/* Describe the screen, and the resolutions that it can have, from the smallest to the largest and
+ * counted from 0. The second one returns 1, or 0 if there are no more. With the last one, whoever
+ * has the display open can change to one of these, which fails with -ENOSYS if the graphics card
+ * only has the resolution from the start of the computer. */
+int display_status(struct display_status *status);
+int display_mode(unsigned index, struct display_mode *mode);
+int display_resize(int fd, int width, int height);
+
 /* Get a file to talk to the program that has the screen, or to one that has done this, if there is
  * one. See abi/display.h. For windows, gui.h does all of that. */
 int desktop_connect(void);
