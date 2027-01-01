@@ -181,6 +181,9 @@ table gets one (GPT), which erases it. A new partition has to be formatted befor
 There is always a question before anything is erased. What is plugged in or unplugged appears by
 itself.
 
+**About This PC**, at the top of the menu of the dock, shows the processor, memory, screen, disks,
+network and sound of the computer, and how long it has been running.
+
 **Install inFlux**, in the menu of the dock, puts inFlux on a hard disk or USB stick, so that it
 starts without the CD and keeps your files. See [below](#installing).
 

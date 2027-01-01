@@ -51,6 +51,11 @@ void action_processes(struct window *window)
     start(window, "taskmanager");
 }
 
+void action_about(struct window *window)
+{
+    start(window, "about");
+}
+
 void action_gears(struct window *window)
 {
     start(window, "gears");

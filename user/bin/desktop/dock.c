@@ -12,7 +12,8 @@
 #define TILE_STEP (TILE_SIZE - 1)
 
 static const struct menu_item menu[] = {
-    { "File Manager", ICON_FILES, action_files, false, false },
+    { "About This PC", ICON_LOGO, action_about, false, false },
+    { "File Manager", ICON_FILES, action_files, false, true },
     { "Terminal", ICON_TERMINAL, action_terminal, false, false },
     { "Web Browser", ICON_BROWSER, action_browser, false, false },
     { "Text Editor", ICON_EDIT, action_editor, false, false },
