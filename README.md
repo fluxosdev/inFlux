@@ -670,7 +670,7 @@ own licenses:
   Adobe and Digital Equipment Corporation, also under the terms at the top of the file.
 - The fonts for web pages in `initramfs/usr/share/fonts` are Times, Helvetica and Courier from the
   X Window System, by the same, under the terms in the `README` there.
-- The icons in `initramfs/usr/share/icons`, except for the inFlux logo, the bookmarks and Paint,
+- The icons in `initramfs/usr/share/icons`, except for the inFlux logo and the bookmarks,
   are from the Tango Desktop Project, which has released them into the
   [public domain](https://commons.wikimedia.org/wiki/Tango_icons).
 - The wallpaper, `initramfs/usr/share/wallpapers/bamboo.jpg`, is a photo by
