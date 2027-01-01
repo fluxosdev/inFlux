@@ -2,11 +2,15 @@
 
 /* --- The menu of the desktop ----------------------------------------------- */
 
+static void action_display_settings(struct window *window)
+{
+    char *const arguments[] = { "settings", "display", NULL };
+    launch(window, arguments);
+}
+
 static const struct menu_item menu[] = {
-    { "Terminal", ICON_TERMINAL, action_terminal, false, false },
-    { "Files", ICON_FILES, action_files, false, false },
-    { "Shut Down", ICON_SHUT_DOWN, action_shut_down, false, true },
-    { "Restart", ICON_RESTART, action_restart, false, false },
+    { "Display Settings", ICON_SETTINGS, action_display_settings, false, false },
+    { "Task Manager", ICON_MONITOR, action_processes, false, false },
 };
 
 /* --- The pointer ----------------------------------------------------------- */
