@@ -1,4 +1,4 @@
-#include "browser.h"
+#include <picture_file.h>
 
 /* What the readers of picture files have in common. This is done by the process that gets the file,
  * so that the window does not stand still, and a broken file can do no harm. */

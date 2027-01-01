@@ -14,7 +14,7 @@
 /* In the units of everything that is drawn, which can be more than one pixel large. */
 extern int screen_width, screen_height;
 
-/* The colour behind the windows. */
+/* The colour behind the windows, where there is no wallpaper. */
 extern uint32_t background;
 
 /* The file for events; see display_event(). */
@@ -47,6 +47,22 @@ void draw_now(void (*draw)(struct area area), void (*cover)(void), void (*uncove
  * put them back there. */
 void picture_save(struct area area, uint32_t *pixels);
 void picture_restore(struct area area, const uint32_t *pixels);
+
+/* --- wallpaper.c ----------------------------------------------------------- */
+
+/* Start to load the wallpaper in the size of the screen, unless it is there already, or remove it.
+ * The caller has to draw everything again. */
+void wallpaper_configure(bool wanted);
+
+/* The file from which the wallpaper is just coming, or -1, and read what there is. */
+int wallpaper_file(void);
+void wallpaper_read(void);
+
+/* Draw what is behind all windows: the wallpaper or the colour. */
+void wallpaper_draw(struct area area);
+
+/* The main function of the process that loads it. It gets the size of the screen. */
+int wallpaper_send(const char *across, const char *down);
 
 /* --- main.c ---------------------------------------------------------------- */
 

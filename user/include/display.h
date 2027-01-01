@@ -14,8 +14,9 @@
 struct display_preferences {
     struct display_mode mode; /* or 0 to keep what the computer starts with */
     int scale;                /* everything is drawn this many times as large */
-    uint32_t background;      /* the colour of the desktop */
+    uint32_t background;      /* the colour of the desktop, where there is no wallpaper */
     struct display_mode trial; /* see below; 0 if there is none */
+    bool has_wallpaper;
 };
 
 /* What is missing in the file, or makes no sense, gets its usual value. */

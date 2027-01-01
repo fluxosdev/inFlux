@@ -1,6 +1,7 @@
 #pragma once
 
 #include <gui.h>
+#include <picture_file.h>
 #include <http.h>
 
 /*
@@ -14,17 +15,13 @@
  *   style.c     finds out which rules apply to which elements, and so what those look like
  *   boxes.c     makes boxes for the elements that can be seen
  *   layout.c    decides where the boxes go, with lines.c for text, tables.c, flex.c and grid.c
- *   picture.c   finds out which pictures are needed, which decode.c, png.c and jpeg.c read
+ *   picture.c   finds out which pictures are needed, which the library in user/picture reads
  *   paint.c     draws what can be seen of them, and finds out what is at a position
  *
  * controls.c is about the fields and buttons in forms, and main.c about the window.
  */
 
 /* --- memory.c -------------------------------------------------------------- */
-
-/* Get memory from malloc(), but only if enough is left for all other programs. Returns NULL if not.
- * With `is_optional`, more has to be left, as pages can do without. */
-void *memory_get(size_t size, bool is_optional);
 
 /* Something for a time, whose size is not known before. It is kept to be used again. */
 struct scratch {
@@ -744,41 +741,6 @@ bool pictures_drop(struct page *page, int distance);
 /* Keep its size for the next time that a page has it. */
 void picture_remember(const struct picture *picture);
 void pictures_free(struct page *page);
-
-/* --- decode.c, png.c and jpeg.c -------------------------------------------- */
-
-/* Pictures that are larger are only kept with less detail. */
-#define MAX_PIXELS (4 << 20)
-
-/* A picture that has been read from a file. */
-struct decoded {
-    int width, height;
-    int stored_width, stored_height, factor; /* as in struct picture */
-    bool is_opaque;
-};
-
-/* Something that takes a picture row by row, and makes it smaller. */
-struct sink {
-    struct decoded picture;
-    uint32_t *pixels;
-    uint32_t *sums;  /* four for each pixel of a row that is being put together */
-    int row;         /* the next one */
-    int orientation; /* how to turn it at the end, as in EXIF: from 1 to 8, or 0 */
-    bool lacks_memory;
-};
-
-/* Read a PNG or JPEG file. `width` and `height` are how large it will be shown, or 0 if that is not
- * known. Returns NULL, or what is wrong. If a file ends too early, the rest is transparent. */
-const char *picture_decode(const uint8_t *data, size_t length, int width, int height,
-                           struct sink *sink);
-
-/* For the two kinds of files. The first one is called as soon as the size is known, and returns
- * false if there is not enough memory. The second one takes colours as in struct picture. */
-bool sink_start(struct sink *sink, int width, int height);
-void sink_row(struct sink *sink, const uint32_t *row);
-
-const char *png_decode(const uint8_t *data, size_t length, struct sink *sink);
-const char *jpeg_decode(const uint8_t *data, size_t length, struct sink *sink);
 
 /* --- controls.c ------------------------------------------------------------ */
 

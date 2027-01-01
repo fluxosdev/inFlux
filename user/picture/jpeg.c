@@ -1,4 +1,4 @@
-#include "browser.h"
+#include <picture_file.h>
 
 /*
  * Reading JPEG files: https://www.w3.org/Graphics/JPEG/itu-t81.pdf. A picture consists of up to

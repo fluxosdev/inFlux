@@ -1,4 +1,4 @@
-#include "browser.h"
+#include <picture_file.h>
 
 /* Reading PNG files: https://www.w3.org/TR/png-3/. Their data is compressed as in RFC 1951. */
 

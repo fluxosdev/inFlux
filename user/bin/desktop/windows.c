@@ -177,8 +177,7 @@ static bool covers(struct area outer, struct area inner)
 static void draw_from(const struct window *window, struct area area)
 {
     if (!window) {
-        draw_within(area, 0, 0);
-        fill(area.x, area.y, area.width, area.height, background);
+        wallpaper_draw(area);
         return;
     }
     if (!covers(window->frame, area))

@@ -157,9 +157,12 @@ starts without the CD and keeps your files. See [below](#installing).
 go through them.
 
 *Display* changes the [resolution](#the-resolution) of the screen, the size in which everything is
-drawn, which is for screens with very small pixels, and the colour of the desktop. *Double* and
-*Triple* can only be chosen if windows still have enough room then, which takes 1280 x 960 or
-1920 x 1440 pixels.
+drawn, which is for screens with very small pixels, and the wallpaper or colour of the desktop.
+*Double* and *Triple* can only be chosen if windows still have enough room then, which takes
+1280 x 960 or 1920 x 1440 pixels. A click on a colour removes the wallpaper, and *Show the
+wallpaper* brings it back. To have another one, replace
+`initramfs/usr/share/wallpapers/bamboo.jpg` with a JPEG or PNG picture under the same name. It is
+made to fill the screen, and what does not fit is cut off.
 
 *Network* shows the network cards and where they have their addresses from. That can be the network
 itself (DHCP), or you type them in, or switch the card off. Nothing changes before a click on
@@ -607,6 +610,7 @@ reports it.
 | `user/gl` | the library for OpenGL |
 | `user/tls` | the library for encrypted connections: ciphers, signatures, certificates and TLS |
 | `user/http` | the library for addresses and files on web servers |
+| `user/picture` | the library for reading PNG and JPEG files |
 | `user/bin` | the programs, with the shell in `user/bin/sh` and the desktop in `user/bin/desktop` |
 | `user/bin/browser` | the web browser; `browser.h` describes its parts |
 | `initramfs` | other files for the root directory |
@@ -626,6 +630,9 @@ own licenses:
 - The icons in `initramfs/usr/share/icons`, except for the logo of inFlux, are from the Tango
   Desktop Project, which has released them into the
   [public domain](https://commons.wikimedia.org/wiki/Tango_icons).
+- The wallpaper, `initramfs/usr/share/wallpapers/bamboo.jpg`, is a photo by
+  [@kazuend](https://unsplash.com/@kazuend) on [Unsplash](https://unsplash.com), under the
+  [Unsplash License](https://unsplash.com/license).
 - The startup sound, `initramfs/usr/share/sounds/startup.wav`, is a modified and shortened version
   of a sample from the Zero-G sample library, edited in Audacity.
 - The programs for the command processors of the Radeon HD 4850 in

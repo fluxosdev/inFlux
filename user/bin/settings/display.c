@@ -1,8 +1,8 @@
 #include "settings.h"
 
 /*
- * The page for the screen: its resolution, how large everything is drawn, and the colour of the
- * desktop. The last two can be seen at once. After a change of the resolution there is a question
+ * The page for the screen: its resolution, how large everything is drawn, and the wallpaper
+ * or colour of the desktop. All but the first can be seen at once. After a change of the resolution there is a question
  * whether to keep it, as it may not work.
  *
  * If inFlux cannot change the resolution with this graphics card, but has been installed, the boot
@@ -20,6 +20,7 @@
 #define SWATCH_WIDTH  24
 #define SWATCH_HEIGHT 20
 #define SWATCH_STEP   30
+#define CHECKBOX_HEIGHT 18
 #define TIME_TO_KEEP  15 /* seconds */
 
 static const char *const scale_names[MAX_DISPLAY_SCALE] = { "Normal", "Double", "Triple" };
@@ -86,9 +87,15 @@ static struct area swatch_area(int index)
                           SWATCH_WIDTH, SWATCH_HEIGHT };
 }
 
+static struct area wallpaper_area(void)
+{
+    return (struct area){ CONTROL_X, swatch_area(0).y + SWATCH_HEIGHT + MARGIN,
+                          PAGE_WIDTH - CONTROL_X - MARGIN, CHECKBOX_HEIGHT };
+}
+
 static int page_height(void)
 {
-    return swatch_area(0).y + SWATCH_HEIGHT + MARGIN;
+    return wallpaper_area().y + CHECKBOX_HEIGHT + MARGIN;
 }
 
 /* --- The settings ---------------------------------------------------------- */
@@ -247,13 +254,15 @@ static void set_scale(int scale)
     save();
 }
 
-static void set_background(uint32_t colour)
+static void set_background(uint32_t colour, bool has_wallpaper)
 {
     struct display_preferences preferences = screen.preferences;
     preferences.background = colour;
+    preferences.has_wallpaper = has_wallpaper;
     if (!use(&preferences))
         return;
     screen.preferences.background = colour;
+    screen.preferences.has_wallpaper = has_wallpaper;
     save();
 }
 
@@ -386,9 +395,11 @@ static void draw(void)
         struct area area = swatch_area(i);
         fill(area.x, area.y, area.width, area.height, colours[i]);
         draw_sunken(area.x, area.y, area.width, area.height);
-        if (colours[i] == screen.preferences.background)
+        if (!screen.preferences.has_wallpaper && colours[i] == screen.preferences.background)
             draw_outline(area.x - 3, area.y - 3, area.width + 6, area.height + 6, COLOUR_OUTLINE);
     }
+    checkbox_draw(wallpaper_area().x, wallpaper_area().y, "Show the wallpaper",
+                  screen.preferences.has_wallpaper, true);
 }
 
 /* --- Input ----------------------------------------------------------------- */
@@ -446,8 +457,10 @@ static void handle_pointer(const struct pointer *pointer)
     }
     for (int i = 0; i < COLOUR_COUNT; i++) {
         if (area_contains(swatch_area(i), pointer->x, pointer->y))
-            set_background(colours[i]);
+            set_background(colours[i], false); /* it could not be seen behind the wallpaper */
     }
+    if (area_contains(wallpaper_area(), pointer->x, pointer->y))
+        set_background(screen.preferences.background, !screen.preferences.has_wallpaper);
 }
 
 /* --- The page -------------------------------------------------------------- */

@@ -296,8 +296,10 @@ static int handle_events(void)
     return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 4 && strcmp(argv[1], "--wallpaper") == 0)
+        return wallpaper_send(argv[2], argv[3]);
     int error = screen_init();
     if (error) {
         fdprintf(STDERR, "desktop: the screen cannot be used: %s\n",
@@ -324,12 +326,22 @@ int main(void)
 
         int fds[MAX_WAIT_FILES] = { display };
         uint64_t ready;
-        int result = wait_files(fds, programs_get_files(fds), &ready, (int64_t)(next_look - now));
+        int count = programs_get_files(fds), wallpaper = -1;
+        if (wallpaper_file() >= 0 && count < MAX_WAIT_FILES) {
+            wallpaper = count;
+            fds[count++] = wallpaper_file();
+        }
+        int result = wait_files(fds, count, &ready, (int64_t)(next_look - now));
         if (result >= 0 && ready & 1)
             result = handle_events();
         if (result < 0) {
             complain("desktop", "events", result);
             return 1;
+        }
+        /* This comes first, as a program can change the settings, and so the file. */
+        if (wallpaper >= 0 && ready >> wallpaper & 1) {
+            wallpaper_read();
+            ready &= ~(1ull << wallpaper);
         }
         programs_handle(ready);
         programs_accept();

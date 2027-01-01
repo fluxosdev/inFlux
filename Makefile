@@ -95,8 +95,12 @@ HTTP_LIB  := $(USER_BUILD)/http.a
 GL_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/gl/*.c))
 GL_LIB  := $(USER_BUILD)/gl.a
 
+# And for reading pictures from files.
+PICTURE_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/picture/*.c))
+PICTURE_LIB  := $(USER_BUILD)/picture.a
+
 # In the order in which they need each other.
-USER_LIBS := $(GUI_LIB) $(GL_LIB) $(HTTP_LIB) $(TLS_LIB)
+USER_LIBS := $(GUI_LIB) $(PICTURE_LIB) $(GL_LIB) $(HTTP_LIB) $(TLS_LIB)
 
 USER_BINARIES := $(USER_PROGRAMS:%=$(USER_BUILD)/bin/%)
 
@@ -202,6 +206,10 @@ $(GUI_LIB): $(GUI_OBJS) user/gui
 	rm -f $@
 	$(AR) rcs $@ $(GUI_OBJS)
 
+$(PICTURE_LIB): $(PICTURE_OBJS) user/picture
+	rm -f $@
+	$(AR) rcs $@ $(PICTURE_OBJS)
+
 $(GL_LIB): $(GL_OBJS) user/gl
 	rm -f $@
 	$(AR) rcs $@ $(GL_OBJS)
@@ -215,7 +223,7 @@ $(HTTP_LIB): $(HTTP_OBJS) user/http
 	$(AR) rcs $@ $(HTTP_OBJS)
 
 -include $(USER_BIN_OBJS:.o=.d) $(filter %.c.d,$(USER_LIB_OBJS:.o=.d)) \
-	$(GUI_OBJS:.o=.d) $(GL_OBJS:.o=.d) $(TLS_OBJS:.o=.d) $(HTTP_OBJS:.o=.d)
+	$(GUI_OBJS:.o=.d) $(PICTURE_OBJS:.o=.d) $(GL_OBJS:.o=.d) $(TLS_OBJS:.o=.d) $(HTTP_OBJS:.o=.d)
 
 # --- Limine ------------------------------------------------------------------
 
