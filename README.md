@@ -124,13 +124,27 @@ address that starts with `/` is a file of inFlux, and the file manager opens fil
 `.html`, `.png` or `.jpg` in the browser. The right mouse button copies the address of a link or
 opens it in another window.
 
+Text is selected with the mouse, and a double click selects a word. Ctrl-F opens a line at the bottom
+for finding something: Enter or the down arrow goes to the next place, and the up arrow to the one
+before. Everything on a page can be shown from 50 to 300 percent of its size.
+
+The star adds a page to the bookmarks, or removes it. They are links in the file
+`/home/bookmarks.html`, which the button beside the star opens, and which can also be changed with
+the editor. Cookies, with which web sites remember that you have logged in, are kept in
+`/home/.cookies.browser`, or in `/tmp` if they are only meant to last until the restart. The menu of
+the right mouse button deletes them. Files that a page uses from other sites get none.
+
 | | |
 | --- | --- |
 | Ctrl-L, Ctrl-R | enter an address, load the page again |
 | Backspace, Escape | go back, stop loading |
 | arrows, Space, Page Up, Page Down, Home, End | scroll |
 | Tab | go to the next field of a form |
+| Ctrl-A, Ctrl-C | select everything on the page, copy what is selected |
 | Ctrl-C, Ctrl-X, Ctrl-V | copy or cut what is in the field, paste |
+| Ctrl-F | find something on the page |
+| +, -, 0 | make the page larger or smaller, and go back to its normal size, also with Ctrl |
+| Ctrl-D, Ctrl-B | add the page to the bookmarks or remove it, show the bookmarks |
 
 Pictures are loaded when they come close to what can be seen. A page can use as much memory as there
 is, except for an eighth that is left for other programs. Before that, pictures that are far away
@@ -138,8 +152,7 @@ are forgotten, and loaded again when they are needed. Files of pages can have up
 those of pictures up to 16 MiB.
 
 There is no JavaScript, so pages that need it stay empty or incomplete. In place of pictures of
-other kinds, such as SVG, GIF and WebP, there are their descriptions. The browser does not keep
-cookies, so it is not possible to log in anywhere.
+other kinds, such as SVG, GIF and WebP, there are their descriptions.
 
 **Disks**, in the menu of the dock, lists all [disks](#disks) and partitions, and shows how the
 selected one is divided and how full it is. The buttons, or the right mouse button, mount a disk on
@@ -510,6 +523,8 @@ These commands show whether it works:
 - Layout of blocks, lines, floating boxes, tables, flexible boxes, grids and positioned boxes
 - PNG and JPEG pictures of all usual kinds, also interlaced and progressive ones, in the page and
   behind it
+- Round corners, shadows, and linear, radial and conic gradients
+- Cookies, pages that are compressed with gzip, bookmarks, zoom, finding and copying text
 - Forms, history, and pages in UTF-8 and the encoding of Windows for western languages
 - Other processes load the files and decode the pictures, so the window does not stand still
 
@@ -533,8 +548,7 @@ These commands show whether it works:
 - More than one processor
 - IPv6, Wi-Fi, and other network cards
 - Older encryption than TLS 1.3, which some servers still need, and encryption for servers in inFlux
-- JavaScript, cookies, compressed pages, and pictures other than PNG and JPEG in the browser, and
-  letters other than Latin ones
+- JavaScript, and pictures other than PNG and JPEG in the browser, and letters other than Latin ones
 - Installing beside another system on the same disk, and updating an installed inFlux
 - FAT12 and FAT16, and creating extended and logical partitions
 - Selecting text in a terminal, and choosing several files at once in the file manager
@@ -612,6 +626,7 @@ reports it.
 | `user/tls` | the library for encrypted connections: ciphers, signatures, certificates and TLS |
 | `user/http` | the library for addresses and files on web servers |
 | `user/picture` | the library for reading PNG and JPEG files |
+| `user/inflate` | the library for reading what is compressed as in PNG and gzip files |
 | `user/bin` | the programs, with the shell in `user/bin/sh` and the desktop in `user/bin/desktop` |
 | `user/bin/browser` | the web browser; `browser.h` describes its parts |
 | `initramfs` | other files for the root directory |
@@ -628,8 +643,8 @@ own licenses:
   Adobe and Digital Equipment Corporation, also under the terms at the top of the file.
 - The fonts for web pages in `initramfs/usr/share/fonts` are Times, Helvetica and Courier from the
   X Window System, by the same, under the terms in the `README` there.
-- The icons in `initramfs/usr/share/icons`, except for the logo of inFlux, are from the Tango
-  Desktop Project, which has released them into the
+- The icons in `initramfs/usr/share/icons`, except for the logo of inFlux and the bookmarks, are from
+  the Tango Desktop Project, which has released them into the
   [public domain](https://commons.wikimedia.org/wiki/Tango_icons).
 - The wallpaper, `initramfs/usr/share/wallpapers/bamboo.jpg`, is a photo by
   [@kazuend](https://unsplash.com/@kazuend) on [Unsplash](https://unsplash.com), under the

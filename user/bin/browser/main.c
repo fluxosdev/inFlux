@@ -10,10 +10,14 @@
 #define PROGRAM    "Web Browser"
 
 #define STATUS_HEIGHT 22
-#define ADDRESS_X     144
+#define FIND_HEIGHT   30
+#define ADDRESS_X     214
 #define ROW_HEIGHT    18 /* in the list of a select */
 #define SCROLL_STEP   48
+#define DRAG_DISTANCE 4  /* in pixels, before the mouse selects something */
+#define DRAG_INTERVAL 40 /* in milliseconds, for scrolling while it does */
 
+#define TOOLS          6
 #define MAX_HISTORY    64
 #define MAX_LOADING    MAX_APPLICATION_FILES /* style sheets or pictures at the same time */
 #define SHEET_TIMEOUT  12000 /* in milliseconds, for all of them. Then the page is shown without. */
@@ -28,7 +32,8 @@ struct visit {
     char *address;
     char *form; /* what has been sent to get it, or NULL */
     size_t form_length;
-    int scroll;
+    char *from; /* the page that has sent us there, or NULL if it was the user */
+    int scroll, zoom;
 };
 
 /* What becomes of the history once a page is there. */
@@ -59,6 +64,26 @@ static struct {
     struct node *focus;       /* the control that gets the keys, or NULL */
     struct node *pressed;     /* where the button has been pressed */
     int pointer_x, pointer_y; /* for the menu */
+    int zoom;                 /* of all pages, in percent */
+    char home_of_links[URL_SIZE]; /* the page with the bookmarks */
+    bool is_bookmarked;           /* the page that is shown */
+
+    /* What the user is looking for. */
+    struct {
+        bool is_open, is_active; /* when it is active, keys go to it */
+        struct text_field field;
+        int pressed; /* one of its buttons, or -1 */
+    } find;
+
+    /* The text that is selected. */
+    struct {
+        struct range range; /* in the text of the page */
+        uint32_t hash;      /* of that text, to find out whether it still is the same */
+        size_t anchor;      /* where it has been started */
+        int x, y;           /* where the button has been pressed, on the page */
+        int pointer_x, pointer_y; /* where the pointer is now, in the window */
+        bool is_held, is_dragging;
+    } selection;
 
     struct visit visits[MAX_HISTORY];
     int visit_count, current; /* -1 if there is none */
@@ -93,16 +118,22 @@ static struct {
 
 static struct application application;
 
-static void load(const char *address, char *form, size_t form_length, enum arrival arrival,
-                 int target);
+static void load(const char *address, char *form, size_t form_length, const char *from,
+                 enum arrival arrival, int target);
 
 /* --- Where things are ----------------------------------------------------------- */
+
+/* The height of what is below the page for finding something. */
+static int find_height(void)
+{
+    return browser.find.is_open ? FIND_HEIGHT : 0;
+}
 
 /* The part of the window for the page, without the frame around it. */
 static struct area page_area(void)
 {
     return (struct area){ 1, TOOLBAR_HEIGHT + 1, browser.width - SCROLLBAR_WIDTH - 2,
-                          browser.height - TOOLBAR_HEIGHT - STATUS_HEIGHT - 2 };
+                          browser.height - TOOLBAR_HEIGHT - STATUS_HEIGHT - find_height() - 2 };
 }
 
 static struct area bar_area(void)
@@ -114,6 +145,29 @@ static struct area bar_area(void)
 static struct area address_area(void)
 {
     return (struct area){ ADDRESS_X, 7, browser.width - ADDRESS_X - 6, 23 };
+}
+
+static struct area find_area(void)
+{
+    return (struct area){ 0, browser.height - STATUS_HEIGHT - FIND_HEIGHT, browser.width,
+                          FIND_HEIGHT };
+}
+
+static struct area find_field_area(void)
+{
+    struct area area = find_area();
+    int width = browser.width - 330;
+    return (struct area){ 42, area.y + 4, width > 300 ? 300 : width, 23 };
+}
+
+enum find_button { FIND_PREVIOUS, FIND_NEXT, FIND_CLOSE, FIND_BUTTONS };
+
+static struct area find_button_area(int button)
+{
+    struct area field = find_field_area();
+    int x = button == FIND_CLOSE ? browser.width - 64
+                                 : field.x + field.width + 6 + button * 70;
+    return (struct area){ x, field.y, button == FIND_CLOSE ? 58 : 66, 23 };
 }
 
 static struct area status_area(void)
@@ -143,48 +197,6 @@ static void set_status(const char *text)
 }
 
 /* --- Pages that the browser makes itself ------------------------------------------ */
-
-struct output {
-    char *text;
-    size_t length, room;
-};
-
-static void put(struct output *output, const char *text, size_t length)
-{
-    if (output->length + length + 1 > output->room) {
-        size_t room = (output->length + length + 1) * 2;
-        char *larger = malloc(room);
-        if (!larger)
-            return;
-        if (output->text)
-            memcpy(larger, output->text, output->length);
-        free(output->text);
-        output->text = larger;
-        output->room = room;
-    }
-    memcpy(output->text + output->length, text, length);
-    output->length += length;
-}
-
-static void put_text(struct output *output, const char *text)
-{
-    put(output, text, strlen(text));
-}
-
-/* So that nothing in it is taken for a tag. */
-static void put_escaped(struct output *output, const char *text, size_t length)
-{
-    size_t start = 0;
-    for (size_t i = 0; i <= length; i++) {
-        const char *code = i == length ? "" : text[i] == '<' ? "&lt;" : text[i] == '&' ? "&amp;"
-                         : text[i] == '"' ? "&quot;" : NULL;
-        if (!code)
-            continue;
-        put(output, text + start, i - start);
-        put_text(output, code);
-        start = i + 1;
-    }
-}
 
 static void put_heading(struct output *output, const char *title)
 {
@@ -342,11 +354,77 @@ static void close_list(void)
     browser.list.select = NULL;
 }
 
+/* Looking for something does not change the layout. */
 static void layout(void *context)
 {
     (void)context;
     struct area area = page_area();
-    page_layout(browser.page, area.width, area.height);
+    browser.page->zoom = browser.zoom;
+    page_layout(browser.page, area.width, area.height + find_height());
+}
+
+static void get_content(void *context)
+{
+    *(struct content **)context = content_get(browser.page);
+}
+
+/* The text of the page, or NULL if there is none. */
+static struct content *need_content(void)
+{
+    struct content *content = NULL;
+    if (!browser.page || browser.needs_layout || !with_memory(get_content, &content))
+        return NULL;
+    return content;
+}
+
+static void find_matches(void *context)
+{
+    (void)context;
+    content_find(browser.page, browser.find.is_open ? browser.find.field.text : "");
+}
+
+static bool has_selection(void)
+{
+    return browser.selection.range.end > browser.selection.range.start;
+}
+
+static void select_range(struct content *content, struct range range)
+{
+    browser.selection.range = range;
+    browser.selection.hash = content ? content->hash : 0;
+    if (content)
+        content->selection = range;
+    page_changed();
+}
+
+static void stop_dragging(void)
+{
+    browser.selection.is_held = browser.selection.is_dragging = false;
+    application.frame = NULL;
+}
+
+static void select_nothing(void)
+{
+    stop_dragging();
+    if (has_selection())
+        select_range(browser.page ? browser.page->content : NULL, (struct range){ 0 });
+}
+
+/* After a layout: show again what has been found and selected, if it is still there. */
+static void restore_marks(int current)
+{
+    bool is_finding = browser.find.is_open && browser.find.field.length > 0;
+    if (!is_finding && !has_selection())
+        return;
+    struct content *content = need_content();
+    if (!content || content->hash != browser.selection.hash) {
+        select_nothing();
+        stop_dragging();
+    } else {
+        content->selection = browser.selection.range;
+    }
+    if (content && is_finding && with_memory(find_matches, NULL))
+        content->current = current < content->match_count ? current : -1;
 }
 
 static void look_for_pictures(void);
@@ -357,6 +435,7 @@ static void show_message(const char *title, const char *message)
     struct page *page = message_page(title, message,
                                      browser.page ? browser.page->address : START_PAGE, "");
     stop_pictures();
+    select_nothing();
     page_close(browser.page);
     browser.page = page;
     browser.focus = browser.pressed = NULL;
@@ -409,12 +488,14 @@ static void update_layout(void)
     struct node *anchor = browser.page && browser.page->box && position > 0
                               ? page_anchor(browser.page, position, page_area().height) : NULL;
     int distance = anchor ? anchor->box->y - position : 0;
+    int match = browser.page && browser.page->content ? browser.page->content->current : -1;
     uint64_t start = uptime();
     if (browser.page && !try_layout()) {
         show_message("The page cannot be shown", "There is not enough memory for it.");
         anchor = NULL;
     }
     browser.layout_duration = uptime() - start;
+    restore_marks(match);
     browser.bar.visible = page_area().height;
     browser.bar.total = browser.page ? browser.page->height : 0;
     if (anchor && anchor->box)
@@ -456,6 +537,21 @@ static void show_title(void)
     window_set_title(&browser.window, title);
 }
 
+static void show_tools(void)
+{
+    window_area_changed(&browser.window,
+                        (struct area){ 0, 0, browser.width, TOOLBAR_HEIGHT });
+}
+
+/* Find out whether the page is one of the bookmarks. */
+static void look_for_bookmark(void)
+{
+    bool is_bookmarked = browser.page && bookmarks_have(browser.page->address);
+    if (is_bookmarked != browser.is_bookmarked)
+        show_tools();
+    browser.is_bookmarked = is_bookmarked;
+}
+
 static void show_address(void)
 {
     const char *address = browser.page ? browser.page->address : "";
@@ -469,6 +565,7 @@ static void clear_visit(struct visit *visit)
 {
     free(visit->address);
     free(visit->form);
+    free(visit->from);
     *visit = (struct visit){ 0 };
 }
 
@@ -476,6 +573,8 @@ static void save_scroll(void)
 {
     if (browser.current >= 0 && !browser.needs_layout)
         browser.visits[browser.current].scroll = browser.bar.position;
+    if (browser.current >= 0)
+        browser.visits[browser.current].zoom = browser.zoom;
 }
 
 /* Take the page that has been loaded into the history, along with the memory of `visit`. */
@@ -484,7 +583,10 @@ static void arrive(struct visit visit, enum arrival arrival, int target)
     save_scroll();
     if (arrival == ARRIVAL_VISIT && target < browser.visit_count) {
         browser.current = target;
+        int zoom = browser.visits[target].zoom;
         visit.scroll = browser.visits[target].scroll;
+        if (zoom > 0 && zoom != browser.zoom) /* this is about right */
+            visit.scroll = (int)((int64_t)visit.scroll * browser.zoom / zoom);
     } else if (arrival == ARRIVAL_NEW || browser.current < 0) {
         while (browser.visit_count > browser.current + 1)
             clear_visit(&browser.visits[--browser.visit_count]);
@@ -524,12 +626,6 @@ static void go_to_name(const char *name)
 /* --- Loading --------------------------------------------------------------------------- */
 
 static void prepare_wait(void);
-
-static void show_tools(void)
-{
-    window_area_changed(&browser.window,
-                        (struct area){ 0, 0, browser.width, TOOLBAR_HEIGHT });
-}
 
 static bool is_used(const struct loading *file)
 {
@@ -605,8 +701,10 @@ static void show_page(void)
     prepare_wait();
     arrive(browser.loaded, browser.arrival, browser.target);
     browser.loaded = (struct visit){ 0 };
+    select_nothing();
     page_close(browser.page);
     browser.page = page;
+    look_for_bookmark();
     bool is_usable = with_memory(parse_sheets, page);
     browser.wants_pictures = true;
     browser.focus = browser.pressed = NULL;
@@ -702,7 +800,7 @@ static void continue_sheets(void)
         if (!file)
             break;
         file->sheet = sheet;
-        transfer_start(&file->transfer, sheet->address, NULL, 0);
+        transfer_start_sheet(&file->transfer, sheet->address, browser.next_page->address);
         if (file->transfer.is_done)
             finish_sheet(file);
     }
@@ -802,7 +900,8 @@ static bool start_picture(struct loading *file, struct picture *picture)
     file->width = picture->used_width;
     file->height = picture->used_height;
     picture->state = PICTURE_LOADING;
-    transfer_start_picture(&file->transfer, address, file->width, file->height);
+    transfer_start_picture(&file->transfer, address, file->width, file->height,
+                           browser.page->address);
     if (file->transfer.is_done) {
         finish_picture(file);
         return false;
@@ -878,6 +977,7 @@ static void finish_page(void)
     struct page *page = address ? make_page(transfer) : NULL;
     if (address && !page && browser.page) { /* maybe it is enough without the one that is shown */
         save_scroll();
+        select_nothing();
         page_close(browser.page);
         browser.page = NULL;
         browser.focus = browser.pressed = NULL;
@@ -907,7 +1007,7 @@ static void finish_page(void)
         int refreshes = browser.refreshes + 1;
         snprintf(next, sizeof(next), "%s", page->refresh);
         page_close(page);
-        load(next, NULL, 0, browser.arrival, browser.target);
+        load(next, NULL, 0, address, browser.arrival, browser.target);
         browser.refreshes = refreshes;
         return;
     }
@@ -982,22 +1082,30 @@ static void update(void)
         show_page();
     look_for_pictures();
     show_pictures();
+    if (bookmarks_changed())
+        look_for_bookmark();
 }
 
-/* Get a page. This takes over the memory of `form`. */
-static void load(const char *address, char *form, size_t form_length, enum arrival arrival,
-                 int target)
+/* Get a page. This takes over the memory of `form`. `from` is the address of the page with the link
+ * or form, or NULL if the user wants to go there. */
+static void load(const char *address, char *form, size_t form_length, const char *from,
+                 enum arrival arrival, int target)
 {
-    static char wanted[URL_SIZE]; /* it can be a part of what is cleared now */
+    static char wanted[URL_SIZE], page[URL_SIZE]; /* they can be a part of what is cleared now */
     snprintf(wanted, sizeof(wanted), "%s", address);
+    snprintf(page, sizeof(page), "%s", from ? from : "");
     stop_loading();
-    browser.loaded = (struct visit){ copy_data(wanted, strlen(wanted)), form, form_length, 0 };
+    if (strcmp(wanted, browser.home_of_links) == 0)
+        bookmarks_create();
+    browser.loaded = (struct visit){ .address = copy_data(wanted, strlen(wanted)), .form = form,
+                                     .form_length = form_length,
+                                     .from = from ? copy_data(page, strlen(page)) : NULL };
     browser.arrival = arrival;
     browser.target = target;
     browser.refreshes = 0;
     browser.was_guessed = false;
     browser.state = LOADING_PAGE;
-    transfer_start(&browser.transfer, wanted, form, form_length);
+    transfer_start(&browser.transfer, wanted, form, form_length, from ? page : NULL);
     char text[URL_SIZE + 32];
     snprintf(text, sizeof(text), "Loading %s", wanted);
     set_status(text);
@@ -1010,8 +1118,8 @@ static void load(const char *address, char *form, size_t form_length, enum arriv
 
 /* --- Going somewhere ------------------------------------------------------------------ */
 
-/* Go to an address that is complete. */
-static void navigate(const char *address, enum arrival arrival)
+/* Go to an address that is complete. `from` is as for load(). */
+static void navigate(const char *address, const char *from, enum arrival arrival)
 {
     const char *fragment = url_fragment(address);
     const char *shown = browser.page ? browser.page->address : "";
@@ -1020,18 +1128,19 @@ static void navigate(const char *address, enum arrival arrival)
         (!shown[length] || shown[length] == '#')) { /* it is on the same page */
         if (browser.state != LOADING_PICTURES)
             stop_loading();
-        struct visit visit = { copy_data(address, strlen(address)), NULL, 0, 0 };
+        struct visit visit = { .address = copy_data(address, strlen(address)) };
         arrive(visit, arrival, browser.current);
         snprintf(browser.page->address, sizeof(browser.page->address), "%s", address);
         browser.wanted_scroll = 0;
         go_to_name(fragment);
         show_address();
+        look_for_bookmark();
         show_tools();
         need_layout();
         return;
     }
     if (is_web(address) || url_has_scheme(address, "file")) {
-        load(address, NULL, 0, arrival, 0);
+        load(address, NULL, 0, from, arrival, 0);
         return;
     }
     char text[128];
@@ -1053,7 +1162,7 @@ static void follow(const char *reference)
     else if (url_has_scheme(address, "file") && !url_has_scheme(browser.page->address, "file"))
         set_status("Pages from the web cannot open files of this computer.");
     else
-        navigate(address, ARRIVAL_NEW);
+        navigate(address, browser.page->address, ARRIVAL_NEW);
 }
 
 /* The user means a server that is probably used for tests, so without encryption. */
@@ -1093,7 +1202,7 @@ static void go_to_text(const char *entered)
         return;
     }
     browser.address_active = false;
-    navigate(address, ARRIVAL_NEW);
+    navigate(address, NULL, ARRIVAL_NEW);
     browser.was_guessed = is_guessed && browser.state == LOADING_PAGE;
 }
 
@@ -1103,7 +1212,7 @@ static void send_again(struct window *window, const char *input)
     const struct visit *visit = &browser.visits[browser.target];
     if (browser.target < browser.visit_count && visit->address && visit->form)
         load(visit->address, copy_data(visit->form, visit->form_length), visit->form_length,
-             ARRIVAL_VISIT, browser.target);
+             visit->from, ARRIVAL_VISIT, browser.target);
 }
 
 static void go_to_visit(int index)
@@ -1118,7 +1227,7 @@ static void go_to_visit(int index)
                    "sent again to see it.", NULL, "Send", send_again);
         return;
     }
-    load(visit->address, NULL, 0, ARRIVAL_VISIT, index);
+    load(visit->address, NULL, 0, NULL, ARRIVAL_VISIT, index);
 }
 
 static void go_back(struct window *window)
@@ -1156,7 +1265,7 @@ static void stop(struct window *window)
 static void go_home(struct window *window)
 {
     (void)window;
-    navigate(START_PAGE, ARRIVAL_NEW);
+    navigate(START_PAGE, NULL, ARRIVAL_NEW);
 }
 
 static bool can_go_back(const struct window *window)
@@ -1177,20 +1286,302 @@ static bool can_reload(const struct window *window)
     return browser.current >= 0;
 }
 
-static const struct tool tools[] = {
-    { ICON_BACK, "Go back to the previous page", go_back, can_go_back, false },
-    { ICON_FORWARD, "Go forward again", go_forward, can_go_forward, false },
-    { ICON_RESTART, "Load this page again", reload, can_reload, true },
-    { ICON_HOME, "Go to the start page", go_home, NULL, false },
-};
+/* --- Bookmarks ------------------------------------------------------------------------- */
 
-/* The same while something is being loaded. */
-static const struct tool loading_tools[] = {
-    { ICON_BACK, "Go back to the previous page", go_back, can_go_back, false },
-    { ICON_FORWARD, "Go forward again", go_forward, can_go_forward, false },
-    { ICON_STOP, "Stop loading", stop, NULL, true },
-    { ICON_HOME, "Go to the start page", go_home, NULL, false },
-};
+static void open_bookmarks(struct window *window)
+{
+    (void)window;
+    navigate(browser.home_of_links, NULL, ARRIVAL_NEW);
+}
+
+/* The file has been changed, or that did not work. */
+static void bookmark_done(const char *message, int error)
+{
+    if (error) {
+        char text[256];
+        snprintf(text, sizeof(text), "The bookmarks cannot be changed: %s", error_text(error));
+        set_status(text);
+        return;
+    }
+    look_for_bookmark();
+    if (browser.page && strcmp(browser.page->address, browser.home_of_links) == 0)
+        reload(&browser.window);
+    set_status(message);
+}
+
+static void remove_bookmark(const char *address)
+{
+    bookmark_done("The bookmark has been removed.", bookmarks_remove(address));
+}
+
+/* Add the page, or remove it if it is there. */
+static void change_bookmark(struct window *window)
+{
+    (void)window;
+    if (!browser.page)
+        return;
+    char address[URL_SIZE]; /* the page can be closed */
+    snprintf(address, sizeof(address), "%s", browser.page->address);
+    look_for_bookmark();
+    if (browser.is_bookmarked) {
+        remove_bookmark(address);
+        return;
+    }
+    const char *title = browser.page->title;
+    bookmark_done("The page has been added to the bookmarks.",
+                  bookmarks_add(address, title && title[0] ? title : address));
+}
+
+static bool has_page(const struct window *window)
+{
+    (void)window;
+    return browser.page;
+}
+
+/* What the buttons do depends on what is going on. */
+static const struct tool *current_tools(void)
+{
+    static struct tool tools[] = {
+        { ICON_BACK, "Go back to the previous page", go_back, can_go_back, false },
+        { ICON_FORWARD, "Go forward again", go_forward, can_go_forward, false },
+        { 0 },
+        { ICON_HOME, "Go to the start page", go_home, NULL, false },
+        { 0 },
+        { ICON_BOOKMARKS, "Show the bookmarks", open_bookmarks, NULL, false },
+    };
+    _Static_assert(sizeof(tools) / sizeof(tools[0]) == TOOLS, "the number of buttons");
+    tools[2] = browser.state == IDLE
+                   ? (struct tool){ ICON_RESTART, "Load this page again", reload, can_reload, true }
+                   : (struct tool){ ICON_STOP, "Stop loading", stop, NULL, true };
+    tools[4] = browser.is_bookmarked
+                   ? (struct tool){ ICON_BOOKMARK, "Remove this page from the bookmarks",
+                                    change_bookmark, has_page, true }
+                   : (struct tool){ ICON_NO_BOOKMARK, "Add this page to the bookmarks",
+                                    change_bookmark, has_page, true };
+    return tools;
+}
+
+/* --- Finding something --------------------------------------------------------------------- */
+
+static void find_changed(void)
+{
+    window_area_changed(&browser.window, find_area());
+    page_changed();
+}
+
+/* The room for the page is larger or smaller than before. */
+static void open_find(bool is_open)
+{
+    browser.find.is_open = browser.find.is_active = is_open;
+    browser.find.pressed = -1;
+    browser.bar.visible = page_area().height;
+    scroll_to(browser.scroll_x, browser.bar.position);
+    window_changed(&browser.window);
+}
+
+/* Scroll so that something is in the middle, unless it can be seen already. */
+static void show_area(struct area area)
+{
+    struct area page = page_area();
+    int x = browser.scroll_x, y = browser.bar.position;
+    if (area.y < y || area.y + area.height > y + page.height)
+        y = area.y - (page.height - area.height) / 2;
+    if (area.x < x || area.x + area.width + 20 > x + page.width)
+        x = area.x < page.width - 100 ? 0 : area.x - page.width / 2;
+    scroll_by_user(x, y);
+}
+
+static void show_match(struct content *content, int index)
+{
+    content->current = index;
+    find_changed();
+    if (index >= 0)
+        show_area(content_area(content, content->matches[index].start));
+}
+
+/* Look for what is in the field now, from the place on where the user is. */
+static void find_again(void)
+{
+    struct content *content = need_content();
+    if (!content)
+        return;
+    int before = content->current;
+    size_t start = before >= 0 ? content->matches[before].start
+                               : content_position(content, browser.scroll_x,
+                                                  browser.bar.position);
+    if (!with_memory(find_matches, NULL)) {
+        content->match_count = 0;
+        content->current = -1;
+        set_status("There is not enough memory to look for that.");
+    }
+    int index = content->match_count > 0 ? 0 : -1;
+    for (int i = 0; i < content->match_count; i++) {
+        if (content->matches[i].start >= start) {
+            index = i;
+            break;
+        }
+    }
+    show_match(content, index);
+}
+
+static void find_step(int step)
+{
+    struct content *content = need_content();
+    if (!content)
+        return;
+    if (content->match_count == 0 || content->current < 0) {
+        find_again();
+        return;
+    }
+    show_match(content, (content->current + step + content->match_count) % content->match_count);
+}
+
+static void start_find(struct window *window)
+{
+    (void)window;
+    struct content *content = need_content();
+    struct range range = browser.selection.range;
+    browser.address_active = false;
+    if (!browser.find.is_open)
+        open_find(true);
+    browser.find.is_active = true;
+    browser.find.field.selected = true;
+    /* If some words are selected, those are probably meant. */
+    if (content && has_selection() && range.end - range.start < 100) {
+        char text[100];
+        size_t length = range.end - range.start;
+        for (size_t i = 0; i < length; i++) {
+            char c = content->text[range.start + i];
+            text[i] = is_blank(c) ? ' ' : c;
+        }
+        text[length] = '\0';
+        field_set(&browser.find.field, text);
+    }
+    find_again();
+    show_tools();
+}
+
+static void close_find(void)
+{
+    open_find(false);
+    if (browser.page && browser.page->content) {
+        browser.page->content->match_count = 0;
+        browser.page->content->current = -1;
+    }
+    browser.needs_look = true;
+}
+
+static void draw_find(void)
+{
+    static const char *const names[] = { "Previous", "Next", "Close" };
+    struct area area = find_area(), before = drawn_area();
+    const struct content *content = browser.page ? browser.page->content : NULL;
+    bool is_empty = browser.find.field.length == 0;
+    int count = content && !is_empty ? content->match_count : 0;
+    fill(area.x, area.y, area.width, area.height, COLOUR_FACE);
+    draw_text(&font_regular, 8, area.y + 8, "Find:", 5, COLOUR_TEXT);
+    field_draw(&browser.find.field, find_field_area(), browser.find.is_active);
+    for (int i = 0; i < FIND_BUTTONS; i++)
+        button_draw(find_button_area(i), names[i], false, browser.find.pressed == i,
+                    i == FIND_CLOSE || count > 0);
+    char text[48] = "";
+    if (count > 0 && content->current >= 0)
+        snprintf(text, sizeof(text), "%d of %d", content->current + 1, count);
+    else if (!is_empty)
+        snprintf(text, sizeof(text), "Not found");
+    struct area next = find_button_area(FIND_NEXT), close = find_button_area(FIND_CLOSE);
+    int x = next.x + next.width + 8;
+    draw_only((struct area){ x, area.y, close.x - x - 4, area.height });
+    draw_text(&font_regular, x, area.y + 8, text, strlen(text), COLOUR_TEXT);
+    set_drawn_area(before);
+}
+
+static int find_button_at(int x, int y)
+{
+    for (int i = 0; i < FIND_BUTTONS; i++) {
+        if (area_contains(find_button_area(i), x, y))
+            return i;
+    }
+    return -1;
+}
+
+static void use_find_button(int button)
+{
+    if (button == FIND_CLOSE)
+        close_find();
+    else
+        find_step(button == FIND_NEXT ? 1 : -1);
+}
+
+/* Returns whether it was for this part of the window. */
+static bool find_pointer(const struct pointer *pointer)
+{
+    if (!browser.find.is_open ||
+        (browser.find.pressed < 0 && !area_contains(find_area(), pointer->x, pointer->y)))
+        return false;
+    int button = find_button_at(pointer->x, pointer->y);
+    bool is_left = pointer->button == BUTTON_LEFT;
+    if (pointer->action == POINTER_PRESSED && is_left) {
+        browser.find.pressed = button;
+        if (area_contains(find_field_area(), pointer->x, pointer->y)) {
+            browser.find.is_active = true;
+            browser.address_active = false;
+            field_pointer(&browser.find.field, find_field_area(), pointer);
+            show_tools();
+        }
+        find_changed();
+    } else if (pointer->action == POINTER_RELEASED && is_left && browser.find.pressed >= 0) {
+        int pressed = browser.find.pressed;
+        browser.find.pressed = -1;
+        find_changed();
+        if (pressed == button)
+            use_find_button(button);
+    }
+    set_text(browser.hovered, sizeof(browser.hovered), "");
+    return true;
+}
+
+/* --- The size of everything ------------------------------------------------------------------ */
+
+static const int zooms[] = { 50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300 };
+
+#define ZOOMS ((int)(sizeof(zooms) / sizeof(zooms[0])))
+
+static void set_zoom(int zoom)
+{
+    char text[64];
+    snprintf(text, sizeof(text), "Everything on the page is shown in %d %% of its size.", zoom);
+    set_status(text);
+    if (zoom == browser.zoom)
+        return;
+    save_scroll();
+    browser.zoom = zoom;
+    need_layout();
+}
+
+static void zoom_in(struct window *window)
+{
+    (void)window;
+    int i = 0;
+    while (i < ZOOMS - 1 && zooms[i] <= browser.zoom)
+        i++;
+    set_zoom(zooms[i]);
+}
+
+static void zoom_out(struct window *window)
+{
+    (void)window;
+    int i = ZOOMS - 1;
+    while (i > 0 && zooms[i] >= browser.zoom)
+        i--;
+    set_zoom(zooms[i]);
+}
+
+static void zoom_normal(struct window *window)
+{
+    (void)window;
+    set_zoom(100);
+}
 
 /* --- The list of a select --------------------------------------------------------------- */
 
@@ -1323,7 +1714,7 @@ static void draw(struct window *window, int width, int height)
 {
     update_layout();
     fill(0, 0, width, TOOLBAR_HEIGHT, COLOUR_FACE);
-    browser.toolbar.tools = browser.state == IDLE ? tools : loading_tools;
+    browser.toolbar.tools = current_tools();
     toolbar_draw(&browser.toolbar, window);
     field_draw(&browser.address, address_area(), browser.address_active);
 
@@ -1334,7 +1725,8 @@ static void draw(struct window *window, int width, int height)
         int x = area.x - browser.scroll_x, y = area.y - browser.bar.position;
         draw_only(area);
         draw_moved(x, y);
-        page_draw(browser.page, browser.address_active ? NULL : browser.focus);
+        page_draw(browser.page, browser.address_active || browser.find.is_active ? NULL
+                                                                                 : browser.focus);
         draw_moved(-x, -y);
         set_drawn_area(before);
         if (browser.list.select) {
@@ -1346,6 +1738,8 @@ static void draw(struct window *window, int width, int height)
         fill(area.x, area.y, area.width, area.height, COLOUR_PAPER);
     }
 
+    if (browser.find.is_open)
+        draw_find();
     area = status_area();
     fill(area.x, area.y, area.width, area.height, COLOUR_FACE);
     draw_sunken(area.x + 1, area.y + 2, area.width - 2, area.height - 3);
@@ -1374,6 +1768,18 @@ static const char *link_above(struct node *node)
             return href;
     }
     return NULL;
+}
+
+struct naming {
+    struct arena *arena;
+    const struct node *node;
+    const char *name;
+};
+
+static void find_name(void *context)
+{
+    struct naming *naming = context;
+    naming->name = node_text(naming->arena, naming->node);
 }
 
 struct sending {
@@ -1406,7 +1812,8 @@ static void send_form(struct node *form, struct node *button)
         set_status(sending.problem);
         return;
     }
-    load(address, sending.submission.form, sending.submission.form_length, ARRIVAL_NEW, 0);
+    load(address, sending.submission.form, sending.submission.form_length, browser.page->address,
+         ARRIVAL_NEW, 0);
 }
 
 static bool has_type(const struct node *node, const char *type)
@@ -1437,10 +1844,10 @@ static void send_from(struct node *field)
 
 static void set_focus(struct node *node)
 {
-    if (node != browser.focus || browser.address_active)
+    if (node != browser.focus || browser.address_active || browser.find.is_active)
         window_changed(&browser.window);
     browser.focus = node;
-    browser.address_active = false;
+    browser.address_active = browser.find.is_active = false;
 }
 
 /* Scroll so that a control can be seen. */
@@ -1518,6 +1925,13 @@ static void click(struct node *node, const struct pointer *pointer)
     }
 }
 
+/* Whether a click on it does something. */
+static bool is_clickable(struct node *node)
+{
+    return link_above(node) || control_above(node) || node_above(node, TAG_LABEL) ||
+           node_above(node, TAG_SUMMARY);
+}
+
 static struct node *node_at(int x, int y)
 {
     struct area area = page_area();
@@ -1536,46 +1950,224 @@ static void hover(int x, int y)
     set_text(browser.hovered, sizeof(browser.hovered), is_valid ? address : "");
 }
 
-static void copy_link(struct window *window)
+/* --- Selecting text ---------------------------------------------------------------------- */
+
+/* The position in the text that is under the pointer, or closest to it. */
+static size_t text_position(const struct content *content, int x, int y)
 {
-    struct node *node = node_at(browser.pointer_x, browser.pointer_y);
-    char address[URL_SIZE];
-    const char *href = link_above(node);
-    if (!href)
-        snprintf(address, sizeof(address), "%s", browser.page ? browser.page->address : "");
-    else if (!url_resolve(href[0] == '#' ? browser.page->address : browser.page->base, href,
-                          address))
+    struct area area = page_area();
+    return content_position(content, x - area.x + browser.scroll_x,
+                            y - area.y + browser.bar.position);
+}
+
+/* Select everything from where the button has been pressed to where the pointer is now. */
+static void drag(void)
+{
+    struct content *content = need_content();
+    if (!content)
         return;
-    int error = clipboard_set(CLIPBOARD_TEXT, address, strlen(address));
+    size_t anchor = browser.selection.anchor;
+    size_t at = text_position(content, browser.selection.pointer_x, browser.selection.pointer_y);
+    struct range range = { at < anchor ? at : anchor, at < anchor ? anchor : at };
+    if (range.start != browser.selection.range.start || range.end != browser.selection.range.end)
+        select_range(content, range);
+}
+
+/* Called many times a second while text is being selected. */
+static void drag_further(void)
+{
+    struct area area = page_area();
+    int y = browser.selection.pointer_y, distance = 0;
+    if (y < area.y)
+        distance = y - area.y;
+    else if (y >= area.y + area.height)
+        distance = y - (area.y + area.height) + 1;
+    if (distance == 0)
+        return;
+    int before = browser.bar.position;
+    scroll_by_user(browser.scroll_x, before + distance);
+    if (browser.bar.position != before)
+        drag();
+}
+
+static void start_dragging(void)
+{
+    struct content *content = need_content();
+    browser.selection.is_held = false;
+    browser.pressed = NULL; /* so this is no click */
+    if (!content)
+        return;
+    browser.selection.is_dragging = true;
+    browser.selection.anchor = content_position(content, browser.selection.x, browser.selection.y);
+    application.frame_interval = DRAG_INTERVAL;
+    application.frame = drag_further;
+}
+
+static void hold(const struct pointer *pointer)
+{
+    struct area area = page_area();
+    browser.selection.is_held = true;
+    browser.selection.x = pointer->x - area.x + browser.scroll_x;
+    browser.selection.y = pointer->y - area.y + browser.bar.position;
+}
+
+/* Returns whether the mouse is used to select something. */
+static bool drag_pointer(const struct pointer *pointer)
+{
+    browser.selection.pointer_x = pointer->x;
+    browser.selection.pointer_y = pointer->y;
+    if (browser.selection.is_held && pointer->action == POINTER_MOVED) {
+        struct area area = page_area();
+        int x = pointer->x - area.x + browser.scroll_x - browser.selection.x;
+        int y = pointer->y - area.y + browser.bar.position - browser.selection.y;
+        if (x * x + y * y >= DRAG_DISTANCE * DRAG_DISTANCE)
+            start_dragging();
+    }
+    if (pointer->action == POINTER_RELEASED && pointer->button == BUTTON_LEFT) {
+        bool was_dragging = browser.selection.is_dragging;
+        stop_dragging();
+        return was_dragging;
+    }
+    if (browser.selection.is_dragging && pointer->action == POINTER_MOVED)
+        drag();
+    return browser.selection.is_dragging && pointer->action != POINTER_WHEEL;
+}
+
+static void select_word(int x, int y)
+{
+    struct content *content = need_content();
+    if (content)
+        select_range(content, content_word(content, text_position(content, x, y)));
+}
+
+static void select_all(struct window *window)
+{
+    (void)window;
+    struct content *content = need_content();
+    if (content)
+        select_range(content, (struct range){ 0, content->length });
+}
+
+static void copy_text(struct window *window, const char *text, size_t length)
+{
+    int error = clipboard_set(CLIPBOARD_TEXT, text, length);
     if (error)
         dialog_error(window, error_text(error));
+}
+
+static void copy_selection(struct window *window)
+{
+    const struct content *content = need_content();
+    struct range range = browser.selection.range;
+    if (content && has_selection() && range.end <= content->length)
+        copy_text(window, content->text + range.start, range.end - range.start);
+}
+
+/* --- Menus ------------------------------------------------------------------------------------- */
+
+/* Get the address of the link that the menu is for. Returns false if there is none. */
+static bool menu_link(char address[URL_SIZE])
+{
+    const char *href = link_above(node_at(browser.pointer_x, browser.pointer_y));
+    return href && url_resolve(href[0] == '#' ? browser.page->address : browser.page->base, href,
+                               address);
+}
+
+static void copy_link(struct window *window)
+{
+    char address[URL_SIZE];
+    if (menu_link(address))
+        copy_text(window, address, strlen(address));
+}
+
+static void copy_address(struct window *window)
+{
+    if (browser.page)
+        copy_text(window, browser.page->address, strlen(browser.page->address));
 }
 
 static void open_link(struct window *window)
 {
     char address[URL_SIZE];
-    const char *href = link_above(node_at(browser.pointer_x, browser.pointer_y));
-    if (href && url_resolve(href[0] == '#' ? browser.page->address : browser.page->base, href,
-                            address) && is_allowed(browser.page, address))
+    if (menu_link(address) && is_allowed(browser.page, address))
         launch(window, (char *const[]){ "browser", address, NULL });
+}
+
+static void add_link(struct window *window)
+{
+    (void)window;
+    char address[URL_SIZE];
+    struct node *link = node_above(node_at(browser.pointer_x, browser.pointer_y), TAG_A);
+    if (!link || !menu_link(address))
+        return;
+    struct arena arena = { 0 };
+    struct naming naming = { &arena, link, NULL };
+    bool has_name = with_memory(find_name, &naming) && naming.name && naming.name[0];
+    bookmark_done("The link has been added to the bookmarks.",
+                  bookmarks_add(address, has_name ? naming.name : address));
+    arena_clear(&arena);
+}
+
+static void remove_link(struct window *window)
+{
+    (void)window;
+    char address[URL_SIZE];
+    if (menu_link(address))
+        remove_bookmark(address);
+}
+
+static void delete_cookies(struct window *window, const char *input)
+{
+    (void)window, (void)input;
+    cookies_clear();
+    set_status("All cookies have been deleted.");
+}
+
+static void ask_for_cookies(struct window *window)
+{
+    char text[160];
+    int count = cookies_count();
+    snprintf(text, sizeof(text), "Delete %d cookie%s? You will not be logged in any more on any "
+             "page.", count, count == 1 ? "" : "s");
+    dialog_ask(window, PROGRAM, text, NULL, "Delete", delete_cookies);
 }
 
 static void open_menu(int x, int y)
 {
-    bool is_link = link_above(node_at(x, y));
+    char address[URL_SIZE];
     browser.pointer_x = x;
     browser.pointer_y = y;
-    const struct menu_item link_items[] = {
-        { "Open in New Window", ICON_BROWSER, open_link, false, false },
-        { "Copy Link Address", ICON_COPY, copy_link, false, false },
-    };
-    const struct menu_item page_items[] = {
+    if (link_above(node_at(x, y))) {
+        bool is_valid = menu_link(address), is_there = is_valid && bookmarks_have(address);
+        const struct menu_item items[] = {
+            { "Open in New Window", ICON_BROWSER, open_link, !is_valid, false },
+            { "Copy Link Address", ICON_COPY, copy_link, !is_valid, false },
+            { is_there ? "Remove Bookmark" : "Bookmark This Link",
+              is_there ? ICON_DELETE : ICON_BOOKMARK, is_there ? remove_link : add_link, !is_valid,
+              false },
+            { "Copy Selected Text", ICON_COPY, copy_selection, !has_selection(), true },
+        };
+        window_menu(&browser.window, x, y, items, sizeof(items) / sizeof(items[0]));
+        return;
+    }
+    const struct menu_item items[] = {
         { "Back", ICON_BACK, go_back, !can_go_back(NULL), false },
         { "Forward", ICON_FORWARD, go_forward, !can_go_forward(NULL), false },
         { "Reload", ICON_RESTART, reload, !can_reload(NULL), false },
-        { "Copy Page Address", ICON_COPY, copy_link, !browser.page, true },
+        { "Copy", ICON_COPY, copy_selection, !has_selection(), true },
+        { "Select All", ICON_COUNT, select_all, !browser.page, false },
+        { "Find...", ICON_FIND, start_find, !browser.page, false },
+        { "Larger", ICON_COUNT, zoom_in, browser.zoom == zooms[ZOOMS - 1], true },
+        { "Smaller", ICON_COUNT, zoom_out, browser.zoom == zooms[0], false },
+        { "Normal Size", ICON_COUNT, zoom_normal, browser.zoom == 100, false },
+        { browser.is_bookmarked ? "Remove Bookmark" : "Bookmark This Page",
+          browser.is_bookmarked ? ICON_DELETE : ICON_BOOKMARK, change_bookmark, !browser.page,
+          true },
+        { "Copy Page Address", ICON_COPY, copy_address, !browser.page, false },
+        { "Delete Cookies...", ICON_COUNT, ask_for_cookies, cookies_count() == 0, true },
     };
-    window_menu(&browser.window, x, y, is_link ? link_items : page_items, is_link ? 2 : 4);
+    _Static_assert(sizeof(items) / sizeof(items[0]) <= MAX_MENU_ITEMS, "the size of the menu");
+    window_menu(&browser.window, x, y, items, sizeof(items) / sizeof(items[0]));
 }
 
 /* --- Input --------------------------------------------------------------------------------- */
@@ -1583,8 +2175,9 @@ static void open_menu(int x, int y)
 /* Copy or insert something in a field. Returns whether the key was for that. */
 static bool edit_key(const struct key *key)
 {
-    struct node *focus = browser.address_active ? NULL : browser.focus;
+    struct node *focus = browser.address_active || browser.find.is_active ? NULL : browser.focus;
     struct text_field *field = browser.address_active ? &browser.address
+                             : browser.find.is_active ? &browser.find.field
                              : focus ? focus->control->field : NULL;
     bool is_secret = focus && focus->control->type == CONTROL_PASSWORD;
     if (key->code == CTRL('V')) {
@@ -1621,6 +2214,7 @@ static void edit_address(void)
     if (!browser.address_active)
         browser.address.selected = true;
     browser.address_active = true;
+    browser.find.is_active = false;
     window_changed(&browser.window);
 }
 
@@ -1659,6 +2253,33 @@ static void scroll_key(const struct key *key)
     scroll_by_user(x, y);
 }
 
+static void find_key(const struct key *key)
+{
+    switch (key->code) {
+    case KEY_ENTER:
+    case KEY_DOWN:
+        find_step(1);
+        return;
+    case KEY_UP:
+        find_step(-1);
+        return;
+    case KEY_PAGE_UP:
+    case KEY_PAGE_DOWN:
+        scroll_key(key);
+        return;
+    case KEY_ESCAPE:
+        close_find();
+        return;
+    }
+    char before[NAME_MAX + 1];
+    strcpy(before, browser.find.field.text);
+    if (!edit_key(key))
+        field_key(&browser.find.field, key);
+    if (strcmp(before, browser.find.field.text) != 0)
+        find_again();
+    find_changed();
+}
+
 static void handle_key(struct window *window, const struct key *key)
 {
     if (browser.list.select) {
@@ -1673,8 +2294,25 @@ static void handle_key(struct window *window, const struct key *key)
         reload(window);
         return;
     }
+    update_layout();
+    if (key->code == CTRL('F')) {
+        start_find(window);
+        return;
+    }
+    if (key->code == CTRL('D')) {
+        change_bookmark(window);
+        return;
+    }
+    if (key->code == CTRL('B')) {
+        open_bookmarks(window);
+        return;
+    }
     if (browser.address_active) {
         address_key(key);
+        return;
+    }
+    if (browser.find.is_active) {
+        find_key(key);
         return;
     }
     if (key->code == '\t') {
@@ -1687,6 +2325,9 @@ static void handle_key(struct window *window, const struct key *key)
     if (key->code == KEY_ESCAPE) {
         if (browser.state != IDLE)
             stop(window);
+        else if (browser.find.is_open)
+            close_find();
+        select_nothing();
         set_focus(NULL);
         return;
     }
@@ -1697,10 +2338,15 @@ static void handle_key(struct window *window, const struct key *key)
             page_changed();
         return;
     }
-    if (key->code == KEY_BACKSPACE)
-        go_back(window);
-    else
-        scroll_key(key);
+    switch (key->code) {
+    case KEY_BACKSPACE: go_back(window); break;
+    case CTRL('A'):     select_all(window); break;
+    case CTRL('C'):     copy_selection(window); break;
+    case '+':           zoom_in(window); break; /* these are the same with Ctrl */
+    case '-':           zoom_out(window); break;
+    case '0':           zoom_normal(window); break;
+    default:            scroll_key(key);
+    }
 }
 
 /* Returns whether it was for the scroll bar. */
@@ -1733,6 +2379,8 @@ static void handle_pointer(struct window *window, const struct pointer *pointer)
         list_pointer(pointer);
         return;
     }
+    if (drag_pointer(pointer))
+        return;
     if (!browser.bar.dragging &&
         toolbar_pointer(&browser.toolbar, window, pointer, status_area())) {
         set_text(browser.hovered, sizeof(browser.hovered), "");
@@ -1742,7 +2390,7 @@ static void handle_pointer(struct window *window, const struct pointer *pointer)
         set_text(browser.hovered, sizeof(browser.hovered), "");
         return;
     }
-    if (scroll_pointer(pointer))
+    if (scroll_pointer(pointer) || find_pointer(pointer))
         return;
     bool is_left = pointer->button == BUTTON_LEFT;
     if (pointer->action == POINTER_PRESSED &&
@@ -1771,6 +2419,11 @@ static void handle_pointer(struct window *window, const struct pointer *pointer)
             use_control(control, pointer);
         } else if (is_left) {
             set_focus(NULL);
+            select_nothing();
+            if (pointer->twice && !is_clickable(node))
+                select_word(pointer->x, pointer->y);
+            else
+                hold(pointer);
         }
     } else if (pointer->action == POINTER_RELEASED && is_left) {
         struct node *pressed = browser.pressed;
@@ -1804,7 +2457,7 @@ static const struct window_type type = {
     .pointer = handle_pointer,
     .resized = resized,
     .closed = closed,
-    .min_width = 340,
+    .min_width = 480, /* so that there is room for what is found */
     .min_height = 200,
 };
 
@@ -1831,7 +2484,7 @@ static void open_argument(const char *argument)
     }
     whole[used] = '\0';
     if (url_resolve(NULL, whole, address))
-        navigate(address, ARRIVAL_NEW);
+        navigate(address, NULL, ARRIVAL_NEW);
 }
 
 static const char *argument;
@@ -1843,12 +2496,16 @@ static void run(void)
     browser.current = browser.wanted_scroll = -1;
     browser.width = 760;
     browser.height = 560;
-    toolbar_init(&browser.toolbar, tools, sizeof(tools) / sizeof(tools[0]));
+    browser.zoom = 100;
+    browser.find.pressed = -1;
+    bookmarks_address(browser.home_of_links);
+    bookmarks_changed();
+    toolbar_init(&browser.toolbar, current_tools(), TOOLS);
     window_open(&browser.window, &type, browser.width, browser.height, PROGRAM, NULL);
     if (argument)
         open_argument(argument);
     else
-        navigate(START_PAGE, ARRIVAL_NEW);
+        navigate(START_PAGE, NULL, ARRIVAL_NEW);
     gui_run(&application);
 }
 

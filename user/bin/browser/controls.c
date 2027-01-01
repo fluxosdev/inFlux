@@ -588,29 +588,9 @@ bool control_click(struct page *page, struct node *node, struct area area,
 
 /* --- Sending a form ------------------------------------------------------------------ */
 
-struct output {
-    char *text;
-    size_t length, room;
-    bool has_failed;
-};
-
-static void put(struct output *output, char c)
+static void put_character(struct output *output, char c)
 {
-    if (output->length + 1 >= output->room && !output->has_failed) {
-        size_t room = output->room ? output->room * 2 : 1024;
-        char *text = malloc(room);
-        if (text && output->text)
-            memcpy(text, output->text, output->length);
-        if (text) {
-            free(output->text);
-            output->text = text;
-            output->room = room;
-        } else {
-            output->has_failed = true;
-        }
-    }
-    if (!output->has_failed)
-        output->text[output->length++] = c;
+    put(output, &c, 1);
 }
 
 /* Letters and digits stay as they are, others become codes. */
@@ -620,18 +600,18 @@ static void put_encoded(struct output *output, struct text text)
     for (size_t i = 0; i < text.length; i++) {
         char c = text.start[i];
         if (is_letter(c) || is_digit(c) || c == '-' || c == '_' || c == '.' || c == '*') {
-            put(output, c);
+            put_character(output, c);
         } else if (c == ' ') {
-            put(output, '+');
+            put_character(output, '+');
         } else {
             if (c == '\n') { /* the end of a line is two characters here */
-                put(output, '%');
-                put(output, '0');
-                put(output, 'D');
+                put_character(output, '%');
+                put_character(output, '0');
+                put_character(output, 'D');
             }
-            put(output, '%');
-            put(output, digits[(uint8_t)c >> 4]);
-            put(output, digits[c & 15]);
+            put_character(output, '%');
+            put_character(output, digits[(uint8_t)c >> 4]);
+            put_character(output, digits[c & 15]);
         }
     }
 }
@@ -639,9 +619,9 @@ static void put_encoded(struct output *output, struct text text)
 static void put_pair(struct output *output, const char *name, struct text value)
 {
     if (output->length > 0)
-        put(output, '&');
+        put_character(output, '&');
     put_encoded(output, (struct text){ name, strlen(name) });
-    put(output, '=');
+    put_character(output, '=');
     put_encoded(output, value);
 }
 
@@ -703,7 +683,7 @@ const char *form_submit(struct page *page, struct node *form, struct node *butto
             control_value(page, node, button, &value))
             put_pair(&output, name, value);
     }
-    if (output.has_failed) {
+    if (output.is_partial) {
         free(output.text);
         return "There is not enough memory to send the form.";
     }

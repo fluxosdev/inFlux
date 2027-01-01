@@ -65,6 +65,17 @@ struct text text_next(struct text *rest, char separator)
     return word;
 }
 
+struct text text_until(struct text *rest, char separator)
+{
+    struct text part = { rest->start, 0 };
+    while (part.length < rest->length && part.start[part.length] != separator)
+        part.length++;
+    size_t used = part.length + (part.length < rest->length);
+    rest->start += used;
+    rest->length -= used;
+    return part;
+}
+
 int parse_int(const char *text, int other)
 {
     while (is_blank(*text))
@@ -92,4 +103,42 @@ size_t utf8_put(char *text, uint32_t character)
     static const uint8_t first[] = { 0, 0, 0xC0, 0xE0, 0xF0 };
     text[0] = (char)(first[length] | character);
     return length;
+}
+
+void put(struct output *output, const char *text, size_t length)
+{
+    if (output->length + length + 1 > output->room) {
+        size_t room = (output->length + length + 1) * 2;
+        char *larger = malloc(room);
+        if (!larger) {
+            output->is_partial = true;
+            return;
+        }
+        if (output->text)
+            memcpy(larger, output->text, output->length);
+        free(output->text);
+        output->text = larger;
+        output->room = room;
+    }
+    memcpy(output->text + output->length, text, length);
+    output->length += length;
+}
+
+void put_text(struct output *output, const char *text)
+{
+    put(output, text, strlen(text));
+}
+
+void put_escaped(struct output *output, const char *text, size_t length)
+{
+    size_t start = 0;
+    for (size_t i = 0; i <= length; i++) {
+        const char *code = i == length ? "" : text[i] == '<' ? "&lt;" : text[i] == '&' ? "&amp;"
+                         : text[i] == '"' ? "&quot;" : NULL;
+        if (!code)
+            continue;
+        put(output, text + start, i - start);
+        put_text(output, code);
+        start = i + 1;
+    }
 }

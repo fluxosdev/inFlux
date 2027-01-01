@@ -687,6 +687,12 @@ bool box_is_page(const struct box *box)
            (box->node->tag == TAG_HTML || box->node->tag == TAG_BODY);
 }
 
+static void find_shadow_reach(const struct box *box)
+{
+    if (box->style->shadow && !box->is_anonymous)
+        page->shadow_reach = most(page->shadow_reach, shadow_reach(box->style));
+}
+
 /* Turn positions that are relative to the box around into positions on the page, from the outside
  * to the inside. Only then it is known where boxes with a position of their own go. */
 static void finish(struct box *box, int x, int y, const struct container *container)
@@ -703,6 +709,7 @@ static void finish(struct box *box, int x, int y, const struct container *contai
                               most(box->parent->inner_height, 0));
     }
     box->bounds = (struct area){ box->x, box->y, box->width, box->height };
+    find_shadow_reach(box);
     if (box->marker.length > 0 || box->marker_type) { /* that is at the left of it */
         box->bounds.x -= 80;
         box->bounds.width += 80;
@@ -727,6 +734,7 @@ static void finish(struct box *box, int x, int y, const struct container *contai
                 area.y -= part->box->style->font->ascent;
             } else if (part->box->type == BOX_INLINE) {
                 if (part->is_start) {
+                    find_shadow_reach(part->box);
                     part->box->x = part->x;
                     part->box->y = part->y;
                 }
@@ -760,6 +768,11 @@ static void finish(struct box *box, int x, int y, const struct container *contai
     }
 }
 
+static bool has_background(const struct style *style)
+{
+    return style && (style->background || style->picture || style->layers);
+}
+
 void page_layout(struct page *of_page, int width, int height)
 {
     page = of_page;
@@ -767,6 +780,8 @@ void page_layout(struct page *of_page, int width, int height)
     page->box = NULL;
     page->view_width = width;
     page->view_height = height;
+    page->shadow_reach = 0;
+    page->content = NULL;
     style_page(page);
     boxes_build(page);
 
@@ -784,8 +799,7 @@ void page_layout(struct page *of_page, int width, int height)
     /* The colour behind everything is that of the root, or else of the body. */
     const struct style *root = page->root->style, *body = page->body ? page->body->style : NULL;
     page->background = 0xFFFFFF;
-    page->canvas = root && (root->background || root->picture) ? root
-                 : body && (body->background || body->picture) ? body : NULL;
+    page->canvas = has_background(root) ? root : has_background(body) ? body : NULL;
     if (page->canvas && page->canvas->background)
-        page->background = page->canvas->behind & 0xFFFFFF;
+        page->background = blend(page->canvas->background, 0xFFFFFFFF) & 0xFFFFFF;
 }

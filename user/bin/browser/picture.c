@@ -149,8 +149,8 @@ static void natural_size(const struct box *box, int *width, int *height, int64_t
                          int64_t *down)
 {
     const struct picture *picture = box->node->picture;
-    *width = picture->width;
-    *height = picture->height;
+    *width = zoomed(picture->width);
+    *height = zoomed(picture->height);
     *across = picture->width;
     *down = picture->height;
     int aspect = box->style->aspect;
@@ -222,7 +222,7 @@ struct area picture_fit(enum fit fit, struct size x, struct size y, int width, i
 
 struct area picture_tile(const struct style *style, struct area area)
 {
-    int width = style->picture->width, height = style->picture->height;
+    int width = zoomed(style->picture->width), height = zoomed(style->picture->height);
     enum fit fit = (enum fit)style->picture_fit;
     if (width <= 0 || height <= 0)
         return (struct area){ 0 };
@@ -240,6 +240,31 @@ struct area picture_tile(const struct style *style, struct area area)
         fit = FIT_NONE;
     }
     return picture_fit(fit, style->picture_x, style->picture_y, width, height, area);
+}
+
+struct area gradient_tile(const struct style *style, struct area area)
+{
+    bool has_width = style->picture_width.kind == SIZE_LENGTH;
+    bool has_height = style->picture_height.kind == SIZE_LENGTH;
+    int width = has_width ? size_in(style->picture_width, area.width) : area.width;
+    int height = has_height ? size_in(style->picture_height, area.height) : area.height;
+    return picture_fit(FIT_NONE, style->picture_x, style->picture_y, width, height, area);
+}
+
+struct area tile_range(struct area tile, enum repeat repeat)
+{
+    struct area drawn = drawn_area(), range = { tile.x, tile.y, 1, 1 };
+    if (tile.width <= 0 || tile.height <= 0 || drawn.width <= 0)
+        return (struct area){ 0 };
+    if (repeat != REPEAT_NONE && repeat != REPEAT_Y) {
+        range.x = drawn.x - ((drawn.x - tile.x) % tile.width + tile.width) % tile.width;
+        range.width = drawn.x + drawn.width - range.x;
+    }
+    if (repeat != REPEAT_NONE && repeat != REPEAT_X) {
+        range.y = drawn.y - ((drawn.y - tile.y) % tile.height + tile.height) % tile.height;
+        range.height = drawn.y + drawn.height - range.y;
+    }
+    return range;
 }
 
 /* --- Which are needed --------------------------------------------------------------------- */
@@ -275,8 +300,9 @@ static void look_at(const struct box *box)
         struct area inside = box_content(box);
         const struct picture *picture = box->node->picture;
         struct area shown = picture_fit((enum fit)style->object_fit, style->object_x,
-                                        style->object_y, picture->width ? picture->width : 1,
-                                        picture->height ? picture->height : 1, inside);
+                                        style->object_y,
+                                        picture->width ? zoomed(picture->width) : 1,
+                                        picture->height ? zoomed(picture->height) : 1, inside);
         if (!picture->width) /* it will be cut off maybe, but how is not known */
             shown = (struct area){ 0 };
         use(box->node->picture, area, shown.width, shown.height);

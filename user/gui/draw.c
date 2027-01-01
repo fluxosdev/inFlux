@@ -102,6 +102,11 @@ void set_drawn_area(struct area area)
     limits = (struct area){ area.x + origin_x, area.y + origin_y, area.width, area.height };
 }
 
+uint32_t *drawn_pixels(int x, int y)
+{
+    return pixels_at(x + origin_x, y + origin_y);
+}
+
 void fill(int x, int y, int width, int height, uint32_t colour)
 {
     struct area area = area_intersect(

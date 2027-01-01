@@ -16,9 +16,12 @@
  *   boxes.c     makes boxes for the elements that can be seen
  *   layout.c    decides where the boxes go, with lines.c for text, tables.c, flex.c and grid.c
  *   picture.c   finds out which pictures are needed, which the library in user/picture reads
- *   paint.c     draws what can be seen of them, and finds out what is at a position
+ *   effects.c   draws round corners, shadows and gradients for...
+ *   paint.c     ...which draws what can be seen of them, and finds out what is at a position
  *
- * controls.c is about the fields and buttons in forms, and main.c about the window.
+ * controls.c is about the fields and buttons in forms, cookies.c about what servers want to be told
+ * again, extract.c about the text of the page, for finding and copying, bookmarks.c and store.c about
+ * files that are kept, and main.c about the window.
  */
 
 /* --- memory.c -------------------------------------------------------------- */
@@ -71,11 +74,27 @@ struct text text_trim(struct text text);
 /* Cut off the next word that ends with a blank, or with `separator`. It is empty at the end. */
 struct text text_next(struct text *rest, char separator);
 
+/* Cut off everything up to the next separator, which is left out. */
+struct text text_until(struct text *rest, char separator);
+
 /* Read a number at the start of a text. Returns `other` if there is none. */
 int parse_int(const char *text, int other);
 
 /* Write a character as UTF-8. Returns how many bytes that were, at most 4. */
 size_t utf8_put(char *text, uint32_t character);
+
+/* A text that is put together. What there is no memory for is left out, and then `is_partial` is
+ * set. The memory is from malloc(), and there is no terminator. */
+struct output {
+    char *text;
+    size_t length, room;
+    bool is_partial;
+};
+
+void put(struct output *output, const char *text, size_t length);
+void put_text(struct output *output, const char *text);
+/* So that nothing in it is taken for a tag. */
+void put_escaped(struct output *output, const char *text, size_t length);
 
 /* --- fonts.c --------------------------------------------------------------- */
 
@@ -209,12 +228,16 @@ struct page {
     int rule_count;
     int round; /* how often the styles have been found out */
 
+    int zoom;  /* in percent */
+
     /* The result. */
     int view_width, view_height; /* of the part of the window for it */
     struct box *box;
     int width, height;
     uint32_t background;
     const struct style *canvas; /* that of the element whose background is behind all, or NULL */
+    int shadow_reach; /* how far shadows can be seen around their boxes */
+    struct content *content; /* the text of it, or NULL if nobody has asked for that yet */
 };
 
 struct atom *page_atom(struct page *page, struct text name);
@@ -327,6 +350,8 @@ enum repeat { REPEAT_BOTH, REPEAT_NONE, REPEAT_X, REPEAT_Y, REPEAT_SPACE, REPEAT
 #define DECORATION_THROUGH   4
 
 enum { SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM, SIDE_LEFT, SIDES };
+enum { CORNER_TOP_LEFT, CORNER_TOP_RIGHT, CORNER_BOTTOM_RIGHT, CORNER_BOTTOM_LEFT, CORNERS };
+enum clip { CLIP_BORDER, CLIP_PADDING, CLIP_CONTENT, CLIP_TEXT }; /* where the background is */
 
 /* Colours are 0xAARRGGBB, where AA is the opacity. */
 #define COLOUR_NONE    0x00000000u /* transparent */
@@ -353,6 +378,7 @@ struct style {
     uint8_t justify_items, justify_self;
     uint8_t picture_repeat, picture_fit; /* for the one in the background */
     uint8_t object_fit;                  /* for the content if that is a picture */
+    uint8_t background_clip;
     uint32_t background;
     uint32_t border_colour[SIDES];
     struct size width, height, min_width, min_height, max_width, max_height;
@@ -367,7 +393,10 @@ struct style {
     int z_index, order;
     const char *content; /* for ::before and ::after, or NULL */
     struct picture *picture; /* in the background, or NULL */
-    uint32_t veil;           /* a colour over it that lets something through, or 0 */
+    uint32_t veil;           /* a colour of the gradients in the background, or 0 */
+    const struct text *layers; /* all of the background, if there are gradients, or NULL */
+    const struct text *shadow; /* or NULL. Both of these are only read when they are drawn. */
+    struct size radius[CORNERS];
     const struct text *grid[GRID_PARTS]; /* or NULL */
 
     /* Found out from the above, and from what the element is in. */
@@ -444,6 +473,17 @@ int property_count(void);
  * the list. Returns false if it is not valid. */
 bool value_parse(struct declarations *list, int property, struct text text);
 
+/* Read a position such as "center", "right 10px top" or "50% 0". A percentage is one of the room that
+ * is left. Nothing changes if it is not valid. */
+void value_position(struct size *x, struct size *y, struct text text,
+                    const struct context *context);
+
+/* Have all pages in this size from now on, in percent. */
+void values_zoom(int percent);
+/* From the pixels that a page is about to those on the screen, and back. */
+int zoomed(int pixels);
+int unzoomed(int pixels);
+
 /* Find out what a length is for an element. */
 struct size value_size(const struct value *value, const struct context *context);
 
@@ -485,6 +525,10 @@ struct token css_next(struct scanner *scanner);
 /* Go to the end of what has been opened by the last token, which is after the bracket that closes
  * it. Returns what is inside. */
 struct text css_skip_block(struct scanner *scanner);
+
+/* Get the next part of a text with several values, such as "2px" in "2px 2px red". Returns false at
+ * the end, or if it is none. */
+bool value_next(struct scanner *scanner, struct value *value);
 
 /* Read declarations, such as in the attribute `style`. Addresses are relative to `base`. */
 struct declaration *css_declarations(struct page *page, struct arena *arena, struct text text,
@@ -581,12 +625,14 @@ struct fragment {
     struct text text;
     int x, y, width, height; /* for text, y is the baseline */
     bool is_start, is_end;   /* for an inline box that is split up */
+    const struct run *run;   /* where it is in the text of the page, or NULL. See extract.c. */
 };
 
 struct line {
     struct line *next;
     int y, height, baseline;
     struct fragment *first, *last;
+    bool has_break; /* it ends here because the page wants that */
 };
 
 struct item {
@@ -729,6 +775,11 @@ struct area picture_fit(enum fit fit, struct size x, struct size y, int width, i
                         struct area area);
 /* The same for the first of those in the background. */
 struct area picture_tile(const struct style *style, struct area area);
+/* The same for a gradient, which has no size of its own. */
+struct area gradient_tile(const struct style *style, struct area area);
+/* Find out where the tiles are that cover the area that is drawn: the first and the end, in steps of
+ * the size of the tile. */
+struct area tile_range(struct area tile, enum repeat repeat);
 
 /* Find out which pictures are where, if this part of the page can be seen. */
 void pictures_look(struct page *page, int top, int height);
@@ -741,6 +792,47 @@ bool pictures_drop(struct page *page, int distance);
 /* Keep its size for the next time that a page has it. */
 void picture_remember(const struct picture *picture);
 void pictures_free(struct page *page);
+
+/* --- effects.c ------------------------------------------------------------- */
+
+/* The radii of round corners, in both directions. */
+struct radii {
+    float x[CORNERS], y[CORNERS];
+};
+
+/* Find out those of a box. Returns false if no corner is round. */
+bool radii_find(const struct style *style, struct area area, struct radii *radii);
+/* The same inside of its borders. */
+struct radii radii_inside(const struct radii *radii, const int borders[SIDES]);
+
+/* While something is drawn that must not be seen outside of round corners: what was there before. */
+struct rounding {
+    struct area area;
+    struct radii radii;
+    struct area corners[CORNERS]; /* as far as they can be seen */
+    uint32_t *before;             /* or NULL if there is nothing to do */
+};
+
+void rounding_start(struct rounding *rounding, struct area area, const struct radii *radii);
+void rounding_end(struct rounding *rounding);
+
+/* Draw borders with round corners. The colours are opaque, or 0 for a side that has none. */
+void draw_round_borders(struct area area, const struct radii *radii, const int widths[SIDES],
+                        const uint32_t colours[SIDES]);
+
+/* Draw the shadows that are around a box, or those inside of the area within its borders. `radii` can
+ * be NULL. */
+void draw_shadows(const struct style *style, struct area area, const struct radii *radii,
+                  bool is_inside);
+int shadow_reach(const struct style *style);
+
+/* Cut off the next layer of a background or shadow, which ends with a comma. */
+struct text next_layer(struct text *rest);
+/* Find a gradient in a layer, such as linear-gradient(...). Returns false if there is none. */
+bool gradient_find(struct text layer, struct text *gradient);
+/* Fill the area with a gradient, and repeat it in everything that is drawn if it is smaller. */
+void draw_gradient(const struct style *style, struct text gradient, struct area tile,
+                   enum repeat repeat);
 
 /* --- controls.c ------------------------------------------------------------ */
 
@@ -811,6 +903,10 @@ const char *form_submit(struct page *page, struct node *form, struct node *butto
 
 /* --- paint.c --------------------------------------------------------------- */
 
+/* Whether what is in a box cannot be seen outside of it, and where its inside is. */
+bool box_clips(const struct box *box);
+struct area box_inside(const struct box *box);
+
 /* Draw the page, as far as it is within the area that can be drawn on. `focus` is a control. */
 void page_draw(const struct page *page, const struct node *focus);
 
@@ -822,6 +918,90 @@ int page_position(const struct page *page, const char *name);
 /* An element of what can be seen, or NULL. It should stay where it is if the layout changes. */
 struct node *page_anchor(const struct page *page, int top, int height);
 
+/* --- extract.c ------------------------------------------------------------- */
+
+/* Positions in the text of a page, in bytes. */
+struct range {
+    size_t start, end;
+};
+
+/* A piece of the text that is in one place. */
+struct run {
+    struct fragment *part;
+    size_t start;
+};
+
+/* All text that can be seen on a page. It is there until the next layout, or until that of another
+ * page is needed. */
+struct content {
+    char *text;
+    size_t length;
+    uint32_t hash; /* to find out whether it has changed */
+    struct run *runs;
+    int run_count;
+
+    /* What paint.c shows in other colours. */
+    struct range *matches;
+    int match_count, current; /* one of them, or -1 */
+    struct range selection;
+};
+
+/* These two have to be used below with_memory(). Get the text of a page. The result is NULL if there
+ * has been no layout. */
+struct content *content_get(struct page *page);
+/* Look for a text, where upper and lower case do not matter, and set `matches`. */
+void content_find(struct page *page, const char *wanted);
+
+/* The position in the text that is closest to one on the page, and the other way round. */
+size_t content_position(const struct content *content, int x, int y);
+struct area content_area(const struct content *content, size_t position);
+/* The word at a position, which can be empty. */
+struct range content_word(const struct content *content, size_t position);
+/* How wide the first bytes of a part of a line are. */
+int fragment_width(const struct fragment *part, size_t length);
+
+/* --- store.c --------------------------------------------------------------- */
+
+/* Read a file of up to `most` bytes. Returns memory from malloc(), with a terminator, or NULL. */
+char *file_read(const char *path, size_t most, size_t *length);
+/* Write a file, which is never there in part. Returns 0 or an error. */
+int file_write(const char *path, const char *data, size_t length);
+
+/* --- bookmarks.c ----------------------------------------------------------- */
+
+/* They are links in a page in the directory of the user. Get its address. */
+void bookmarks_address(char address[URL_SIZE]);
+/* Make that page if it is not there yet. */
+void bookmarks_create(void);
+bool bookmarks_have(const char *address);
+/* These two return 0 or an error. */
+int bookmarks_add(const char *address, const char *title);
+int bookmarks_remove(const char *address);
+/* Whether the file is another one than the last time. */
+bool bookmarks_changed(void);
+
+/* --- cookies.c ------------------------------------------------------------- */
+
+/* For the process with the window. Before they are used: see whether another window has changed
+ * them. */
+void cookies_update(void);
+/* All of them as a text, from malloc(), or NULL. */
+char *cookies_write(size_t *length);
+/* Take a new one in the same form, which is changed for that, and write it to the files later. */
+void cookies_take(char *text);
+void cookies_save(void);
+int cookies_count(void);
+void cookies_clear(void);
+
+/* For the process that gets a file. First take the text with all of them, which is changed for that,
+ * and then say what the file is for: a part of this page, or something that it has sent us to, in
+ * which case the address can be empty. `changed` gets each new cookie as a text. */
+void cookies_read(char *text);
+void cookies_start(const char *page, bool is_part, void (*changed)(const char *line));
+/* These two are for http.h. */
+void cookies_get(const char *address, bool with_form, char text[MAX_COOKIES_SENT]);
+void cookies_set(const char *address, const char *text, int64_t server_time);
+
 /* --- loader.c and fetch.c -------------------------------------------------- */
 
 /* The other process writes such parts to a pipe, each followed by `length` bytes. */
@@ -830,6 +1010,7 @@ struct part {
         PART_ADDRESS, /* where the file was in the end */
         PART_TYPE,    /* its content type, which can be empty */
         PART_STATUS,  /* the answer of the server, as a text */
+        PART_COOKIE,  /* a new one, as in cookies.c */
         PART_NO_MEMORY, /* a problem too, but it could work later */
         PART_PICTURE, /* a struct decoded. What follows as data are the colours then. */
         PART_DATA,
@@ -839,11 +1020,13 @@ struct part {
     uint32_t length;
 };
 
-/* What this process gets as its input: this, the address and the form. For a picture, there is no
+/* What this process gets as its input: this, the address, that of the page that it is a part of or
+ * that has sent us there, which can be empty, the cookies and the form. For a picture, there is no
  * form, but the address can be a data: address of any length. */
 struct order {
-    uint32_t address_length, form_length;
+    uint32_t address_length, page_length, cookies_length, form_length;
     bool has_form;
+    bool is_part; /* of the page */
     bool is_picture;
     int width, height; /* how large the picture will be shown, or 0 */
 };
@@ -863,15 +1046,19 @@ struct transfer {
     bool is_done;
 
     /* What is being read. */
+    char *cookie; /* as much as there is of it, or NULL */
     struct part part;
     size_t part_read; /* also of the structure itself */
 };
 
-/* Start to load a file: http://, https:// or file://. */
+/* Start to load a file: http://, https:// or file://. `page` is the address of the page that has
+ * sent us there, or NULL if it was the user. */
 void transfer_start(struct transfer *transfer, const char *address, const char *form,
-                    size_t form_length);
-/* The same for a picture, whose colours are the data then. */
-void transfer_start_picture(struct transfer *transfer, const char *address, int width, int height);
+                    size_t form_length, const char *page);
+/* The same for a part of a page. For a picture, the colours are the data then. */
+void transfer_start_sheet(struct transfer *transfer, const char *address, const char *page);
+void transfer_start_picture(struct transfer *transfer, const char *address, int width, int height,
+                            const char *page);
 /* Read what there is. This waits if there is nothing yet. */
 void transfer_read(struct transfer *transfer);
 /* Do not wait for the rest. */

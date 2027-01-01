@@ -1,19 +1,9 @@
+#include <inflate.h>
 #include <picture_file.h>
 
-/* Reading PNG files: https://www.w3.org/TR/png-3/. Their data is compressed as in RFC 1951. */
-
-#define WINDOW_SIZE 0x8000 /* how far back something can be that is repeated */
-#define MAX_BITS    15     /* of a code */
-#define FAST_BITS   9
+/* Reading PNG files: https://www.w3.org/TR/png-3/. */
 
 enum colour_type { GREY = 0, RGB = 2, PALETTE = 3, GREY_ALPHA = 4, RGB_ALPHA = 6 };
-
-struct codes {
-    uint16_t counts[MAX_BITS + 1]; /* how many there are of each length */
-    uint16_t symbols[288];         /* in the order of their codes */
-    uint16_t fast[1 << FAST_BITS]; /* for the bits that come next: the length of the code times 512
-                                    * and its symbol, or 0 if it is longer */
-};
 
 struct png {
     const uint8_t *at, *end;
@@ -28,17 +18,13 @@ struct png {
 
     /* The compressed data, which is in several parts of the file. */
     size_t left; /* of the current one */
-    uint32_t bits;
-    int bit_count;
-    int missing;  /* how many bits have been added after the end */
-    bool is_over; /* some of those have been used */
+    struct inflate inflate;
 
     /* What comes out of it, for the next row. */
-    uint8_t window[WINDOW_SIZE];
-    size_t written;
     uint8_t *row, *before; /* each with the type of the filter at the start */
-    size_t row_size, row_used;
+    size_t row_size;
     int y, pass;
+    bool has_rows;
     int pass_width, pass_height;
     uint32_t *colours; /* for one row */
     uint32_t *whole;   /* all of it if it is interlaced */
@@ -51,9 +37,10 @@ static uint32_t read_32(const uint8_t *bytes)
 
 /* --- The compressed data ----------------------------------------------------------- */
 
-/* Go to the next part of the data. Returns false if there is none. */
-static bool next_part(struct png *png)
+/* Get the data of the next part of the file that has some. Returns false if there is none. */
+static bool next_part(void *context, const uint8_t **data, size_t *size)
 {
+    struct png *png = context;
     while (png->left == 0) {
         if ((size_t)(png->end - png->at) < 12 + 8) /* the end of this part and the start of one */
             return false;
@@ -66,227 +53,11 @@ static bool next_part(struct png *png)
         if (png->left == 0 && length > 0)
             return false;
     }
+    *data = png->at;
+    *size = png->left;
+    png->at += png->left;
+    png->left = 0;
     return true;
-}
-
-/* Have this many bits ready, at the bottom of `bits`. After the end they are 0. */
-static void fill_bits(struct png *png, int count)
-{
-    while (png->bit_count < count) {
-        uint32_t byte = 0;
-        if (png->left > 0 || next_part(png)) {
-            byte = *png->at++;
-            png->left--;
-        } else {
-            png->missing += 8;
-        }
-        png->bits |= byte << png->bit_count;
-        png->bit_count += 8;
-    }
-}
-
-static void skip_bits(struct png *png, int count)
-{
-    png->bits >>= count;
-    png->bit_count -= count;
-    png->is_over |= png->missing > png->bit_count;
-}
-
-/* Get some bits, the lowest one first. */
-static uint32_t read_bits(struct png *png, int count)
-{
-    fill_bits(png, count);
-    uint32_t result = png->bits & ((1u << count) - 1);
-    skip_bits(png, count);
-    return result;
-}
-
-/* Make the codes from their lengths. Returns false if that is not possible. */
-static bool make_codes(struct codes *codes, const uint8_t *lengths, int count)
-{
-    uint16_t offsets[MAX_BITS + 2] = { 0 };
-    memset(codes, 0, sizeof(*codes));
-    for (int i = 0; i < count; i++)
-        codes->counts[lengths[i]]++;
-    codes->counts[0] = 0;
-    int left = 1;
-    for (int length = 1; length <= MAX_BITS; length++) {
-        left = left * 2 - codes->counts[length];
-        if (left < 0)
-            return false;
-        offsets[length + 1] = (uint16_t)(offsets[length] + codes->counts[length]);
-    }
-    for (int i = 0; i < count; i++) {
-        if (lengths[i])
-            codes->symbols[offsets[lengths[i]]++] = (uint16_t)i;
-    }
-    int code = 0, index = 0;
-    for (int length = 1; length <= FAST_BITS; length++, code <<= 1) {
-        for (int i = 0; i < codes->counts[length]; i++, code++) {
-            int reversed = 0; /* as the first bit of a code is the lowest one that comes */
-            for (int bit = 0; bit < length; bit++)
-                reversed |= (code >> bit & 1) << (length - 1 - bit);
-            for (int j = reversed; j < 1 << FAST_BITS; j += 1 << length)
-                codes->fast[j] = (uint16_t)(length << 9 | codes->symbols[index]);
-            index++;
-        }
-    }
-    return true;
-}
-
-/* Read a code. Returns -1 if there is no such one. */
-static int read_symbol(struct png *png, const struct codes *codes)
-{
-    fill_bits(png, MAX_BITS);
-    uint16_t fast = codes->fast[png->bits & ((1 << FAST_BITS) - 1)];
-    if (fast) {
-        skip_bits(png, fast >> 9);
-        return fast & 0x1FF;
-    }
-    int code = 0, first = 0, index = 0;
-    for (int length = 1; length <= MAX_BITS; length++) {
-        code |= (int)read_bits(png, 1);
-        int count = codes->counts[length];
-        if (code - first < count)
-            return codes->symbols[index + code - first];
-        index += count;
-        first = (first + count) << 1;
-        code <<= 1;
-    }
-    return -1;
-}
-
-static void finish_row(struct png *png);
-
-static void put_byte(struct png *png, uint8_t byte)
-{
-    png->window[png->written++ % WINDOW_SIZE] = byte;
-    if (png->y >= png->pass_height)
-        return; /* more than there should be */
-    png->row[png->row_used++] = byte;
-    if (png->row_used == png->row_size)
-        finish_row(png);
-}
-
-static bool is_complete(const struct png *png)
-{
-    return png->y >= png->pass_height;
-}
-
-static bool read_stored(struct png *png)
-{
-    read_bits(png, png->bit_count % 8);
-    uint32_t length = read_bits(png, 16), inverse = read_bits(png, 16);
-    if (length != (inverse ^ 0xFFFF))
-        return false;
-    while (length-- > 0 && !png->is_over)
-        put_byte(png, (uint8_t)read_bits(png, 8));
-    return true;
-}
-
-static bool read_compressed(struct png *png, const struct codes *literals,
-                            const struct codes *distances)
-{
-    static const uint16_t length_bases[] = {
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
-        131, 163, 195, 227, 258,
-    };
-    static const uint8_t length_bits[] = {
-        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-    };
-    static const uint16_t distance_bases[] = {
-        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-    };
-    while (!png->is_over && !is_complete(png)) {
-        int symbol = read_symbol(png, literals);
-        if (symbol < 0 || symbol > 285)
-            return false;
-        if (symbol < 256) {
-            put_byte(png, (uint8_t)symbol);
-            continue;
-        }
-        if (symbol == 256)
-            return true;
-        uint32_t length = length_bases[symbol - 257] + read_bits(png, length_bits[symbol - 257]);
-        symbol = read_symbol(png, distances);
-        if (symbol < 0 || symbol > 29)
-            return false;
-        uint32_t distance = distance_bases[symbol] +
-                            read_bits(png, symbol < 4 ? 0 : symbol / 2 - 1);
-        if (distance > png->written)
-            return false;
-        while (length-- > 0)
-            put_byte(png, png->window[(png->written - distance) % WINDOW_SIZE]);
-    }
-    return true;
-}
-
-/* Read the codes that a block has for itself. */
-static bool read_codes(struct png *png, struct codes *literals, struct codes *distances)
-{
-    static const uint8_t order[] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1,
-                                     15 };
-    uint8_t lengths[320] = { 0 };
-    int literal_count = (int)read_bits(png, 5) + 257, distance_count = (int)read_bits(png, 5) + 1;
-    int count = (int)read_bits(png, 4) + 4, all = literal_count + distance_count;
-    if (literal_count > 286)
-        return false;
-    for (int i = 0; i < count; i++)
-        lengths[order[i]] = (uint8_t)read_bits(png, 3);
-    struct codes codes;
-    if (!make_codes(&codes, lengths, 19))
-        return false;
-    memset(lengths, 0, sizeof(lengths));
-    for (int i = 0; i < all;) {
-        int symbol = read_symbol(png, &codes);
-        if (symbol < 0 || png->is_over)
-            return false;
-        if (symbol < 16) {
-            lengths[i++] = (uint8_t)symbol;
-            continue;
-        }
-        if (symbol == 16 && i == 0)
-            return false;
-        uint8_t value = symbol == 16 ? lengths[i - 1] : 0;
-        int repeats = symbol == 16 ? 3 + (int)read_bits(png, 2)
-                    : symbol == 17 ? 3 + (int)read_bits(png, 3) : 11 + (int)read_bits(png, 7);
-        if (repeats > all - i)
-            return false;
-        while (repeats-- > 0)
-            lengths[i++] = value;
-    }
-    return make_codes(literals, lengths, literal_count) &&
-           make_codes(distances, lengths + literal_count, distance_count);
-}
-
-static void read_data(struct png *png)
-{
-    static struct codes literals, distances;
-    read_bits(png, 16); /* the size of the window and the like */
-    for (bool is_last = false; !is_last && !png->is_over && !is_complete(png);) {
-        is_last = read_bits(png, 1);
-        uint32_t type = read_bits(png, 2);
-        if (type == 0) {
-            if (!read_stored(png))
-                return;
-            continue;
-        }
-        if (type == 1) {
-            uint8_t lengths[288];
-            memset(lengths, 8, 144);
-            memset(lengths + 144, 9, 112);
-            memset(lengths + 256, 7, 24);
-            memset(lengths + 280, 8, 8);
-            make_codes(&literals, lengths, 288);
-            memset(lengths, 5, 30);
-            make_codes(&distances, lengths, 30);
-        } else if (type == 3 || !read_codes(png, &literals, &distances)) {
-            return;
-        }
-        if (!read_compressed(png, &literals, &distances))
-            return;
-    }
 }
 
 /* --- Rows --------------------------------------------------------------------------- */
@@ -383,7 +154,6 @@ static const struct {
 static void start_pass(struct png *png)
 {
     png->y = 0;
-    png->row_used = 0;
     png->pass_width = png->width;
     png->pass_height = png->height;
     if (png->is_interlaced) {
@@ -396,13 +166,11 @@ static void start_pass(struct png *png)
     memset(png->before, 0, png->row_size);
 }
 
-static void finish_row(struct png *png)
+/* Use a row. Returns false if it makes no sense. */
+static bool finish_row(struct png *png)
 {
-    png->row_used = 0;
-    if (!undo_filter(png)) {
-        png->is_over = true;
-        return;
-    }
+    if (!undo_filter(png))
+        return false;
     if (png->is_interlaced) {
         size_t y = (size_t)(passes[png->pass].y + png->y * passes[png->pass].step_y);
         uint32_t *target = png->whole + y * (size_t)png->width + passes[png->pass].x;
@@ -421,6 +189,18 @@ static void finish_row(struct png *png)
         png->pass++;
         start_pass(png);
     }
+    return true;
+}
+
+static void read_data(struct png *png)
+{
+    start_pass(png);
+    inflate_start(&png->inflate, next_part, png);
+    inflate_skip_zlib_header(&png->inflate);
+    while (png->y < png->pass_height &&
+           inflate_read(&png->inflate, png->row, png->row_size) == png->row_size &&
+           finish_row(png))
+        png->has_rows = true;
 }
 
 /* --- The file ------------------------------------------------------------------------- */
@@ -490,9 +270,8 @@ static const char *read_file(struct png *png)
                 break;
             png->at = data;
             png->left = is_cut ? (size_t)(png->end - data) : length;
-            start_pass(png);
             read_data(png);
-            for (int y = 0; y < png->height && png->is_interlaced && png->written > 0; y++)
+            for (int y = 0; y < png->height && png->is_interlaced && png->has_rows; y++)
                 sink_row(png->sink, png->whole + (size_t)y * (size_t)png->width);
             return png->sink->row > 0 ? NULL : "The file is broken.";
         }

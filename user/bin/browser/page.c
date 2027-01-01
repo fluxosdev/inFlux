@@ -142,6 +142,7 @@ struct page *page_open(const char *text, size_t length, const char *type, const 
     memset(page, 0, sizeof(*page));
     snprintf(page->address, sizeof(page->address), "%s", address);
     snprintf(page->base, sizeof(page->base), "%s", address);
+    page->zoom = 100;
     struct opening opening = { page, text, type, length };
     if (with_memory(open_page, &opening))
         return page;

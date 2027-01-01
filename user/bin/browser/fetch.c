@@ -15,6 +15,8 @@ static struct {
     size_t length, room;
 } file;
 
+#define MAX_COOKIE_TEXT (8u << 20)
+
 /* If the browser does not want the file any more, this process has nothing left to do. */
 static void send(enum part_type type, const void *data, size_t length)
 {
@@ -163,7 +165,12 @@ static void fetch_file(char *address)
 
 /* --- Files of web servers --------------------------------------------------- */
 
-static void fetch_web(const char *address, const char *form, size_t form_length)
+static void send_cookie(const char *line)
+{
+    send_text(PART_COOKIE, line);
+}
+
+static void fetch_web(const char *address, const char *page, const char *form, size_t form_length)
 {
     static struct http http;
     const struct http_request request = {
@@ -173,7 +180,12 @@ static void fetch_web(const char *address, const char *form, size_t form_length)
                       : "text/html,application/xhtml+xml,text/css,text/plain;q=0.9,*/*;q=0.5",
         .form = form,
         .form_length = form_length,
+        .form_page = page,
+        .may_compress = true,
+        .get_cookies = cookies_get,
+        .set_cookie = cookies_set,
     };
+    cookies_start(page, order.is_part, send_cookie);
     char status[16];
     if (!http_open(&http, address, &request)) {
         send_text(PART_PROBLEM, http.problem);
@@ -235,19 +247,35 @@ static void fetch_data(char *address)
     send_end();
 }
 
+/* Read a text of this length that follows. Returns NULL if that is not possible. */
+static char *read_text(size_t length)
+{
+    char *text = malloc(length + 1);
+    if (!text || !read_input(text, length))
+        return NULL;
+    text[length] = '\0';
+    return text;
+}
+
 int fetch(void)
 {
     if (!read_input(&order, sizeof(order)) || order.form_length > MAX_FORM ||
+        order.page_length >= URL_SIZE || order.cookies_length > MAX_COOKIE_TEXT ||
         order.address_length > (order.is_picture ? MAX_PICTURE : URL_SIZE - 1))
         return 1;
-    char *address = malloc(order.address_length + 1ul);
-    if (!address || !read_input(address, order.address_length))
+    char *address = read_text(order.address_length), *page = NULL, *cookies = NULL;
+    if (address)
+        page = read_text(order.page_length);
+    if (page)
+        cookies = read_text(order.cookies_length);
+    if (!cookies)
         return 1;
-    address[order.address_length] = '\0';
+    cookies_read(cookies);
+    free(cookies);
     char *form = NULL;
     if (order.has_form) {
-        form = malloc(order.form_length + 1ul);
-        if (!form || !read_input(form, order.form_length)) {
+        form = read_text(order.form_length);
+        if (!form) {
             send_text(PART_PROBLEM, "There is not enough memory to send the form.");
             return 1;
         }
@@ -257,6 +285,6 @@ int fetch(void)
     else if (url_has_scheme(address, "file"))
         fetch_file(address);
     else
-        fetch_web(address, form, order.form_length);
+        fetch_web(address, page, form, order.form_length);
     return 0;
 }

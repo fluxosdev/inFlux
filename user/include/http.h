@@ -28,13 +28,31 @@ const char *url_fragment(const char *address);
 
 /* --- http.c ---------------------------------------------------------------- */
 
+#define MAX_COOKIES_SENT 8192 /* bytes for one request, with the terminator */
+#define MAX_COOKIE       4400 /* as it comes from a server, with the terminator */
+
 struct http_request {
     const char *agent;  /* the name of the program */
     const char *accept; /* the types that it can use, such as "text/html" */
     /* What the user has filled in, or NULL to just get the file. */
     const char *form;
     size_t form_length;
+    const char *form_page; /* the address of the page with the form, or NULL if that is unknown */
+    bool may_compress;     /* the server can send the file compressed, which is undone here */
+
+    /* For cookies, or NULL. The first function puts together what to send to an address, such as
+     * "a=1; b=2", or an empty text. The second one is called for each that comes from there, with
+     * the time that it is for the server, or 0. This is also done for each address on the way to
+     * the last one. */
+    void (*get_cookies)(const char *address, bool with_form, char text[MAX_COOKIES_SENT]);
+    void (*set_cookie)(const char *address, const char *text, int64_t server_time);
 };
+
+/* Read the time in a header, such as "Sun, 06 Nov 1994 08:49:37 GMT", in seconds since the start of
+ * 1970. Returns 0 if it is none. */
+int64_t http_time(const char *text);
+/* The same for the time that it is for this computer, which can be in any time zone. */
+int64_t http_now(void);
 
 struct http {
     char address[URL_SIZE]; /* where the server has sent us in the end */
@@ -50,6 +68,8 @@ struct http {
     bool is_chunked; /* the file comes in parts, as the server did not know its size at first */
     bool is_first;   /* there has not been a part yet */
     bool is_done;
+    struct inflate *inflate; /* or NULL if the file is not compressed */
+    bool is_inflating;       /* its header has been read */
     char input[0x10000]; /* what has arrived but has not been used yet */
     size_t start, end;
 };

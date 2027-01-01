@@ -63,6 +63,10 @@ void draw_outline(int x, int y, int width, int height, uint32_t colour);
 void draw_raised(int x, int y, int width, int height);
 void draw_sunken(int x, int y, int width, int height);
 
+/* The colours of a row from a position on, which has to be in the area that can be drawn on. They can
+ * be read and changed up to the end of that. */
+uint32_t *drawn_pixels(int x, int y);
+
 /* A picture made of characters, with `rows` strings: 'X' is black, '.' white, '#' has the given
  * colour, and anything else leaves what is there. */
 void draw_pattern(int x, int y, const char *const pattern[], int rows, uint32_t colour);
@@ -157,6 +161,9 @@ enum icon_name {
     ICON_FORWARD,
     ICON_STOP,
     ICON_INSTALL,
+    ICON_BOOKMARK,
+    ICON_NO_BOOKMARK,
+    ICON_BOOKMARKS,
     ICON_COUNT,
 };
 

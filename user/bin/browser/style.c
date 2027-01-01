@@ -43,8 +43,8 @@ static bool range_matches(struct page *page, struct text text)
         bool is_left = is_letter(parts[i].value.length > 0 ? parts[i].value.start[0] : '0');
         struct text name = parts[is_left ? i : i + 1].value;
         struct text value = parts[is_left ? i + 1 : i].value;
-        int size = text_is(name, "width") ? page->view_width
-                 : text_is(name, "height") ? page->view_height : -1;
+        int size = text_is(name, "width") ? unzoomed(page->view_width)
+                 : text_is(name, "height") ? unzoomed(page->view_height) : -1;
         if (size < 0)
             return false;
         int order = compare_size(page, value, size);
@@ -82,7 +82,7 @@ static bool feature_matches(struct page *page, struct text text)
     }
     struct text value = text_trim((struct text){ text.start + colon + 1,
                                                  text.length - colon - 1 });
-    int width = page->view_width, height = page->view_height;
+    int width = unzoomed(page->view_width), height = unzoomed(page->view_height);
     if (text_is(name, "min-width"))
         return compare_size(page, value, width) >= 0;
     if (text_is(name, "max-width"))
@@ -638,12 +638,12 @@ static const struct declaration *find_hints(struct page *page, struct node *node
 
 /* --- Variables --------------------------------------------------------------- */
 
-struct output {
+struct expansion {
     char text[MAX_VALUE];
     size_t length;
 };
 
-static bool put(struct output *output, struct text text)
+static bool expand(struct expansion *output, struct text text)
 {
     if (text.length > sizeof(output->text) - output->length)
         return false;
@@ -653,7 +653,7 @@ static bool put(struct output *output, struct text text)
 }
 
 /* Copy a value, with what the variables in it stand for. Returns false if one is not there. */
-static bool substitute(struct output *output, struct text text,
+static bool substitute(struct expansion *output, struct text text,
                        const struct variable *variables, int depth)
 {
     static const char start[] = "var(";
@@ -665,7 +665,7 @@ static bool substitute(struct output *output, struct text text,
                !(text.length - length >= strlen(start) && text.start[length + 3] == '(' &&
                  text_is((struct text){ text.start + length, strlen(start) }, start)))
             length++;
-        if (!put(output, (struct text){ text.start, length }))
+        if (!expand(output, (struct text){ text.start, length }))
             return false;
         if (length == text.length)
             return true;
@@ -695,7 +695,7 @@ static bool substitute(struct output *output, struct text text,
     return true;
 }
 
-static struct output output;
+static struct expansion output;
 
 /* Returns a text without a start if there is no value. */
 static struct text resolve(struct page *page, struct text text, const struct variable *variables)
@@ -806,7 +806,7 @@ static const struct variable *find_variables(struct page *page, const struct sou
     return result;
 }
 
-#define MAX_PROPERTIES 128
+#define MAX_PROPERTIES 160
 
 struct winners {
     const struct variable *variables;
@@ -854,14 +854,14 @@ static const char *read_content(struct page *page, const struct node *node,
         if (token.type == TOKEN_OTHER && token.c == '/')
             break; /* what follows is for screen readers */
         if (token.type == TOKEN_STRING) {
-            put(&output, token.text);
+            expand(&output, token.text);
         } else if (token.type == TOKEN_NAME) {
             if (text_is(token.text, "none") || text_is(token.text, "normal"))
                 return NULL;
             if (text_is(token.text, "open-quote"))
-                put(&output, (struct text){ "\u201C", 3 });
+                expand(&output, (struct text){ "\u201C", 3 });
             else if (text_is(token.text, "close-quote"))
-                put(&output, (struct text){ "\u201D", 3 });
+                expand(&output, (struct text){ "\u201D", 3 });
         } else if (token.type == TOKEN_FUNCTION) {
             struct text inside = text_trim(css_skip_block(&scanner));
             if (!text_is(token.text, "attr"))
@@ -869,7 +869,7 @@ static const char *read_content(struct page *page, const struct node *node,
             const char *other = node_attribute(node, arena_copy(&page->layout, inside.start,
                                                                 inside.length));
             if (other)
-                put(&output, (struct text){ other, strlen(other) });
+                expand(&output, (struct text){ other, strlen(other) });
         }
     }
     return arena_copy(&page->layout, output.text, output.length);
@@ -929,9 +929,21 @@ static void complete(struct style *style, const struct style *parent)
     if (style->is_masked) {
         style->background = COLOUR_NONE;
         style->picture = NULL;
+        style->layers = NULL;
+        style->veil = COLOUR_NONE;
+    }
+    if (style->background_clip == CLIP_TEXT) { /* the letters get one colour of the background */
+        uint32_t colour = style->veil ? style->veil : style->background;
+        if (colour >> 24 > 0)
+            style->colour = colour;
+        style->background = style->veil = COLOUR_NONE;
+        style->picture = NULL;
+        style->layers = NULL;
     }
     if (style->background >> 24 > 0 && style->background != COLOUR_CURRENT)
         style->behind = blend(style->background, style->behind);
+    if (style->veil >> 24 > 0)
+        style->behind = blend(style->veil, style->behind);
     style->colour = blend(style->colour, style->behind);
     if (style->background == COLOUR_CURRENT)
         style->background = style->behind = style->colour;
@@ -1053,6 +1065,7 @@ static void style_node(struct page *page, struct node *node)
 
 void style_page(struct page *page)
 {
+    values_zoom(page->zoom);
     page->round++;
     for (struct media *media = page->media; media; media = media->next)
         media->matches = (!media->outer || media->outer->matches) &&

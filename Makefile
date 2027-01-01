@@ -99,8 +99,12 @@ GL_LIB  := $(USER_BUILD)/gl.a
 PICTURE_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/picture/*.c))
 PICTURE_LIB  := $(USER_BUILD)/picture.a
 
+# And for compressed data, which the ones for pictures and web servers use.
+INFLATE_OBJS := $(patsubst %,$(USER_BUILD)/%.o,$(wildcard user/inflate/*.c))
+INFLATE_LIB  := $(USER_BUILD)/inflate.a
+
 # In the order in which they need each other.
-USER_LIBS := $(GUI_LIB) $(PICTURE_LIB) $(GL_LIB) $(HTTP_LIB) $(TLS_LIB)
+USER_LIBS := $(GUI_LIB) $(PICTURE_LIB) $(GL_LIB) $(HTTP_LIB) $(TLS_LIB) $(INFLATE_LIB)
 
 USER_BINARIES := $(USER_PROGRAMS:%=$(USER_BUILD)/bin/%)
 
@@ -222,8 +226,13 @@ $(HTTP_LIB): $(HTTP_OBJS) user/http
 	rm -f $@
 	$(AR) rcs $@ $(HTTP_OBJS)
 
+$(INFLATE_LIB): $(INFLATE_OBJS) user/inflate
+	rm -f $@
+	$(AR) rcs $@ $(INFLATE_OBJS)
+
 -include $(USER_BIN_OBJS:.o=.d) $(filter %.c.d,$(USER_LIB_OBJS:.o=.d)) \
-	$(GUI_OBJS:.o=.d) $(PICTURE_OBJS:.o=.d) $(GL_OBJS:.o=.d) $(TLS_OBJS:.o=.d) $(HTTP_OBJS:.o=.d)
+	$(GUI_OBJS:.o=.d) $(PICTURE_OBJS:.o=.d) $(GL_OBJS:.o=.d) $(TLS_OBJS:.o=.d) $(HTTP_OBJS:.o=.d) \
+	$(INFLATE_OBJS:.o=.d)
 
 # --- Limine ------------------------------------------------------------------
 

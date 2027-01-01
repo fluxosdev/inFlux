@@ -39,16 +39,17 @@ enum property {
     P_JUSTIFY_ITEMS, P_JUSTIFY_SELF,
     P_GRID, /* these are in the order of enum grid_part */
     P_GRID_ROW_START = P_GRID + GRID_ROW_START, P_GRID_COLUMN_START = P_GRID + GRID_COLUMN_START,
-    P_PICTURE = P_GRID + GRID_PARTS, P_VEIL, P_PICTURE_REPEAT, P_PICTURE_POSITION, P_PICTURE_SIZE,
-    P_OBJECT_FIT, P_OBJECT_POSITION, P_ASPECT_RATIO,
+    P_PICTURE = P_GRID + GRID_PARTS, P_VEIL, P_LAYERS, P_PICTURE_REPEAT, P_PICTURE_POSITION,
+    P_PICTURE_SIZE, P_BACKGROUND_CLIP, P_OBJECT_FIT, P_OBJECT_POSITION, P_ASPECT_RATIO, P_SHADOW,
+    P_RADIUS, P_AFTER_RADIUS = P_RADIUS + CORNERS, /* in the order of the corners */
 
-    P_SHORT, /* from here on, they stand for others */
+    P_SHORT = P_AFTER_RADIUS, /* from here on, they stand for others */
     P_ALL_MARGIN = P_SHORT, P_ALL_PADDING, P_ALL_OFFSET, P_ALL_WIDTH, P_ALL_STYLE, P_ALL_COLOUR,
     P_MARGIN_X, P_MARGIN_Y, P_PADDING_X, P_PADDING_Y, P_OFFSET_X, P_OFFSET_Y,
     P_BORDER, P_BORDER_TOP, P_BORDER_RIGHT, P_BORDER_BOTTOM, P_BORDER_LEFT,
     P_FONT, P_LIST, P_ALL_BACKGROUND, P_FLEX, P_FLEX_FLOW, P_GAP, P_DECORATION_ALL,
     P_PLACE_CONTENT, P_PLACE_ITEMS, P_PLACE_SELF, P_BACKGROUND_IMAGE,
-    P_ALL_GRID, P_GRID_TEMPLATE, P_GRID_AREA, P_GRID_ROW, P_GRID_COLUMN,
+    P_ALL_GRID, P_GRID_TEMPLATE, P_GRID_AREA, P_GRID_ROW, P_GRID_COLUMN, P_ALL_RADIUS,
     PROPERTY_COUNT,
 };
 
@@ -158,6 +159,7 @@ static const struct {
     [P_GRID + GRID_COLUMN_END] = { "grid-column-end", TAKES_TEXT, "" },
     [P_PICTURE] = { "-background-picture", TAKES_TEXT, "" }, /* only set by `background` */
     [P_VEIL] = { "-background-veil", TAKES_COLOUR, "" },
+    [P_LAYERS] = { "-background-layers", TAKES_TEXT, "" }, /* only if there are gradients */
     [P_PICTURE_REPEAT] = { "background-repeat", 0,
                            "repeat no-repeat repeat-x repeat-y space round" },
     [P_PICTURE_POSITION] = { "background-position", TAKES_TEXT, "" },
@@ -165,6 +167,12 @@ static const struct {
     [P_OBJECT_FIT] = { "object-fit", 0, "fill contain cover none scale-down" },
     [P_OBJECT_POSITION] = { "object-position", TAKES_TEXT, "" },
     [P_ASPECT_RATIO] = { "aspect-ratio", TAKES_TEXT, "" },
+    [P_BACKGROUND_CLIP] = { "background-clip", 0, "border-box padding-box content-box text" },
+    [P_SHADOW] = { "box-shadow", TAKES_TEXT, "" },
+    [P_RADIUS + CORNER_TOP_LEFT] = { "border-top-left-radius", AUTO_SIZE, "" },
+    [P_RADIUS + CORNER_TOP_RIGHT] = { "border-top-right-radius", AUTO_SIZE, "" },
+    [P_RADIUS + CORNER_BOTTOM_RIGHT] = { "border-bottom-right-radius", AUTO_SIZE, "" },
+    [P_RADIUS + CORNER_BOTTOM_LEFT] = { "border-bottom-left-radius", AUTO_SIZE, "" },
     [P_ROW_GAP] = { "row-gap", AUTO_SIZE, "normal" },
     [P_COLUMN_GAP] = { "column-gap", AUTO_SIZE, "normal" },
 
@@ -201,6 +209,7 @@ static const struct {
     [P_GRID_ROW] = { "grid-row", IS_SHORT, "" },
     [P_GRID_COLUMN] = { "grid-column", IS_SHORT, "" },
     [P_BACKGROUND_IMAGE] = { "background-image", IS_SHORT, "" },
+    [P_ALL_RADIUS] = { "border-radius", IS_SHORT, "" },
 };
 
 /* Other names. Text always goes from left to right here. */
@@ -235,6 +244,16 @@ static const struct {
     { "grid-gap", P_GAP },
     { "grid-row-gap", P_ROW_GAP },
     { "grid-column-gap", P_COLUMN_GAP },
+    { "border-start-start-radius", P_RADIUS + CORNER_TOP_LEFT },
+    { "border-start-end-radius", P_RADIUS + CORNER_TOP_RIGHT },
+    { "border-end-end-radius", P_RADIUS + CORNER_BOTTOM_RIGHT },
+    { "border-end-start-radius", P_RADIUS + CORNER_BOTTOM_LEFT },
+    { "-webkit-border-radius", P_ALL_RADIUS },
+    { "-moz-border-radius", P_ALL_RADIUS },
+    { "-webkit-box-shadow", P_SHADOW },
+    { "-moz-box-shadow", P_SHADOW },
+    { "-webkit-background-clip", P_BACKGROUND_CLIP },
+    { "-webkit-background-size", P_PICTURE_SIZE },
     { "-webkit-box-sizing", P_BOX_SIZING },
     { "-moz-box-sizing", P_BOX_SIZING },
 };
@@ -639,6 +658,16 @@ static bool fit_value(int property, struct value *value)
     }
 }
 
+bool value_next(struct scanner *scanner, struct value *value)
+{
+    bool is_valid;
+    if (!next_part(scanner, value, &is_valid))
+        return false;
+    if (value->kind == VALUE_TEXT && find_colour(value->text, &value->colour))
+        value->kind = VALUE_COLOUR;
+    return true;
+}
+
 static void add(struct declarations *list, int property, struct value value)
 {
     struct declaration *declaration = arena_get(list->arena, sizeof(*declaration));
@@ -782,7 +811,8 @@ static bool parse_font(struct declarations *list, struct text text)
     return true;
 }
 
-/* The first colour in a function such as linear-gradient(), which has to do for all of it. */
+/* The first colour that can be seen in a function such as linear-gradient(). It is what the text on
+ * it is assumed to be on. */
 static bool find_gradient_colour(struct arena *arena, struct text text, uint32_t *colour)
 {
     if (!text_contains(text, "gradient("))
@@ -796,7 +826,8 @@ static bool find_gradient_colour(struct arena *arena, struct text text, uint32_t
         next_part(&scanner, &value, &is_valid);
         if (fit_value(P_BACKGROUND, &value) && value.kind == VALUE_COLOUR) {
             *colour = value.colour;
-            return *colour >> 24 > 0;
+            if (*colour >> 24 > 0)
+                return true;
         }
     }
     return false;
@@ -843,8 +874,8 @@ static bool is_position(const struct value *value)
             find_word("left right top bottom center", value->text) >= 0);
 }
 
-/* `background` and `background-image`. There can be several pictures above each other, of which we
- * show just one, and a gradient that is over it. One of the colours of a gradient has to do. */
+/* `background` and `background-image`. There can be several layers above each other. Of the pictures
+ * we show just one, but all gradients, for which the whole text is kept. */
 static bool parse_background(struct declarations *list, struct text text, bool is_only_image)
 {
     struct value colour = { .kind = VALUE_INITIAL }, repeat = colour, veil = colour, value;
@@ -867,11 +898,8 @@ static bool parse_background(struct declarations *list, struct text text, bool i
         } else if (value.kind == VALUE_TEXT &&
                    find_gradient_colour(list->arena, value.text, &value.colour)) {
             value.kind = VALUE_COLOUR;
-            if (url.length == 0 && veil.kind == VALUE_INITIAL)
+            if (veil.kind == VALUE_INITIAL)
                 veil = value;
-            if (!has_colour)
-                colour = value;
-            has_colour = true;
         } else if (!has_picture && find_url(list->arena, part).length > 0) {
             url = find_url(list->arena, part);
         } else if (!is_only_image && fit_value(P_BACKGROUND, &fitting) &&
@@ -897,14 +925,14 @@ static bool parse_background(struct declarations *list, struct text text, bool i
     add_initial(list, P_PICTURE);
     if (url.length > 0)
         add_picture(list, url);
-    if (veil.kind == VALUE_COLOUR && veil.colour >> 24 == 0xFF) /* the others may not hide all */
-        veil.colour ^= 0x7F000000;
-    if (url.length > 0)
-        add(list, P_VEIL, veil);
+    add(list, P_VEIL, veil);
+    if (veil.kind == VALUE_COLOUR)
+        add(list, P_LAYERS, (struct value){ .kind = VALUE_TEXT, .text = text });
     else
-        add_initial(list, P_VEIL);
+        add_initial(list, P_LAYERS);
     if (is_only_image)
         return true;
+    add_initial(list, P_BACKGROUND_CLIP);
     add(list, P_PICTURE_REPEAT, repeat);
     if (position.length > 0)
         add(list, P_PICTURE_POSITION, (struct value){ .kind = VALUE_TEXT, .text = position });
@@ -1103,6 +1131,17 @@ static bool parse_list_style(struct declarations *list, struct value parts[], in
     return parse_any(list, targets, 2, parts, kept);
 }
 
+/* The radii of the corners from the top left on clockwise. After a slash there can be others for the
+ * vertical direction, but corners mostly are the same in both. */
+static bool parse_radii(struct declarations *list, struct value parts[], int count)
+{
+    for (int i = 0; i < count; i++) {
+        if (is_text(&parts[i], "/"))
+            count = i;
+    }
+    return parse_sides(list, P_RADIUS, parts, count);
+}
+
 /* Properties that stand for others. */
 static bool parse_short(struct declarations *list, int property, struct text text)
 {
@@ -1157,6 +1196,8 @@ static bool parse_short(struct declarations *list, int property, struct text tex
     case P_BORDER_BOTTOM:
     case P_BORDER_LEFT:
         return parse_border(list, property - P_BORDER_TOP, property - P_BORDER_TOP, parts, count);
+    case P_ALL_RADIUS:
+        return parse_radii(list, parts, count);
     case P_LIST:
         return parse_list_style(list, parts, count);
     case P_FLEX:
@@ -1187,8 +1228,8 @@ static int short_member(int property, int index)
         { P_ALL_OFFSET, P_OFFSET, 4, 0, 0 }, { P_ALL_WIDTH, P_BORDER_WIDTH, 4, 0, 0 },
         { P_ALL_STYLE, P_BORDER_STYLE, 4, 0, 0 }, { P_ALL_COLOUR, P_BORDER_COLOUR, 4, 0, 0 },
         { P_BORDER, P_BORDER_WIDTH, 12, 0, 0 }, { P_FONT, P_FONT_FAMILY, 4, P_FONT_SIZE, 1 },
-        { P_LIST, P_LIST_TYPE, 2, 0, 0 }, { P_ALL_BACKGROUND, P_BACKGROUND, 1, P_PICTURE, 5 },
-        { P_BACKGROUND_IMAGE, P_PICTURE, 2, 0, 0 }, { P_FLEX, P_FLEX_GROW, 3, 0, 0 },
+        { P_LIST, P_LIST_TYPE, 2, 0, 0 }, { P_ALL_BACKGROUND, P_BACKGROUND, 1, P_PICTURE, 7 },
+        { P_BACKGROUND_IMAGE, P_PICTURE, 3, 0, 0 }, { P_FLEX, P_FLEX_GROW, 3, 0, 0 },
         { P_FLEX_FLOW, P_FLEX_DIRECTION, 2, 0, 0 }, { P_GAP, P_ROW_GAP, 2, 0, 0 },
         { P_DECORATION_ALL, P_DECORATION, 1, 0, 0 },
         { P_PLACE_CONTENT, P_ALIGN_CONTENT, 1, P_JUSTIFY, 1 },
@@ -1197,6 +1238,7 @@ static int short_member(int property, int index)
         { P_ALL_GRID, P_GRID, 6, 0, 0 }, { P_GRID_TEMPLATE, P_GRID, 3, 0, 0 },
         { P_GRID_AREA, P_GRID_ROW_START, 4, 0, 0 }, { P_GRID_ROW, P_GRID_ROW_START, 2, 0, 0 },
         { P_GRID_COLUMN, P_GRID_COLUMN_START, 2, 0, 0 },
+        { P_ALL_RADIUS, P_RADIUS, CORNERS, 0, 0 },
     };
     if (property < P_SHORT)
         return index == 0 ? property : -1;
@@ -1263,7 +1305,8 @@ bool value_parse(struct declarations *list, int property, struct text text)
     } else if (has_more && property == P_PICTURE_REPEAT && fit_value(property, &other)) {
         if (value.number != other.number) /* one is for each direction */
             value.number = value.number == 1 ? 3 : other.number == 1 ? 2 : value.number;
-    } else if (has_more && property != P_OVERFLOW) {
+    } else if (has_more && property != P_OVERFLOW &&
+               !(property >= P_RADIUS && property < P_AFTER_RADIUS)) {
         return false;
     }
     add(list, property, value);
@@ -1273,6 +1316,24 @@ bool value_parse(struct declarations *list, int property, struct text text)
 /* --- Calculating ----------------------------------------------------------- */
 
 #define MOST_PIXELS 0xFFFFF /* so that many of them can be added */
+
+/* How large everything is shown, in percent. */
+static int zoom = 100;
+
+void values_zoom(int percent)
+{
+    zoom = percent;
+}
+
+int zoomed(int pixels)
+{
+    return (int)(((int64_t)pixels * zoom + 50) / 100);
+}
+
+int unzoomed(int pixels)
+{
+    return (int)((int64_t)pixels * 100 / zoom);
+}
 
 int size_in(struct size size, int whole)
 {
@@ -1319,6 +1380,11 @@ static struct size length_size(enum unit unit, int64_t number, const struct cont
         return make_size(0, number * SIZE_UNIT / FIXED_ONE);
     default:
         one = SIZE_UNIT;
+        if (zoom != 100) {
+            int64_t pixels = number * zoom / 100;
+            /* A thin line is still a line. */
+            number = pixels > 0 && pixels < FIXED_ONE && number >= FIXED_ONE ? FIXED_ONE : pixels;
+        }
     }
     return make_size((number * one + (number >= 0 ? FIXED_ONE / 2 : -FIXED_ONE / 2)) / FIXED_ONE,
                      0);
@@ -1552,8 +1618,10 @@ void style_start(struct style *style, const struct style *parent)
         .behind = 0xFFFFFFFF,
     };
     *style = initial;
-    if (!parent)
+    if (!parent) {
+        style->font_size = MEDIUM_SIZE * zoom / 100;
         return;
+    }
     const size_t inherited = offsetof(struct style, display); /* these come first */
     memcpy(style, parent, inherited);
     style->variables = parent->variables;
@@ -1595,9 +1663,9 @@ static void apply_font_size(struct style *style, const struct style *parent,
                             const struct value *value, const struct context *context)
 {
     static const uint8_t sizes[] = { 9, 10, 13, 16, 18, 24, 32 };
-    int above = parent ? parent->font_size : MEDIUM_SIZE;
+    int above = parent ? parent->font_size : MEDIUM_SIZE * zoom / 100;
     if (value->kind == VALUE_WORD) {
-        style->font_size = value->number < 7 ? sizes[value->number] * SIZE_UNIT
+        style->font_size = value->number < 7 ? sizes[value->number] * SIZE_UNIT * zoom / 100
                          : value->number == 7 ? above * 5 / 6 : above * 6 / 5;
         return;
     }
@@ -1657,6 +1725,7 @@ static void *find_member(struct style *style, int property, bool *is_word)
     case P_JUSTIFY_SELF: return &style->justify_self;
     case P_PICTURE_REPEAT: return &style->picture_repeat;
     case P_OBJECT_FIT: return &style->object_fit;
+    case P_BACKGROUND_CLIP: return &style->background_clip;
     }
     if (property >= P_BORDER_STYLE && property < P_BORDER_STYLE + SIDES)
         return &style->border_style[property - P_BORDER_STYLE];
@@ -1667,6 +1736,8 @@ static void *find_member(struct style *style, int property, bool *is_word)
         return &style->padding[property - P_PADDING];
     if (property >= P_OFFSET && property < P_OFFSET + SIDES)
         return &style->offset[property - P_OFFSET];
+    if (property >= P_RADIUS && property < P_AFTER_RADIUS)
+        return &style->radius[property - P_RADIUS];
     switch (property) {
     case P_TEXT_INDENT: return &style->indent;
     case P_WIDTH: return &style->width;
@@ -1743,6 +1814,8 @@ static void copy_member(struct style *style, const struct style *source, int pro
     case P_ORDER: style->order = source->order; break;
     case P_PICTURE: style->picture = source->picture; break;
     case P_VEIL: style->veil = source->veil; break;
+    case P_LAYERS: style->layers = source->layers; break;
+    case P_SHADOW: style->shadow = source->shadow; break;
     case P_PICTURE_POSITION:
         style->picture_x = source->picture_x;
         style->picture_y = source->picture_y;
@@ -1783,9 +1856,8 @@ static void apply_line_height(struct style *style, const struct value *value,
     }
 }
 
-/* Such as "center", "right 10px top" or "50% 0". A percentage is one of the room that is left. */
-static void apply_position(struct size *x, struct size *y, struct text text,
-                           const struct context *context)
+void value_position(struct size *x, struct size *y, struct text text,
+                    const struct context *context)
 {
     struct scanner scanner = { text.start, text.start + text.length, &context->page->layout };
     struct size sizes[2] = { { .percent = 50 * SIZE_UNIT }, { .percent = 50 * SIZE_UNIT } };
@@ -1904,8 +1976,8 @@ void style_apply(struct style *style, const struct style *parent, int property,
     }
     if (property >= P_BORDER_WIDTH && property < P_BORDER_WIDTH + SIDES) {
         static const uint8_t widths[] = { 1, BORDER_MEDIUM, 5 };
-        struct size size = value->kind == VALUE_WORD ? make_size(widths[value->number] * SIZE_UNIT,
-                                                                 0)
+        struct size size = value->kind == VALUE_WORD ? make_size(widths[value->number] * SIZE_UNIT *
+                                                                 zoom / 100, 0)
                                                      : value_size(value, context);
         if (size.pixels > 0 && size.pixels < SIZE_UNIT)
             size.pixels = SIZE_UNIT; /* a thin line is still a line */
@@ -1959,8 +2031,8 @@ void style_apply(struct style *style, const struct style *parent, int property,
     case P_BORDER_SPACING:
         style->border_spacing_x = style->border_spacing_y = value_size(value, context);
         if (value->colour)
-            style->border_spacing_y = make_size((int64_t)(value->colour - 1) * SIZE_UNIT /
-                                                FIXED_ONE, 0);
+            style->border_spacing_y = make_size((int64_t)(value->colour - 1) * SIZE_UNIT *
+                                                zoom / 100 / FIXED_ONE, 0);
         break;
     case P_FLOAT:
         style->floating = sides[value->number];
@@ -1985,14 +2057,20 @@ void style_apply(struct style *style, const struct style *parent, int property,
     case P_VEIL:
         style->veil = value->colour;
         break;
+    case P_LAYERS:
+        style->layers = &value->text;
+        break;
+    case P_SHADOW:
+        style->shadow = text_is(value->text, "none") ? NULL : &value->text;
+        break;
     case P_PICTURE_POSITION:
-        apply_position(&style->picture_x, &style->picture_y, value->text, context);
+        value_position(&style->picture_x, &style->picture_y, value->text, context);
         break;
     case P_PICTURE_SIZE:
         apply_picture_size(style, value->text, context);
         break;
     case P_OBJECT_POSITION:
-        apply_position(&style->object_x, &style->object_y, value->text, context);
+        value_position(&style->object_x, &style->object_y, value->text, context);
         break;
     case P_ASPECT_RATIO:
         apply_aspect(style, value->text, context);

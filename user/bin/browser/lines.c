@@ -514,6 +514,7 @@ static int place_line(struct filler *filler, int first, int last, const struct i
     line->y = filler->y + y;
     line->height = height;
     line->baseline = y + extent.above;
+    line->has_break = has_break;
     struct fragment *open[MAX_INLINE_DEPTH];
     int depth = 0;
     /* What has been opened on a line before goes on here. */

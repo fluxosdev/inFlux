@@ -5,7 +5,7 @@
 #define MAX_FILE (8u << 20)
 
 static void start(struct transfer *transfer, const char *address, const char *form,
-                  struct order order)
+                  const char *page, struct order order)
 {
     int input[2], output[2];
     *transfer = (struct transfer){ .fd = -1 };
@@ -36,26 +36,42 @@ static void start(struct transfer *transfer, const char *address, const char *fo
         transfer->fd = -1;
         transfer->is_done = true;
     } else {
-        /* If this fails, the process does not answer, which is noticed later. */
+        size_t length = 0;
+        bool is_web = url_has_scheme(address, "http") || url_has_scheme(address, "https");
+        if (is_web)
+            cookies_update();
+        char *cookies = is_web ? cookies_write(&length) : NULL;
         order.address_length = (uint32_t)strlen(address);
+        order.page_length = (uint32_t)strlen(page);
+        order.cookies_length = (uint32_t)length;
+        /* If this fails, the process does not answer, which is noticed later. */
         if (write_all(input[1], &order, sizeof(order)) == 0 &&
-            write_all(input[1], address, order.address_length) == 0 && form)
+            write_all(input[1], address, order.address_length) == 0 &&
+            write_all(input[1], page, order.page_length) == 0 &&
+            (!cookies || write_all(input[1], cookies, length) == 0) && form)
             write_all(input[1], form, order.form_length);
+        free(cookies);
     }
     close(input[1]);
 }
 
 void transfer_start(struct transfer *transfer, const char *address, const char *form,
-                    size_t form_length)
+                    size_t form_length, const char *page)
 {
-    start(transfer, address, form, (struct order){ .form_length = (uint32_t)form_length,
-                                                   .has_form = form });
+    start(transfer, address, form, page ? page : "",
+          (struct order){ .form_length = (uint32_t)form_length, .has_form = form });
 }
 
-void transfer_start_picture(struct transfer *transfer, const char *address, int width, int height)
+void transfer_start_sheet(struct transfer *transfer, const char *address, const char *page)
 {
-    start(transfer, address, NULL, (struct order){ .is_picture = true, .width = width,
-                                                   .height = height });
+    start(transfer, address, NULL, page, (struct order){ .is_part = true });
+}
+
+void transfer_start_picture(struct transfer *transfer, const char *address, int width, int height,
+                            const char *page)
+{
+    start(transfer, address, NULL, page, (struct order){ .is_part = true, .is_picture = true,
+                                                         .width = width, .height = height });
 }
 
 static void finish(struct transfer *transfer, const char *problem)
@@ -66,6 +82,9 @@ static void finish(struct transfer *transfer, const char *problem)
         close(transfer->fd);
     transfer->fd = -1;
     transfer->is_done = true;
+    free(transfer->cookie);
+    transfer->cookie = NULL;
+    cookies_save();
 }
 
 /* Keep a part of the file. Returns false if that is not possible. */
@@ -114,6 +133,24 @@ static void prepare_picture(struct transfer *transfer)
     }
 }
 
+static void take_cookie(struct transfer *transfer, size_t position, const char *data, size_t length)
+{
+    if (position == 0 && length > 0) {
+        free(transfer->cookie);
+        transfer->cookie = transfer->part.length < 0x10000 ? malloc(transfer->part.length + 1ul)
+                                                           : NULL;
+    }
+    if (!transfer->cookie)
+        return;
+    memcpy(transfer->cookie + position, data, length);
+    if (position + length < transfer->part.length)
+        return;
+    transfer->cookie[transfer->part.length] = '\0';
+    cookies_take(transfer->cookie);
+    free(transfer->cookie);
+    transfer->cookie = NULL;
+}
+
 /* Use what has arrived of the content of a part. */
 static void use(struct transfer *transfer, const char *data, size_t length)
 {
@@ -128,6 +165,9 @@ static void use(struct transfer *transfer, const char *data, size_t length)
     case PART_STATUS:
         for (size_t i = 0; i < length; i++)
             transfer->status = transfer->status * 10 + (uint32_t)(data[i] - '0');
+        break;
+    case PART_COOKIE:
+        take_cookie(transfer, position, data, length);
         break;
     case PART_PICTURE:
         if (transfer->part.length != sizeof(transfer->picture))

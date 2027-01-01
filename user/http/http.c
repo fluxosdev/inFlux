@@ -1,4 +1,5 @@
 #include <http.h>
+#include <inflate.h>
 #include <network.h>
 #include <tls.h>
 
@@ -99,24 +100,51 @@ static bool send(struct http *http, const char *data, size_t size)
     return !error || fail(http, http->host, error_text(error));
 }
 
+/* Say which page a form is from. Many servers only take one from a page of their own, and this is how
+ * they know. Others are only told the server of that page, and nothing if the page was encrypted
+ * and the request is not. */
+static void describe_form(const struct http *http, const struct http_request *request, char *text,
+                          size_t size)
+{
+    size_t used = (size_t)snprintf(text, size, "Content-Type: application/x-www-form-urlencoded\r\n"
+                                   "Content-Length: %zu\r\n", request->form_length);
+    const char *page = request->form_page;
+    bool is_encrypted = page && url_has_scheme(page, "https");
+    if (!page || (!is_encrypted && !url_has_scheme(page, "http")) ||
+        (is_encrypted && !url_has_scheme(http->address, "https")))
+        return;
+    size_t origin = strlen(is_encrypted ? "https://" : "http://"), length = 0;
+    while (page[origin] && page[origin] != '/')
+        origin++;
+    while (page[length] && page[length] != '#')
+        length++;
+    bool is_same = strncmp(page, http->address, origin) == 0 && http->address[origin] == '/';
+    snprintf(text + used, size - used, "Origin: %.*s\r\nReferer: %.*s%s\r\n", (int)origin, page,
+             (int)(is_same ? length : origin), page, is_same ? "" : "/");
+}
+
 static bool send_request(struct http *http, const char *path, uint32_t port,
                          const struct http_request *request, bool with_form)
 {
-    static char text[URL_SIZE + 1024];
-    char port_text[8] = "", form_text[128] = "";
+    static char text[3 * URL_SIZE + MAX_COOKIES_SENT + 1024], form_text[2 * URL_SIZE + 256];
+    static char cookies[MAX_COOKIES_SENT];
+    char port_text[8] = "";
+    form_text[0] = cookies[0] = '\0';
     if (port != (url_has_scheme(http->address, "https") ? HTTPS_PORT : HTTP_PORT))
         snprintf(port_text, sizeof(port_text), ":%u", port);
     if (with_form)
-        snprintf(form_text, sizeof(form_text),
-                 "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %zu\r\n",
-                 request->form_length);
+        describe_form(http, request, form_text, sizeof(form_text));
+    if (request->get_cookies)
+        request->get_cookies(http->address, with_form, cookies);
     const char *fragment = url_fragment(path); /* that is only for whoever reads the file */
     int path_length = (int)(fragment ? fragment - path - 1 : (long)strlen(path));
     int length = snprintf(text, sizeof(text),
                           "%s %.*s HTTP/1.1\r\nHost: %s%s\r\nUser-Agent: %s\r\nAccept: %s\r\n"
-                          "Accept-Encoding: identity\r\n%sConnection: close\r\n\r\n",
+                          "Accept-Encoding: %s\r\n%s%s%s%sConnection: close\r\n\r\n",
                           with_form ? "POST" : "GET", path_length, path, http->host, port_text,
-                          request->agent, request->accept, form_text);
+                          request->agent, request->accept,
+                          request->may_compress ? "gzip" : "identity", form_text,
+                          cookies[0] ? "Cookie: " : "", cookies, cookies[0] ? "\r\n" : "");
     if (length >= (int)sizeof(text))
         return fail(http, http->host, "the request is too long");
     return send(http, text, (size_t)length) &&
@@ -205,9 +233,101 @@ static bool read_header(struct http *http)
     return true;
 }
 
-/* `location` is where the file is instead, or an empty string. */
-static bool read_answer(struct http *http, char location[URL_SIZE])
+/* The seconds since the start of 1970, as if there always had been the same calendar. */
+static int64_t time_in_seconds(const struct date_time *time)
 {
+    /* Years start in March here, so that the day that is not always there is the last one. */
+    int64_t year = time->month > 2 ? time->year : time->year - 1;
+    int64_t month = time->month > 2 ? time->month - 3 : time->month + 9;
+    int64_t days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 +
+                   time->day - 1 - 719468;
+    return ((days * 24 + time->hour) * 60 + time->minute) * 60 + time->second;
+}
+
+int64_t http_now(void)
+{
+    struct date_time now;
+    return current_time(&now) == 0 ? time_in_seconds(&now) : 0;
+}
+
+int64_t http_time(const char *text)
+{
+    static const char months[] = "janfebmaraprmayjunjulaugsepoctnovdec";
+    unsigned numbers[6] = { 0 }; /* hour, minute, second, day, year, month */
+    enum { HOUR, MINUTE, SECOND, DAY, YEAR, MONTH };
+    bool has_time = false, has_day = false, has_year = false;
+    while (*text) { /* there are several ways to write it, but the parts can be told apart */
+        unsigned number = 0, digits = 0;
+        for (; *text >= '0' && *text <= '9'; text++, digits++)
+            number = digits < 4 ? number * 10 + (unsigned)(*text - '0') : number;
+        if (digits > 0 && *text == ':' && !has_time) {
+            numbers[HOUR] = number;
+            for (int i = MINUTE; i <= SECOND && *text == ':'; i++) {
+                text++;
+                for (number = digits = 0; *text >= '0' && *text <= '9'; text++, digits++)
+                    number = digits < 2 ? number * 10 + (unsigned)(*text - '0') : 100;
+                numbers[i] = number;
+            }
+            has_time = true;
+        } else if (digits > 0 && digits <= 2 && !has_day) {
+            numbers[DAY] = number;
+            has_day = true;
+        } else if (digits > 0 && !has_year) {
+            numbers[YEAR] = digits > 2 ? number : number + (number < 70 ? 2000 : 1900);
+            has_year = true;
+        } else if (digits == 0) {
+            for (unsigned month = 0; month < 12 && !numbers[MONTH]; month++) {
+                const char *name = months + 3 * month;
+                if (to_lower(text[0]) == name[0] && to_lower(text[1]) == name[1] &&
+                    to_lower(text[2]) == name[2])
+                    numbers[MONTH] = month + 1;
+            }
+            bool is_word = false;
+            for (char c; (c = to_lower(*text)) >= 'a' && c <= 'z'; text++)
+                is_word = true;
+            text += !is_word;
+        }
+    }
+    if (!has_time || !has_day || !has_year || !numbers[MONTH] || numbers[DAY] < 1 ||
+        numbers[DAY] > 31 || numbers[HOUR] > 23 || numbers[MINUTE] > 59 || numbers[SECOND] > 60 ||
+        numbers[YEAR] < 1970 || numbers[YEAR] > 9999)
+        return 0;
+    return time_in_seconds(&(struct date_time){ numbers[YEAR], numbers[MONTH], numbers[DAY],
+                                                numbers[HOUR], numbers[MINUTE], numbers[SECOND] });
+}
+
+static void take_cookies(const struct http *http, const struct http_request *request)
+{
+    static char text[MAX_COOKIE + 1]; /* one that is too long does not fit, which shows */
+    int64_t time = 0;
+    for (char *line = next_line(header); line; line = next_line(line)) {
+        if (get_value(line, "date:", text, sizeof(text)))
+            time = http_time(text);
+    }
+    for (char *line = next_line(header); line; line = next_line(line)) {
+        if (get_value(line, "set-cookie:", text, sizeof(text)) && strlen(text) < MAX_COOKIE)
+            request->set_cookie(http->address, text, time);
+    }
+}
+
+/* Get more of a compressed file, for the library that undoes that. */
+static bool more_input(void *context, const uint8_t **data, size_t *size);
+
+static bool start_inflating(struct http *http)
+{
+    http->inflate = malloc(sizeof(*http->inflate));
+    if (!http->inflate)
+        return fail(http, http->host, error_text(-ENOMEM));
+    http->is_inflating = false;
+    inflate_start(http->inflate, more_input, http);
+    return true;
+}
+
+/* `location` is where the file is instead, or an empty string. */
+static bool read_answer(struct http *http, const struct http_request *request,
+                        char location[URL_SIZE])
+{
+    bool is_compressed = false;
     do { /* there can be others first, which are not the real answer yet */
         if (!read_header(http))
             return false;
@@ -234,9 +354,11 @@ static bool read_answer(struct http *http, char location[URL_SIZE])
                             "the server sends the file in a way that is not supported");
             http->is_chunked = true;
         } else if (get_value(line, "content-encoding:", text, sizeof(text))) {
-            if (text[0] && !starts_with(text, "identity"))
+            if (request->may_compress && (starts_with(text, "gzip") || starts_with(text, "x-gzip")))
+                is_compressed = true;
+            else if (text[0] && !starts_with(text, "identity"))
                 return fail(http, http->host,
-                            "the server has compressed the file, which is not supported");
+                            "the server has compressed the file in a way that is not supported");
         } else {
             get_value(line, "content-type:", http->type, sizeof(http->type));
             get_value(line, "location:", location, URL_SIZE);
@@ -246,7 +368,10 @@ static bool read_answer(struct http *http, char location[URL_SIZE])
         http->left = 0;
     else if (http->status == 204 || http->status == 304)
         http->left = 0;
-    return true;
+    if (request->set_cookie)
+        take_cookies(http, request);
+    /* If there is no file at all, it is not a compressed one either. */
+    return !is_compressed || (http->left == 0 && !http->is_chunked) || start_inflating(http);
 }
 
 static void disconnect(struct http *http)
@@ -257,6 +382,8 @@ static void disconnect(struct http *http)
         close(http->fd);
     http->fd = -1;
     http->start = http->end = 0;
+    free(http->inflate);
+    http->inflate = NULL;
 }
 
 /* Go to where a server has sent us. */
@@ -276,6 +403,7 @@ bool http_open(struct http *http, const char *address, const struct http_request
     static char location[URL_SIZE];
     http->fd = -1;
     http->tls = NULL;
+    http->inflate = NULL;
     http->start = http->end = 0;
     http->problem[0] = http->host[0] = http->address[0] = '\0';
     http->is_done = true;
@@ -286,7 +414,7 @@ bool http_open(struct http *http, const char *address, const struct http_request
         uint32_t port;
         const char *path = parse_host(http, &port);
         if (!path || !connect_to(http, port) ||
-            !send_request(http, path, port, request, with_form) || !read_answer(http, location))
+            !send_request(http, path, port, request, with_form) || !read_answer(http, request, location))
             return false;
         if (http->status / 100 != 3 || !location[0])
             return true;
@@ -345,7 +473,9 @@ static bool start_part(struct http *http)
     return true;
 }
 
-int64_t http_read(struct http *http, void *buffer, size_t size)
+/* Go on in the file as the server sends it, until there is something in the input. Returns how much of
+ * that belongs to the file, 0 at its end, or -1 if there is a problem. */
+static int64_t find_input(struct http *http)
 {
     static const char message[] = "the connection ended before the file was complete";
     if (http->left == 0 && !http->is_chunked)
@@ -354,7 +484,7 @@ int64_t http_read(struct http *http, void *buffer, size_t size)
         fail_at_end(http, message);
         return -1;
     }
-    if (http->is_done || size == 0)
+    if (http->is_done)
         return 0;
     if (!fill_input(http)) {
         if (!http->problem[0] && http->left == UNKNOWN_SIZE) { /* this is how it ends then */
@@ -365,15 +495,60 @@ int64_t http_read(struct http *http, void *buffer, size_t size)
         return -1;
     }
     size_t count = http->end - http->start;
-    if (count > size)
-        count = size;
-    if (count > http->left)
-        count = (size_t)http->left;
-    memcpy(buffer, http->input + http->start, count);
+    return (int64_t)(count > http->left ? http->left : count);
+}
+
+static void skip_input(struct http *http, size_t count)
+{
     http->start += count;
     if (http->left != UNKNOWN_SIZE)
         http->left -= count;
-    return (int64_t)count;
+}
+
+static bool more_input(void *context, const uint8_t **data, size_t *size)
+{
+    struct http *http = context;
+    int64_t count = find_input(http);
+    if (count <= 0)
+        return false;
+    *data = (const uint8_t *)http->input + http->start; /* it stays there until the next call */
+    *size = (size_t)count;
+    skip_input(http, *size);
+    return true;
+}
+
+static int64_t read_compressed(struct http *http, void *buffer, size_t size)
+{
+    struct inflate *inflate = http->inflate;
+    if (!http->is_inflating && !inflate_skip_gzip_header(inflate)) {
+        if (http->is_done && !inflate->at)
+            return 0; /* there is nothing at all */
+        fail_at_end(http, "the server has sent a compressed file that is broken");
+        return -1;
+    }
+    http->is_inflating = true;
+    size_t count = inflate_read(inflate, buffer, size);
+    if (count > 0 || inflate_is_done(inflate))
+        return (int64_t)count;
+    fail_at_end(http, http->is_done ? "the compressed file is not complete"
+                                    : "the server has sent a compressed file that is broken");
+    return -1;
+}
+
+int64_t http_read(struct http *http, void *buffer, size_t size)
+{
+    if (size == 0)
+        return 0;
+    if (http->inflate)
+        return read_compressed(http, buffer, size);
+    int64_t count = find_input(http);
+    if (count <= 0)
+        return count;
+    if ((size_t)count > size)
+        count = (int64_t)size;
+    memcpy(buffer, http->input + http->start, (size_t)count);
+    skip_input(http, (size_t)count);
+    return count;
 }
 
 void http_close(struct http *http)
