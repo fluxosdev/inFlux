@@ -16,6 +16,7 @@ static const struct menu_item menu[] = {
     { "Terminal", ICON_TERMINAL, action_terminal, false, false },
     { "Web Browser", ICON_BROWSER, action_browser, false, false },
     { "Text Editor", ICON_EDIT, action_editor, false, false },
+    { "Paint", ICON_PAINT, action_paint, false, false },
     { "Disks", ICON_DISK, action_disks, false, false },
     { "Settings", ICON_SETTINGS, action_settings, false, false },
     { "Task Manager", ICON_MONITOR, action_processes, false, false },

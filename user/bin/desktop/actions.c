@@ -31,6 +31,11 @@ void action_editor(struct window *window)
     start(window, "editor");
 }
 
+void action_paint(struct window *window)
+{
+    start(window, "paint");
+}
+
 void action_disks(struct window *window)
 {
     start(window, "disks");

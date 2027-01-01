@@ -154,6 +154,7 @@ void action_files(struct window *window);
 void action_terminal(struct window *window);
 void action_browser(struct window *window);
 void action_editor(struct window *window);
+void action_paint(struct window *window);
 void action_disks(struct window *window);
 void action_settings(struct window *window);
 void action_processes(struct window *window);

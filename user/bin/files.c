@@ -403,11 +403,9 @@ static void start_terminal(struct files *files, char *program)
     launch(&files->window, (char *const[]){ "terminal", "-d", files->path, program, NULL });
 }
 
-/* Whether it is a page or a picture. */
-static bool is_for_browser(const char *name)
+static bool is_picture(const char *name)
 {
-    static const char *const endings[] = { ".html", ".htm", ".png", ".jpg", ".jpeg", ".gif",
-                                           ".webp", ".svg" };
+    static const char *const endings[] = { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg" };
     size_t length = strlen(name);
     for (size_t i = 0; i < sizeof(endings) / sizeof(endings[0]); i++) {
         size_t size = strlen(endings[i]);
@@ -415,6 +413,13 @@ static bool is_for_browser(const char *name)
             return true;
     }
     return false;
+}
+
+static bool is_for_browser(const char *name)
+{
+    size_t length = strlen(name);
+    return (length > 5 && strcmp(name + length - 5, ".html") == 0) ||
+           (length > 4 && strcmp(name + length - 4, ".htm") == 0) || is_picture(name);
 }
 
 static void open_selected(struct window *window)
@@ -437,6 +442,13 @@ static void open_selected(struct window *window)
 static void open_terminal(struct window *window)
 {
     start_terminal((struct files *)window, NULL);
+}
+
+static void edit_picture(struct window *window)
+{
+    char path[PATH_MAX];
+    if (get_selected((struct files *)window, path))
+        launch(window, (char *const[]){ "paint", path, NULL });
 }
 
 /* --- Changing something ---------------------------------------------------- */
@@ -711,14 +723,19 @@ static const struct tool tools[] = {
 static void open_menu(struct files *files, int x, int y)
 {
     if (has_selection(&files->window)) {
+        const struct item *item = &files->items[files->selected];
         const struct menu_item items[] = {
             { "Open", ICON_OPEN, open_selected, false, false },
             { "Cut", ICON_CUT, cut_selected, false, true },
             { "Copy", ICON_COPY, copy_selected, false, false },
             { "Rename", ICON_EDIT, ask_for_name, false, true },
             { "Delete", ICON_DELETE, ask_to_delete, false, false },
+            { "Edit in Paint", ICON_PAINT, edit_picture, false, true },
         };
-        window_menu(&files->window, x, y, items, 5);
+        int count = sizeof(items) / sizeof(items[0]);
+        if (is_directory(item) || !is_picture(item->name))
+            count--;
+        window_menu(&files->window, x, y, items, count);
     } else {
         const struct menu_item items[] = {
             { "New Folder", ICON_NEW_FOLDER, ask_for_directory, false, false },

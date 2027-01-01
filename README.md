@@ -11,6 +11,7 @@ are kept in memory and are gone after a restart, unless you put them on a [disk]
 > [!NOTE]
 > **This whole project is vibecoded.** The code, the tests and this README were written by
 > [Claude](https://claude.com/claude-code), Anthropic's AI, following instructions from a human.
+> OpenAI's ChatGPT Codex has also contributed to the project.
 > It has been tested in QEMU, but expect mistakes, and don't take it as a reference for how things
 > should be done.
 
@@ -115,6 +116,17 @@ A `*` in the title means that there are changes to save. There is a question bef
 also when you shut down. If saving fails, for example because the disk is full, the old file is
 still there. Files can have up to 4 MiB. Only ASCII characters can be typed and seen, but others,
 which appear as boxes, stay as they are.
+
+**Paint** is in the dock menu. You can also run `paint [picture]` from a terminal or choose
+**Edit in Paint** from the file manager's picture menu. Draw with the pencil or brush, erase,
+drag out a line or rectangle, fill an area, or pick a colour from the canvas. Click the current
+colour swatch to enter a custom RGB colour. A new canvas is 640 × 400 pixels.
+
+Ctrl-N opens a new canvas, Ctrl-O opens a picture, and Ctrl-S saves as PNG. Ctrl-Z and Ctrl-Y
+undo and redo the last edit. Paint opens PNG, JPEG, GIF, WebP, and SVG pictures up to 16 MiB, with
+up to 2048 pixels on either side and 1,048,576 pixels in total. It uses the first frame of an
+animation and puts transparent pixels on white. Transparent PNGs and other imported formats
+prompt for a PNG destination when saved.
 
 **The web browser**, in the menu of the dock, shows pages with HTML and CSS: text, tables, lists,
 forms, grids, floating, flexible and positioned boxes, and PNG, JPEG, GIF, WebP and SVG pictures,
@@ -658,8 +670,8 @@ own licenses:
   Adobe and Digital Equipment Corporation, also under the terms at the top of the file.
 - The fonts for web pages in `initramfs/usr/share/fonts` are Times, Helvetica and Courier from the
   X Window System, by the same, under the terms in the `README` there.
-- The icons in `initramfs/usr/share/icons`, except for the logo of inFlux and the bookmarks, are from
-  the Tango Desktop Project, which has released them into the
+- The icons in `initramfs/usr/share/icons`, except for the inFlux logo, the bookmarks and Paint,
+  are from the Tango Desktop Project, which has released them into the
   [public domain](https://commons.wikimedia.org/wiki/Tango_icons).
 - The wallpaper, `initramfs/usr/share/wallpapers/bamboo.jpg`, is a photo by
   [@kazuend](https://unsplash.com/@kazuend) on [Unsplash](https://unsplash.com), under the

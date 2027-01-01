@@ -164,6 +164,7 @@ enum icon_name {
     ICON_BOOKMARK,
     ICON_NO_BOOKMARK,
     ICON_BOOKMARKS,
+    ICON_PAINT,
     ICON_COUNT,
 };
 
