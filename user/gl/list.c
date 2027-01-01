@@ -131,6 +131,7 @@ static void run(enum operation operation, const union word *w, const void *data)
     case OP_FRONT_FACE: glFrontFace(w[0].u); break;
     case OP_HINT: glHint(w[0].u, w[1].u); break;
     case OP_CALL_LIST: glCallList(w[0].u); break;
+    case OP_CALL_FROM_BASE: glCallList(gl.list_base + w[0].u); break;
     case OP_LIST_BASE: glListBase(w[0].u); break;
     case OP_ENABLE: glEnable(w[0].u); break;
     case OP_DISABLE: glDisable(w[0].u); break;
@@ -181,10 +182,8 @@ void glEndList(void)
     gl_insert(&gl.lists, &list->object);
 }
 
-void glCallList(GLuint name)
+static void call_list(GLuint name)
 {
-    if (RECORD(OP_CALL_LIST, I(name)))
-        return;
     const struct list *list = (const struct list *)gl_find(&gl.lists, name);
     if (!list || gl.list_nesting == MAX_LIST_NESTING)
         return;
@@ -201,6 +200,13 @@ void glCallList(GLuint name)
     }
     gl.recording = recording;
     gl.list_nesting--;
+}
+
+void glCallList(GLuint name)
+{
+    if (RECORD(OP_CALL_LIST, I(name)))
+        return;
+    call_list(name);
 }
 
 void glCallLists(GLsizei count, GLenum type, const GLvoid *lists)
@@ -232,7 +238,9 @@ void glCallLists(GLsizei count, GLenum type, const GLvoid *lists)
             gl_fail(GL_INVALID_ENUM);
             return;
         }
-        glCallList(gl.list_base + offset);
+        /* In a list, what counts is the base when that is called. */
+        if (!RECORD(OP_CALL_FROM_BASE, I(offset)))
+            call_list(gl.list_base + offset);
     }
 }
 

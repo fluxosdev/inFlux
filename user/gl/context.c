@@ -140,6 +140,8 @@ int gl_start(int width, int height, enum gl_renderer renderer)
     int error = gl_init_batch();
     if (error == 0)
         error = gl_resize(width, height);
+    if (error == 0 && renderer == GL_CARD && gl.card < 0)
+        error = -EIO; /* it has just failed, and nothing else will do */
     if (error != 0) {
         gl_stop();
         return error;
@@ -158,6 +160,7 @@ int gl_resize(int width, int height)
     free(gl.depths);
     gl.width = gl.height = 0;
     gl.depths = NULL;
+    gl.has_new_state = true;
     size_t size = (size_t)width * (size_t)height * sizeof(uint32_t);
     gl.colours = malloc(size);
     if (!gl.colours)
@@ -166,6 +169,10 @@ int gl_resize(int width, int height)
     if (gl.card >= 0) {
         int error = (int)system_call(SYS_GPU_RESIZE, (uint64_t)gl.card, (uint64_t)width,
                                      (uint64_t)height, 0);
+        if (error == -EIO) {
+            gl_lose_card();
+            return gl_resize(width, height);
+        }
         if (error != 0)
             return error;
     } else {
@@ -177,7 +184,6 @@ int gl_resize(int width, int height)
     gl.width = width;
     gl.height = height;
     gl.is_read = false;
-    gl.has_new_state = true;
     return 0;
 }
 
@@ -219,6 +225,7 @@ void gl_stop(void)
         return;
     gl.batch_count = gl.draw_count = 0;
     gl_free_lists();
+    gl_forget_uploads();
     gl_free_textures();
     gl_free_batch();
     free(gl.vertices);
@@ -284,6 +291,8 @@ static void set_switch(GLenum capability, bool value)
     gl.has_new_state = true;
     if (found == &gl.color_material)
         gl_track_colour();
+    if (found == &gl.normalize || found == &gl.rescale_normal)
+        gl.has_new_matrices = true; /* the one for normals depends on these */
 }
 
 void glEnable(GLenum capability)

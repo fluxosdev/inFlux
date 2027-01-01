@@ -224,6 +224,9 @@ static void count_levels(struct texture *texture)
                           levels[count].height != next_level_size(levels[count - 1].height)))
             break;
         count++;
+        /* Anything after this is from before, when the texture was larger. */
+        if (levels[count - 1].width == 1 && levels[count - 1].height == 1)
+            break;
     }
     texture->usable_levels = count;
 }

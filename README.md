@@ -419,9 +419,8 @@ card, and inFlux keeps that as it is. If the card hangs, inFlux resets it, and p
 the processor. After three times it is not used any more until the next restart.
 
 > [!NOTE]
-> On a real HD 4850, 20 of the 22 pictures of `gltest` were right. The other two use textures with
-> several sizes, which were in the wrong places in the memory of the card. That has been corrected,
-> but only been tested in QEMU so far, with a model of the chip that was written for this driver.
+> On a real HD 4850, all 22 pictures of `gltest` are right. The other cards with this chip have not
+> been tried.
 
 These commands show whether it works:
 

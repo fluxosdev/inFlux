@@ -357,6 +357,7 @@ enum operation {
     OP_FRONT_FACE,
     OP_HINT,
     OP_CALL_LIST,
+    OP_CALL_FROM_BASE,
     OP_LIST_BASE,
     OP_ENABLE,
     OP_DISABLE,

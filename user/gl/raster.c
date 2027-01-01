@@ -16,7 +16,11 @@ typedef __m128 vector;
 
 #define SUBPIXELS  256 /* the grid for the corners has this many positions between two pixels */
 #define DEPTH_ONE  0xFFFFFF
-#define MAX_CORNERS 9 /* of a triangle after cutting off what is outside of six planes */
+
+/* Of a triangle after cutting off what is outside of six planes. Usually there are 9 at most, as each
+ * plane adds one. But if all corners are nearly on a plane, rounding can put them on its two sides in
+ * turn, and then it makes 4, 6, 9, 13, 19 and 28 of them. */
+#define MAX_CORNERS 28
 
 static inline vector spread(float value)
 {
@@ -170,9 +174,12 @@ static inline bool compare(uint32_t how, uint32_t a, uint32_t b)
     return how & (a < b ? GPU_LESS : a == b ? GPU_EQUAL : GPU_GREATER);
 }
 
+/* Multiplying with w and dividing by it again can change the last digits, but 1 still has to be equal
+ * to 1. */
 static inline bool compare_alpha(uint32_t how, float a, float b)
 {
-    return how & (a < b ? GPU_LESS : a == b ? GPU_EQUAL : GPU_GREATER);
+    const float tolerance = 1e-5f;
+    return how & (a < b - tolerance ? GPU_LESS : a > b + tolerance ? GPU_GREATER : GPU_EQUAL);
 }
 
 static inline vector get_factor(uint32_t name, vector source, vector target)
