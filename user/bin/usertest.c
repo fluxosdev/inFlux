@@ -30,7 +30,7 @@ bool fpu_is_clear(void);
 void use_privileged_instruction(void);
 void use_io_port(void);
 void fail_in_x87(void);
-void fail_in_sse(void);
+unsigned fail_in_sse(void);
 void use_avx(void);
 void return_to_non_canonical(void);
 void use_bad_stack(void);
@@ -213,6 +213,18 @@ static int use_shrunk_memory(void)
     return *(volatile char *)start;
 }
 
+/* With software emulation, QEMU can set the divide-by-zero flag even though
+ * the exception is unmasked, and return instead of delivering #XM. */
+#define SSE_FLAG_ONLY 77
+
+static bool running_on_tcg(void)
+{
+    unsigned leaf, vendor[3];
+    __asm__ volatile("cpuid" : "=a"(leaf), "=b"(vendor[0]), "=c"(vendor[1]), "=d"(vendor[2])
+                     : "a"(0x40000000));
+    return memcmp(vendor, "TCGTCGTCGTCG", sizeof(vendor)) == 0;
+}
+
 static int misbehave(const char *how)
 {
     static uint8_t data_code[] = { 0xC3 }; /* ret */
@@ -235,7 +247,7 @@ static int misbehave(const char *how)
     case 'm': use_io_port(); break;
     case 'n': return_to_non_canonical(); break;
     case 'o': fail_in_x87(); break;
-    case 'p': fail_in_sse(); break;
+    case 'p': return fail_in_sse() == 0x1D84 && running_on_tcg() ? SSE_FLAG_ONLY : 0;
     case 'q': use_bad_stack(); break;
     case 'r': use_trap_flag(); break;
     case 's': return *(volatile int *)0x7ffffffff000; /* just past the stack */
@@ -255,6 +267,10 @@ static void test_faults(void)
     for (size_t i = 0; i < sizeof(expected); i++) {
         char how[] = { (char)('a' + i), '\0' };
         int status = finish(start("misbehave", how));
+        if (expected[i] == XM && status == SSE_FLAG_ONLY) {
+            printf("usertest: QEMU TCG set the SSE divide-by-zero flag, #XM delivery untested\n");
+            continue;
+        }
         if (status != (STATUS_FAULT | expected[i])) {
             printf("usertest: misbehaving in way '%s' gave status %#x\n", how, status);
             exit(1);

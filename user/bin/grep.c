@@ -39,7 +39,7 @@ static bool search(int fd, const char *name)
     static char buffer[BUFFER_SIZE + 1]; /* with room for a newline after the last line */
     size_t length = 0;
     int64_t count;
-    while ((count = read(fd, buffer + length, BUFFER_SIZE - length)) > 0) {
+    while ((count = read(fd, buffer + length, sizeof(buffer) - length)) > 0) {
         size_t line = 0, end = length + (size_t)count;
         for (size_t i = length; i < end; i++) {
             if (buffer[i] == '\n') {
@@ -49,10 +49,14 @@ static bool search(int fd, const char *name)
         }
         length = end - line;
         memmove(buffer, buffer + line, length);
-        if (length == BUFFER_SIZE) {
-            buffer[length] = '\n';
-            check_line(buffer, length, name);
-            length = 0;
+        /* Look one byte ahead so the newline after an exactly full line
+         * is consumed above instead of becoming a second, empty line. */
+        if (length > BUFFER_SIZE) {
+            char next = buffer[BUFFER_SIZE];
+            buffer[BUFFER_SIZE] = '\n';
+            check_line(buffer, BUFFER_SIZE, name);
+            buffer[0] = next;
+            length = 1;
         }
     }
     if (length > 0) {

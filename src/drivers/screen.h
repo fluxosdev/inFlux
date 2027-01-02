@@ -54,7 +54,8 @@ typedef bool screen_set_mode(const struct display_mode *mode, uint64_t pitch);
 
 /* A driver has found the graphics card that shows the picture, and can change its resolution. The
  * picture starts at the beginning of its memory, which has this size. */
-void screen_add_driver(screen_set_mode *set_mode, uint64_t address, uint64_t size);
+void screen_add_driver(screen_set_mode *set_mode, uint64_t address, uint64_t size,
+                       unsigned width_multiple);
 
 /* Change the resolution to one of those above, for the program that has taken the screen. Returns 0, -EINVAL if it
  * is none of them, -ENOSYS if there is no driver, or -EIO if the card does not do it. */

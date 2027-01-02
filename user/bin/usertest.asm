@@ -117,7 +117,13 @@ fpu_survives:
     punpcklqdq xmm%+number, xmm%+number
     %assign number number + 1
 %endrep
+    ; FXSAVE can leave reserved bytes between the x87 values untouched.
+    ; Start both images with the same padding before comparing them.
     cld
+    xor eax, eax
+    mov rdi, rsp
+    mov ecx, 1024 / 8
+    rep stosq
     fxsave64 [rsp]
 .loop:
     test rbx, 1023
@@ -159,6 +165,11 @@ fpu_is_clear:
     mov rbp, rsp
     sub rsp, 512
     and rsp, -16
+    cld
+    xor eax, eax
+    mov rdi, rsp
+    mov ecx, 512 / 8
+    rep stosq
     fxsave64 [rsp]
     cmp word [rsp], 0x037F
     jne .no
@@ -254,6 +265,10 @@ fail_in_sse:
     cvtsi2ss xmm0, eax
     xorps xmm1, xmm1
     divss xmm0, xmm1
+    ; Some emulators only set the status flag. Return MXCSR in that case.
+    sub rsp, 8
+    stmxcsr [rsp]
+    pop rax
     ret
 
 global use_avx                          ; whose registers would not survive a thread switch

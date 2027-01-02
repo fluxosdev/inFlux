@@ -80,7 +80,7 @@ static void check_card(const struct pci_function *function)
     screen_find_memory(&picture, &size);
     uint32_t address = pci_read(function, PCI_BASE_ADDRESS) & ADDRESS_MASK;
     if (pci_read(function, PCI_ID) != ID_BOCHS || address == 0 || address != picture ||
-        !screen_width())
+        !screen_width() || screen_width() % 8)
         return;
     uint16_t version = read_register(REGISTER_VERSION);
     if ((version & 0xFFF0) != VERSION_FAMILY || version < VERSION_MEMORY) {
@@ -89,7 +89,8 @@ static void check_card(const struct pci_function *function)
     }
     uint64_t memory = (uint64_t)read_register(REGISTER_MEMORY) * MEMORY_UNIT;
     kprintf("bochs: graphics card with %lu MiB, whose resolution can be changed\n", memory >> 20);
-    screen_add_driver(set_mode, address, memory);
+    /* The adapter rounds widths down to a multiple of eight pixels. */
+    screen_add_driver(set_mode, address, memory, 8);
 }
 
 void bochs_init(void)

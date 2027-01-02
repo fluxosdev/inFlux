@@ -2,6 +2,39 @@
 
 /* mv source... target: rename or move, into the target if that is a directory. */
 
+/* When replacing a file on another volume, finish the copy before touching the
+ * old file. Reserve a directory so two moves cannot use the same temporary file. */
+static int replace_file(struct copier *copier, const char *source, const char *target, bool *reported)
+{
+    char temporary[PATH_MAX];
+    int prefix = (int)(base_name(target) - target);
+    int length, error;
+    for (int i = 0;; i++) {
+        length = snprintf(temporary, sizeof(temporary), "%.*s.mv-%d-%d", prefix, target, getpid(), i);
+        if (length + 2 >= PATH_MAX)
+            return -ENAMETOOLONG;
+        error = mkdir(temporary);
+        if (!error)
+            break;
+        if (error != -EEXIST || i == 99)
+            return error;
+    }
+    strcpy(temporary + length, "/f");
+    if (copy(copier, source, temporary)) {
+        error = rename(temporary, target);
+    } else {
+        *reported = true;
+        error = -EIO;
+    }
+    if (error && copier->changed)
+        remove(temporary);
+    temporary[length] = '\0';
+    int cleanup = remove(temporary);
+    if (error || cleanup)
+        return error ? error : cleanup;
+    return remove(source);
+}
+
 /* Returns 0 or an error. If it was reported already, `reported` is set as well. */
 static int move(const char *source, const char *target, bool *reported)
 {
@@ -24,11 +57,12 @@ static int move(const char *source, const char *target, bool *reported)
             return -ENOTDIR;
         if (!is_directory && to.type == INODE_DIRECTORY)
             return -EISDIR;
-        if (is_directory)
-            error = remove(target);
+        if (!is_directory)
+            return replace_file(&copier, source, target, reported);
+        error = remove(target);
         if (error)
             return error;
-        replaced = is_directory;
+        replaced = true;
     }
     if (!copy(&copier, source, target)) {
         if (copier.changed)

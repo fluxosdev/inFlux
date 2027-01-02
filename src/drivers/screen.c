@@ -221,14 +221,16 @@ static void restore_mode(void)
     use_mode(&first.mode, first.pitch, first.framebuffer);
 }
 
-void screen_add_driver(screen_set_mode *set_mode, uint64_t address, uint64_t size)
+void screen_add_driver(screen_set_mode *set_mode, uint64_t address, uint64_t size,
+                       unsigned width_multiple)
 {
     /* Only use as much of the memory as it takes, as there can be a lot. */
     size_t count = 0;
     uint64_t needed = 0;
     for (size_t i = 0; i < mode_count; i++) {
         uint64_t picture = (uint64_t)modes[i].width * (uint64_t)modes[i].height * sizeof(uint32_t);
-        if (picture > size && !same_mode(&modes[i], &first.mode))
+        if ((picture > size || modes[i].width % width_multiple) &&
+            !same_mode(&modes[i], &first.mode))
             continue;
         modes[count++] = modes[i];
         if (picture > needed)
