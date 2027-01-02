@@ -8,11 +8,16 @@
 #define ITEM_HEIGHT    22
 #define SEPARATOR      8 /* the additional height with a line */
 #define EDGE           3
-#define TEXT_X         32
+#define ICON_X         (EDGE + 5)
+#define ICON_TEXT_X    29 /* for menus with icons */
+#define PLAIN_TEXT_X   (EDGE + 6) /* for menus without icons */
+#define ICON_RIGHT_PAD 14
+#define PLAIN_RIGHT_PAD (EDGE + 6)
 #define HOLD_TIME      300 /* milliseconds after which a release counts as choosing something */
 
 static struct menu_item items[MAX_MENU_ITEMS];
 static int item_count;
+static int text_x;
 static int selected; /* or -1 */
 static int choice; /* the last one */
 static struct window *window;
@@ -49,12 +54,16 @@ void menu_open_at(struct area button, const struct menu_item new_items[], int co
     opened_at = uptime();
 
     int width = 0;
+    bool has_icons = false;
     for (int i = 0; i < count; i++) {
         int text = text_width(&font_regular, items[i].text, strlen(items[i].text));
         if (text > width)
             width = text;
+        if (items[i].icon < ICON_COUNT)
+            has_icons = true;
     }
-    width += TEXT_X + 28;
+    text_x = has_icons ? ICON_TEXT_X : PLAIN_TEXT_X;
+    width += text_x + (has_icons ? ICON_RIGHT_PAD : PLAIN_RIGHT_PAD);
     int height = item_y(count) + EDGE;
     int x = button.x, y = button.y + button.height;
     if (x + width > screen_width)
@@ -105,11 +114,12 @@ void menu_draw(struct area area)
         }
         if (i == selected)
             fill(EDGE, y, place.width - 2 * EDGE, ITEM_HEIGHT, COLOUR_SELECTION);
-        draw_icon(item->icon, ICON_SMALL, EDGE + 6, y + 3, !item->disabled);
+        if (item->icon < ICON_COUNT)
+            draw_icon(item->icon, ICON_SMALL, ICON_X, y + 3, !item->disabled);
         size_t length = strlen(item->text);
         if (item->disabled)
-            draw_text(&font_regular, TEXT_X + 1, y + 4, item->text, length, COLOUR_LIGHT);
-        draw_text(&font_regular, TEXT_X, y + 3, item->text, length,
+            draw_text(&font_regular, text_x + 1, y + 4, item->text, length, COLOUR_LIGHT);
+        draw_text(&font_regular, text_x, y + 3, item->text, length,
                   item->disabled ? COLOUR_SHADE : i == selected ? COLOUR_SELECTED : COLOUR_TEXT);
     }
 }
