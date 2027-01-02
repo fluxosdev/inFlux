@@ -223,6 +223,7 @@ enum icon_name {
     ICON_NO_BOOKMARK,
     ICON_BOOKMARKS,
     ICON_PAINT,
+    ICON_MINESWEEPER,
     ICON_COUNT,
 };
 
@@ -372,7 +373,7 @@ struct menu_item {
     bool separated; /* with a line above it */
 };
 
-#define MAX_MENU_ITEMS 14
+#define MAX_MENU_ITEMS 16
 
 /* Show a menu at a position in a window, which is passed on to the actions. */
 void window_menu(struct window *window, int x, int y, const struct menu_item items[], int count);

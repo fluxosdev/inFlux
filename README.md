@@ -11,7 +11,7 @@ are kept in memory and are gone after a restart, unless you put them on a [disk]
 > [!NOTE]
 > **This whole project is vibecoded.** The code, the tests and this README were written by
 > [Claude](https://claude.com/claude-code), Anthropic's AI, following instructions from a human.
-> OpenAI's ChatGPT Codex has also contributed to the project.
+> OpenAI's ChatGPT Codex and Google Gemini have also contributed to the project.
 > It has been tested in QEMU, but expect mistakes, and don't take it as a reference for how things
 > should be done.
 

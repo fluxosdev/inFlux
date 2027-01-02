@@ -6,7 +6,8 @@ domain. They come from the collection at
 where their names start with a capital letter. "go-home" is Go-home-2.svg there, and "edit-delete"
 is Edit-delete-2.svg, "media-optical" is Media-cdrom.svg, and "accessories-paint" is
 Applications-graphics.svg. Only these are not from there: "influx-logo" is the logo of inFlux
-itself, and "bookmark", "bookmark-none" and "bookmarks" were drawn for its browser.
+itself, and "bookmark", "bookmark-none" and "bookmarks" were drawn for its browser, and
+"minesweeper" for Minesweeper.
 
 They were made smaller to 16, 24, 32 and 48 pixels, which are the names of the directories, and are
 in the format PAM: some lines of text, and then red, green, blue and opacity of each pixel. Many

@@ -54,6 +54,7 @@ static const char *const file_names[ICON_COUNT] = {
     [ICON_NO_BOOKMARK] = "bookmark-none",
     [ICON_BOOKMARKS] = "bookmarks",
     [ICON_PAINT] = "accessories-paint",
+    [ICON_MINESWEEPER] = "minesweeper",
 };
 
 static const int sizes[ICON_SIZES] = { 16, 24, 32, 48 };

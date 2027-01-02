@@ -25,6 +25,7 @@ static const struct menu_item menu[] = {
     { "Settings", ICON_SETTINGS, action_settings, false, false },
     { "Task Manager", ICON_MONITOR, action_processes, false, false },
     { "Gears", ICON_GEARS, action_gears, false, false },
+    { "Minesweeper", ICON_MINESWEEPER, action_minesweeper, false, false },
     { "Install inFlux", ICON_INSTALL, action_install, false, false },
     { "Shut Down", ICON_SHUT_DOWN, action_shut_down, false, true },
     { "Restart", ICON_RESTART, action_restart, false, false },

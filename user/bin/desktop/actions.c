@@ -66,6 +66,11 @@ void action_gears(struct window *window)
     start(window, "gears");
 }
 
+void action_minesweeper(struct window *window)
+{
+    start(window, "minesweeper");
+}
+
 void action_install(struct window *window)
 {
     start(window, "installer");
