@@ -36,6 +36,11 @@ void action_paint(struct window *window)
     start(window, "paint");
 }
 
+void action_audio_player(struct window *window)
+{
+    start(window, "audioplayer");
+}
+
 void action_disks(struct window *window)
 {
     start(window, "disks");

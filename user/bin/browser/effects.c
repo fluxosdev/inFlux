@@ -157,8 +157,11 @@ void rounding_start(struct rounding *rounding, struct area area, const struct ra
     rounding->before = next; /* without the memory, the corners are not round */
     for (int i = 0; i < CORNERS && next; i++) {
         struct area corner = rounding->corners[i];
-        for (int y = corner.y; y < corner.y + corner.height; y++, next += corner.width)
-            memcpy(next, drawn_pixels(corner.x, y), (size_t)corner.width * sizeof(*next));
+        for (int y = corner.y; y < corner.y + corner.height; y++, next += corner.width) {
+            memcpy(next, row_start(corner.x, y, corner.width),
+                   (size_t)corner.width * sizeof(*next));
+            row_end();
+        }
     }
 }
 
@@ -168,12 +171,13 @@ void rounding_end(struct rounding *rounding)
     for (int i = 0; i < CORNERS && next; i++) {
         struct area corner = rounding->corners[i];
         for (int y = corner.y; y < corner.y + corner.height; y++, next += corner.width) {
-            uint32_t *pixels = drawn_pixels(corner.x, y);
+            uint32_t *pixels = row_start(corner.x, y, corner.width);
             for (int x = 0; x < corner.width; x++) {
                 int part = to_part(part_inside(rounding->area, &rounding->radii, corner.x + x, y));
                 if (part < 256)
                     pixels[x] = mix(next[x], pixels[x], part);
             }
+            row_end();
         }
     }
     free(rounding->before);
@@ -198,7 +202,7 @@ void draw_round_borders(struct area area, const struct radii *radii, const int w
         struct area corner = area_intersect(drawn_area(),
                                             corner_area(area, i, across[i], down[i]));
         for (int y = corner.y; y < corner.y + corner.height; y++) {
-            uint32_t *pixels = drawn_pixels(corner.x, y);
+            uint32_t *pixels = row_start(corner.x, y, corner.width);
             for (int x = corner.x; x < corner.x + corner.width; x++) {
                 /* This is nothing where the border has no width. */
                 int part = to_part(part_inside(area, radii, x, y) -
@@ -211,6 +215,7 @@ void draw_round_borders(struct area area, const struct radii *radii, const int w
                 if (part > 0 && colour >> 24 > 0)
                     pixels[x - corner.x] = mix(pixels[x - corner.x], colour, part);
             }
+            row_end();
         }
     }
     const struct area straight[SIDES] = {
@@ -412,7 +417,7 @@ static void draw_shadow(const struct shadow *shadow, struct area area, const str
     int edge_y = round_up(highest), edge_x = round_up(widest);
     float opacity = (float)(shadow->colour >> 24) / 255;
     for (int y = drawn.y; y < drawn.y + drawn.height; y++) {
-        uint32_t *pixels = drawn_pixels(drawn.x, y);
+        uint32_t *pixels = row_start(drawn.x, y, drawn.width);
         float middle_y = (float)y + 0.5f;
         float row = shape.is_angular ? soft_part(middle_y, shape.top, shape.bottom,
                                                  shape.deviation) : 0;
@@ -439,6 +444,7 @@ static void draw_shadow(const struct shadow *shadow, struct area area, const str
             }
             pixels[i] = mix(pixels[i], shadow->colour, to_part(part * opacity));
         }
+        row_end();
     }
 }
 
@@ -849,7 +855,7 @@ static void draw_tile(const struct gradient *gradient, struct area tile)
     float from = stops[0].at, whole = stops[gradient->count - 1].at - from;
     float scale = whole > 0 ? 1 / whole : 0;
     for (int row = 0; row < drawn.height; row++) {
-        uint32_t *pixels = drawn_pixels(drawn.x, drawn.y + row);
+        uint32_t *pixels = row_start(drawn.x, drawn.y + row, drawn.width);
         float y = (float)(drawn.y + row - tile.y) + 0.5f - gradient->centre_y;
         for (int i = 0; i < drawn.width; i++) {
             float x = (float)(drawn.x + i - tile.x) + 0.5f - gradient->centre_x, at;
@@ -879,6 +885,7 @@ static void draw_tile(const struct gradient *gradient, struct area tile)
             pixels[i] = (colour & 0xFFFFFF) + (((pixels[i] & 0xFF00FF) * left >> 8 & 0xFF00FF) |
                                                ((pixels[i] & 0x00FF00) * left >> 8 & 0x00FF00));
         }
+        row_end();
     }
 }
 

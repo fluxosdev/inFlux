@@ -46,7 +46,7 @@ void draw_now(void (*draw)(struct area area), void (*cover)(void), void (*uncove
 /* Get the pixels of a part of the picture, which can be up to the edges of the screen or beyond, or
  * put them back there. */
 void picture_save(struct area area, uint32_t *pixels);
-void picture_restore(struct area area, const uint32_t *pixels);
+void picture_restore(struct area area, uint32_t *pixels);
 
 /* --- wallpaper.c ----------------------------------------------------------- */
 
@@ -155,6 +155,7 @@ void action_terminal(struct window *window);
 void action_browser(struct window *window);
 void action_editor(struct window *window);
 void action_paint(struct window *window);
+void action_audio_player(struct window *window);
 void action_disks(struct window *window);
 void action_settings(struct window *window);
 void action_processes(struct window *window);

@@ -9,7 +9,7 @@
  */
 
 #define ROW_HEIGHT    18
-#define ROW_COUNT     8 /* of the list */
+#define ROW_COUNT     5 /* of the list */
 #define MAX_MODES     128
 #define CONTROL_X     110
 #define LIST_WIDTH    206
@@ -25,6 +25,9 @@
 
 static const char *const scale_names[MAX_DISPLAY_SCALE] = { "Normal", "Double", "Triple" };
 
+static const char *const tint_names[TINT_COUNT] = { "Grey", "Warm", "Cool" };
+
+/* For the background and what is selected. */
 static const uint32_t colours[] = {
     USUAL_BACKGROUND, 0x336699, 0x333366, 0x663355, 0x993333,
     0xAA7733,         0x446633, 0x667788, 0x808080, 0x000000,
@@ -80,11 +83,23 @@ static struct area antialiasing_area(void)
                           PAGE_WIDTH - CONTROL_X - MARGIN, SCALE_HEIGHT };
 }
 
+static struct area tint_area(int tint)
+{
+    return (struct area){ CONTROL_X + tint * SCALE_WIDTH,
+                          antialiasing_area().y + SCALE_HEIGHT + MARGIN, SCALE_WIDTH,
+                          SCALE_HEIGHT };
+}
+
+static struct area selection_area(int index)
+{
+    return (struct area){ CONTROL_X + index * SWATCH_STEP,
+                          tint_area(0).y + SCALE_HEIGHT + MARGIN, SWATCH_WIDTH, SWATCH_HEIGHT };
+}
+
 static struct area swatch_area(int index)
 {
-    struct area antialiasing = antialiasing_area();
     return (struct area){ CONTROL_X + index * SWATCH_STEP,
-                          antialiasing.y + antialiasing.height + MARGIN, SWATCH_WIDTH,
+                          selection_area(0).y + SWATCH_HEIGHT + MARGIN, SWATCH_WIDTH,
                           SWATCH_HEIGHT };
 }
 
@@ -263,6 +278,26 @@ static void toggle_antialiasing(void)
     save();
 }
 
+static void set_tint(int tint)
+{
+    struct display_preferences preferences = screen.preferences;
+    preferences.tint = (uint8_t)tint;
+    if (!use(&preferences))
+        return;
+    screen.preferences.tint = preferences.tint;
+    save();
+}
+
+static void set_selection(uint32_t colour)
+{
+    struct display_preferences preferences = screen.preferences;
+    preferences.selection = colour;
+    if (!use(&preferences))
+        return;
+    screen.preferences.selection = colour;
+    save();
+}
+
 static void set_background(uint32_t colour, bool has_wallpaper)
 {
     struct display_preferences preferences = screen.preferences;
@@ -411,6 +446,14 @@ static void draw_label(int y, const char *text)
     draw_line(&font_regular, MARGIN, y, text, CONTROL_X - MARGIN, COLOUR_TEXT);
 }
 
+static void draw_swatch(struct area area, uint32_t colour, bool is_chosen)
+{
+    fill(area.x, area.y, area.width, area.height, colour);
+    draw_sunken(area.x, area.y, area.width, area.height);
+    if (is_chosen)
+        draw_outline(area.x - 3, area.y - 3, area.width + 6, area.height + 6, COLOUR_OUTLINE);
+}
+
 static void draw(void)
 {
     bool can_apply = screen.can_change && is_changed();
@@ -430,13 +473,17 @@ static void draw(void)
     checkbox_draw(antialiasing.x, antialiasing.y, "Anti-aliasing",
                   screen.preferences.antialiasing, true);
 
+    draw_label(tint_area(0).y, "Tint:");
+    for (int i = 0; i < TINT_COUNT; i++)
+        option_draw(tint_area(i).x, tint_area(i).y, tint_names[i], i == screen.preferences.tint,
+                    true);
+
+    draw_label(selection_area(0).y + 2, "Selection:");
     draw_label(swatch_area(0).y + 2, "Background:");
     for (int i = 0; i < COLOUR_COUNT; i++) {
-        struct area area = swatch_area(i);
-        fill(area.x, area.y, area.width, area.height, colours[i]);
-        draw_sunken(area.x, area.y, area.width, area.height);
-        if (!screen.preferences.has_wallpaper && colours[i] == screen.preferences.background)
-            draw_outline(area.x - 3, area.y - 3, area.width + 6, area.height + 6, COLOUR_OUTLINE);
+        draw_swatch(selection_area(i), colours[i], colours[i] == screen.preferences.selection);
+        draw_swatch(swatch_area(i), colours[i], !screen.preferences.has_wallpaper &&
+                                                colours[i] == screen.preferences.background);
     }
     checkbox_draw(wallpaper_area().x, wallpaper_area().y + 5, "Show the wallpaper",
                   screen.preferences.has_wallpaper, true);
@@ -499,7 +546,13 @@ static void handle_pointer(const struct pointer *pointer)
     }
     if (area_contains(antialiasing_area(), pointer->x, pointer->y))
         toggle_antialiasing();
+    for (int i = 0; i < TINT_COUNT; i++) {
+        if (area_contains(tint_area(i), pointer->x, pointer->y))
+            set_tint(i);
+    }
     for (int i = 0; i < COLOUR_COUNT; i++) {
+        if (area_contains(selection_area(i), pointer->x, pointer->y))
+            set_selection(colours[i]);
         if (area_contains(swatch_area(i), pointer->x, pointer->y))
             set_background(colours[i], false); /* it could not be seen behind the wallpaper */
     }

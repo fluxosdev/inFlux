@@ -193,8 +193,9 @@ go through them.
 
 *Display* changes the [resolution](#the-resolution) of the screen, the size in which everything is
 drawn, which is for screens with very small pixels, and the wallpaper or colour of the desktop.
-*Anti-aliasing* smooths diagonal edges across the desktop and its windows. It takes effect
-immediately and is off by default.
+*Anti-aliasing* smooths the letters, and with the size *Normal* also diagonal edges across the desktop
+and its windows. It takes effect immediately and is on by default. *Tint* makes the grey of windows,
+buttons and menus a bit warmer or cooler, and *Selection* is the colour of what is selected.
 *Double* and *Triple* can only be chosen if windows still have enough room then, which takes
 1280 x 960 or 1920 x 1440 pixels. *Choose...* shows the pictures in any folder, and what each looks
 like as a wallpaper, which does not move. It is made to fill the screen, and what does not fit is cut
@@ -429,15 +430,19 @@ is no check whether one has been withdrawn before its time.
 
 ## Sound
 
-When the desktop starts, there is a short sound. `play` plays files:
+Open **Audio Player** from the dock menu, double-click a WAV file in File Manager, or run
+`audioplayer [file.wav]`. Use **Open** or Ctrl-O to enter a path. Space pauses or resumes playback,
+and Escape stops it. With a file still open, **Play** starts it again from the beginning.
+
+When the desktop starts, there is a short sound. The terminal command `play` plays files:
 
 ```
 influx / % play /usr/share/sounds/startup.wav
 ```
 
-It can read WAV files that are not compressed. With several files, it plays one after the other, and
-without any, it plays what it gets from its input, as in `cat music.wav | play`. Only one program at
-a time can play something.
+Both players support uncompressed PCM WAV files. With several files, `play` plays one after the
+other. Without any, it reads its input, as in `cat music.wav | play`. Only one program at a time can
+play something.
 
 In QEMU, you hear it on your own computer. A real computer needs Intel High Definition Audio, which
 most have, also those with processors from AMD. The sound comes out of the jacks for speakers and
@@ -675,8 +680,9 @@ own licenses:
 
 - The console font in `src/drivers/font.c` is by Dmitry Bolkhovityanov, under the terms at the
   top of that file.
-- The fonts of the desktop in `user/gui/fonts.c` are Helvetica from the X Window System, by
-  Adobe and Digital Equipment Corporation, also under the terms at the top of the file.
+- The fonts of the desktop in `user/gui/fonts.c` and, for the sizes *Double* and *Triple*, in
+  `initramfs/usr/share/fonts/desktop.letters` are made from Liberation Sans, by Google and Red
+  Hat, under the SIL Open Font License, which is in `initramfs/usr/share/fonts/LICENSE-Liberation`.
 - The fonts for web pages in `initramfs/usr/share/fonts` are Times, Helvetica and Courier from the
   X Window System, by the same, under the terms in the `README` there.
 - The icons in `initramfs/usr/share/icons`, except for the inFlux logo and the bookmarks,

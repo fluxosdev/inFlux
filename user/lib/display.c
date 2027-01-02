@@ -10,19 +10,23 @@
 void load_display_preferences(struct display_preferences *preferences)
 {
     char text[PREFERENCES_SIZE];
-    uint32_t scale = 1, wallpaper = 1, antialiasing = 0;
+    uint32_t scale = 1, wallpaper = 1, antialiasing = 1, tint = TINT_GREY;
     *preferences = (struct display_preferences){ .background = USUAL_BACKGROUND,
+                                                  .selection = USUAL_SELECTION,
                                                   .wallpaper = USUAL_WALLPAPER };
     load_preferences(PREFERENCES, text);
     take_preferred_mode(text, "resolution", &preferences->mode);
     take_preferred_mode(text, "trial", &preferences->trial);
     take_preferred_colour(text, "background", &preferences->background);
+    take_preferred_colour(text, "selection", &preferences->selection);
     take_preference(text, "scale", MAX_DISPLAY_SCALE, &scale);
     take_preference(text, "wallpaper", 1, &wallpaper);
     take_preference(text, "antialiasing", 1, &antialiasing);
+    take_preference(text, "tint", TINT_COUNT - 1, &tint);
     take_preferred_path(text, "picture", preferences->wallpaper);
     preferences->has_wallpaper = wallpaper;
     preferences->antialiasing = antialiasing;
+    preferences->tint = (uint8_t)tint;
     preferences->scale = scale > 0 ? (int)scale : 1;
 }
 
@@ -38,8 +42,9 @@ static void add_mode(char text[PREFERENCES_SIZE], const char *name, struct displ
 int save_display_preferences(const struct display_preferences *preferences)
 {
     char text[PREFERENCES_SIZE];
-    snprintf(text, sizeof(text), "scale=%d\nantialiasing=%d\nbackground=%06x\nwallpaper=%d\n"
-             "picture=%s\n", preferences->scale, preferences->antialiasing,
+    snprintf(text, sizeof(text), "scale=%d\nantialiasing=%d\ntint=%d\nselection=%06x\n"
+             "background=%06x\nwallpaper=%d\npicture=%s\n", preferences->scale, preferences->antialiasing,
+             preferences->tint, preferences->selection,
              preferences->background, preferences->has_wallpaper,
              preferences->wallpaper);
     add_mode(text, "resolution", preferences->mode);

@@ -123,7 +123,7 @@ static struct area shown_at; /* the pointer, on the screen */
 static const struct shape *shape;
 
 /* What is below the pointer, while that is in the picture. */
-static uint32_t pixels_below[SHAPE_SIZE * SHAPE_SIZE];
+static uint32_t pixels_below[SHAPE_SIZE * SHAPE_SIZE * MAX_DISPLAY_SCALE * MAX_DISPLAY_SCALE];
 
 /* Find the shape that shows what can be done here, given the sides that can be moved. */
 static const struct shape *find_shape(void)

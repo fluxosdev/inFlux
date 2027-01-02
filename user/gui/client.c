@@ -250,7 +250,19 @@ static void draw_area(struct window *window, struct area area, bool is_last)
 {
     static uint32_t *pixels;
     static size_t room;
-    size_t width = (size_t)area.width, needed = width * (size_t)area.height;
+    int scale = gui_style().scale;
+    size_t row_size = (size_t)area.width * (size_t)(scale * scale); /* in pixels */
+    size_t needed = row_size * (size_t)area.height;
+    int most = (int)((MAX_TRANSFER - sizeof(struct message)) / (row_size * sizeof(*pixels)));
+    if (most == 0) { /* not even one row fits into a message */
+        struct area left = area, right = area;
+        left.width /= 2;
+        right.x += left.width;
+        right.width -= left.width;
+        draw_area(window, left, false);
+        draw_area(window, right, is_last);
+        return;
+    }
     if (needed > room) {
         free(pixels);
         pixels = malloc(needed * sizeof(*pixels));
@@ -267,19 +279,20 @@ static void draw_area(struct window *window, struct area area, bool is_last)
         }
         return;
     }
-    draw_on(pixels, area.width, area.height);
+    draw_on_scaled(pixels, area.width, area.height, scale);
     draw_within((struct area){ 0, 0, area.width, area.height }, -area.x, -area.y);
     window->type->draw(window, window->frame.width, window->frame.height);
 
-    int most = (int)((MAX_TRANSFER - sizeof(struct message)) / (width * sizeof(*pixels)));
     for (int row = 0; row < area.height; row += most) {
         int rows = area.height - row < most ? area.height - row : most;
         struct message message = { .type = MESSAGE_DRAW, .window = window->id };
         message.draw.area = (struct area){ area.x, area.y + row, area.width, rows };
         message.draw.width = window->frame.width;
         message.draw.height = window->frame.height;
+        message.draw.scale = scale;
         message.draw.is_last = is_last && row + rows == area.height;
-        send(&message, pixels + (size_t)row * width, width * (size_t)rows * sizeof(*pixels));
+        send(&message, pixels + (size_t)row * row_size,
+             row_size * (size_t)rows * sizeof(*pixels));
     }
 }
 
@@ -349,6 +362,12 @@ static void handle_message(const struct message *message)
             window_changed(window); /* it may show whether there is something to paste */
         return;
     }
+    if (message->type == MESSAGE_STYLE) {
+        set_gui_style(message->style);
+        for (window = windows; window; window = window->below)
+            window_changed(window);
+        return;
+    }
     if (!window)
         return; /* it has just been closed */
     switch (message->type) {
@@ -412,7 +431,8 @@ void gui_start(const char *program)
     }
     struct message message;
     receive(&message);
-    desktop_id = message.process;
+    desktop_id = message.hello.process;
+    set_gui_style(message.hello.style);
 }
 
 /* A window can close itself meanwhile, or open another one. */

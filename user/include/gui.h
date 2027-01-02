@@ -14,14 +14,17 @@
 
 /* --- draw.c ---------------------------------------------------------------- */
 
-#define COLOUR_FACE      0xC0C0C0 /* windows, buttons and menus */
+#define COLOUR_FACE      colour_face /* windows, buttons and menus */
 #define COLOUR_LIGHT     0xFFFFFF /* their edges that face the light, at the top left */
-#define COLOUR_SHADE     0x808080 /* the other edges */
+#define COLOUR_SHADE     colour_shade /* the other edges */
 #define COLOUR_OUTLINE   0x000000
 #define COLOUR_TEXT      0x000000
 #define COLOUR_PAPER     0xFFFFFF /* where there are contents */
-#define COLOUR_SELECTION 0x005555 /* behind COLOUR_SELECTED */
+#define COLOUR_SELECTION colour_selection /* behind COLOUR_SELECTED */
 #define COLOUR_SELECTED  0xFFFFFF
+
+/* The user can choose these, see set_gui_style(). */
+extern uint32_t colour_face, colour_shade, colour_selection;
 
 struct area {
     int x, y, width, height;
@@ -41,8 +44,11 @@ struct area_list {
 /* The area must not be empty. */
 void areas_add(struct area_list *list, struct area area);
 
-/* Choose what everything below draws on: colours like 0xRRGGBB, row by row. */
+/* Choose what everything below draws on: colours like 0xRRGGBB, row by row. With a scale, there are
+ * that many times more pixels in both directions, but all coordinates and sizes stay the same. Only
+ * text and stretched pictures get more details then. */
 void draw_on(uint32_t *pixels, int width, int height);
+void draw_on_scaled(uint32_t *pixels, int width, int height, int scale);
 
 /* What follows only has an effect within `area`, and coordinates are relative to x and y. */
 void draw_within(struct area area, int x, int y);
@@ -63,9 +69,16 @@ void draw_outline(int x, int y, int width, int height, uint32_t colour);
 void draw_raised(int x, int y, int width, int height);
 void draw_sunken(int x, int y, int width, int height);
 
-/* The colours of a row from a position on, which has to be in the area that can be drawn on. They can
- * be read and changed up to the end of that. */
+/* The colours of a part of a row, which has to be in the area that can be drawn on. They can be read
+ * and changed until row_end(), and there has to be one before the next row_start(). */
+uint32_t *row_start(int x, int y, int width);
+void row_end(void);
+
+/* What these use: the first of the pixels for a position, how many there are in each direction, and
+ * how many it is to the next row. */
 uint32_t *drawn_pixels(int x, int y);
+int drawn_scale(void);
+int drawn_stride(void);
 
 /* A picture made of characters, with `rows` strings: 'X' is black, '.' white, '#' has the given
  * colour, and anything else leaves what is there. */
@@ -90,19 +103,60 @@ void draw_picture(const uint32_t *pixels, int width, int height, struct area are
 /* Colours that are there already, for `height` rows of `width` pixels, at the origin. */
 void draw_pixels(const uint32_t *pixels, int width, int height);
 
+/* The same for pixels that have been drawn with a scale. It can be another one than now. */
+void draw_scaled_pixels(const uint32_t *pixels, int width, int height, int scale);
+
 /* --- fonts.c, and text in draw.c ------------------------------------------- */
 
 #define TEXT_HEIGHT 15 /* of the fonts below */
 
+/* Every character is there twice. Its rows start one pixel to the left of its position, and the
+ * leftmost of their 16 pixels is the highest bit, or the highest four, which are how much of the
+ * pixel is covered. The widths can differ by a pixel or two. */
 struct font {
     int ascent;
-    struct glyph {
+    struct crisp_glyph {
         uint8_t width;
         uint16_t rows[TEXT_HEIGHT];
-    } glyphs[192];
+    } crisp[192];
+    struct smooth_glyph {
+        uint8_t width;
+        uint64_t rows[TEXT_HEIGHT];
+    } smooth[192];
 };
 
 extern const struct font font_regular, font_bold;
+
+/* Choose which of them to use, for which scale to measure text, the tint of the grey colours, and
+ * the colour of what is selected. The desktop does this, also for the programs. */
+struct gui_style {
+    int scale, is_smooth;
+    int tint; /* an enum tint */
+    uint32_t selection;
+};
+
+void set_gui_style(struct gui_style style);
+struct gui_style gui_style(void);
+
+/* --- letters.c ------------------------------------------------------------- */
+
+#define LETTER_COUNT 192
+
+/* A character of these fonts in a larger size. */
+struct letter {
+    uint32_t pixels; /* where they are in the file */
+    int8_t x;        /* where they start, from the current position */
+    uint8_t top;     /* the same from the top of the line */
+    uint8_t width, height;
+    uint8_t advance; /* how far it is to the next one */
+    uint8_t unused[3];
+};
+
+/* Returns NULL if there is none for this scale. */
+const struct letter *find_letter(const struct font *font, int scale, bool is_smooth, int glyph,
+                                 const uint8_t **pixels);
+
+/* --- Text in draw.c -------------------------------------------------------- */
 
 /* Text is UTF-8, and `length` is in bytes. */
 int text_width(const struct font *font, const char *text, size_t length);
@@ -294,7 +348,7 @@ struct menu_item {
     bool separated; /* with a line above it */
 };
 
-#define MAX_MENU_ITEMS 13
+#define MAX_MENU_ITEMS 14
 
 /* Show a menu at a position in a window, which is passed on to the actions. */
 void window_menu(struct window *window, int x, int y, const struct menu_item items[], int count);

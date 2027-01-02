@@ -144,9 +144,10 @@ static void draw_canvas(const struct paint *paint, struct area area)
     int width = paint->image.width, height = paint->image.height;
     for (int y = visible.y; y < visible.y + visible.height; y++) {
         const uint32_t *row = pixels + (size_t)((y - area.y) * height / area.height) * width;
-        uint32_t *out = drawn_pixels(visible.x, y);
+        uint32_t *out = row_start(visible.x, y, visible.width);
         for (int x = visible.x; x < visible.x + visible.width; x++)
             *out++ = row[(x - area.x) * width / area.width];
+        row_end();
     }
 }
 

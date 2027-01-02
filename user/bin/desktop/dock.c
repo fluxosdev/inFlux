@@ -18,6 +18,7 @@ static const struct menu_item menu[] = {
     { "Web Browser", ICON_BROWSER, action_browser, false, false },
     { "Text Editor", ICON_EDIT, action_editor, false, false },
     { "Paint", ICON_PAINT, action_paint, false, false },
+    { "Audio Player", ICON_SOUND, action_audio_player, false, false },
     { "Disks", ICON_DISK, action_disks, false, false },
     { "Settings", ICON_SETTINGS, action_settings, false, false },
     { "Task Manager", ICON_MONITOR, action_processes, false, false },
@@ -26,6 +27,8 @@ static const struct menu_item menu[] = {
     { "Shut Down", ICON_SHUT_DOWN, action_shut_down, false, true },
     { "Restart", ICON_RESTART, action_restart, false, false },
 };
+
+_Static_assert(sizeof(menu) / sizeof(menu[0]) <= MAX_MENU_ITEMS, "the size of the menu");
 
 static const struct {
     enum icon_name icon;

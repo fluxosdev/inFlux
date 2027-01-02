@@ -15,6 +15,7 @@
 struct program {
     struct program *next;
     int fd;
+    struct gui_style told_style;
     struct remote *windows;
 };
 
@@ -28,6 +29,7 @@ struct remote {
 
     uint32_t *pixels;  /* what the program has drawn, or NULL */
     int width, height; /* of that, which is not always the size of the window yet */
+    int scale;         /* it has been drawn with that, which may have changed since */
     struct area_list changed; /* what has arrived so far, until it is complete */
 
     /* What the program has been told. It does not get another size before it has drawn the last
@@ -82,6 +84,10 @@ static void update(struct remote *remote)
 void programs_update(void)
 {
     for (struct program *program = programs; program; program = program->next) {
+        struct message message = { .type = MESSAGE_STYLE, .style = gui_style() };
+        if (memcmp(&program->told_style, &message.style, sizeof(message.style)) != 0 &&
+            send(program, &message))
+            program->told_style = message.style;
         for (struct remote *remote = program->windows; remote; remote = remote->next)
             update(remote);
     }
@@ -93,7 +99,7 @@ static void draw(struct window *window, int width, int height)
 {
     const struct remote *remote = (const struct remote *)window;
     if (remote->pixels)
-        draw_pixels(remote->pixels, remote->width, remote->height);
+        draw_scaled_pixels(remote->pixels, remote->width, remote->height, remote->scale);
     /* What the program has not drawn yet. */
     fill(remote->width, 0, width - remote->width, height, COLOUR_FACE);
     fill(0, remote->height, width, height - remote->height, COLOUR_FACE);
@@ -205,22 +211,23 @@ static bool open_window(struct program *program, const struct message *message, 
     return true;
 }
 
-/* Make room for a content of another size. What is there already stays until it is replaced. */
-static bool set_size(struct remote *remote, int width, int height)
+/* Make room for a content of another size or scale. What is there already stays until it is replaced. */
+static bool set_size(struct remote *remote, int width, int height, int scale)
 {
-    size_t count = (size_t)width * (size_t)height;
+    size_t count = (size_t)width * (size_t)height * (size_t)(scale * scale);
     uint32_t *pixels = malloc(count * sizeof(*pixels));
     if (!pixels)
         return false;
-    draw_on(pixels, width, height);
+    draw_on_scaled(pixels, width, height, scale);
     fill(0, 0, width, height, COLOUR_FACE);
     if (remote->pixels)
-        draw_pixels(remote->pixels, remote->width, remote->height);
+        draw_scaled_pixels(remote->pixels, remote->width, remote->height, remote->scale);
     draw_on_screen();
     free(remote->pixels);
     remote->pixels = pixels;
     remote->width = width;
     remote->height = height;
+    remote->scale = scale;
     areas_add(&remote->changed, (struct area){ 0, 0, width, height });
     return true;
 }
@@ -229,18 +236,21 @@ static bool draw_content(struct remote *remote, const struct message *message, c
                          size_t length)
 {
     struct area area = message->draw.area;
-    int width = message->draw.width, height = message->draw.height;
+    int width = message->draw.width, height = message->draw.height, scale = message->draw.scale;
     if (!is_size(width, 1) || !is_size(height, 1) || area.x < 0 || area.y < 0 ||
         !is_size(area.width, 1) || !is_size(area.height, 1) || area.x > width - area.width ||
-        area.y > height - area.height ||
-        length != (size_t)area.width * (size_t)area.height * sizeof(uint32_t))
+        area.y > height - area.height || scale < 1 || scale > MAX_DISPLAY_SCALE ||
+        length != (size_t)area.width * (size_t)area.height * (size_t)(scale * scale) *
+                  sizeof(uint32_t))
         return false;
-    if ((width != remote->width || height != remote->height) && !set_size(remote, width, height))
+    if ((width != remote->width || height != remote->height || scale != remote->scale) &&
+        !set_size(remote, width, height, scale))
         return true; /* the old content stays there */
 
-    size_t row = (size_t)area.width * sizeof(uint32_t);
-    for (int y = 0; y < area.height; y++)
-        memcpy(remote->pixels + (size_t)(area.y + y) * (size_t)width + area.x,
+    size_t row = (size_t)(area.width * scale) * sizeof(uint32_t);
+    for (int y = 0; y < area.height * scale; y++)
+        memcpy(remote->pixels + (size_t)(area.y * scale + y) * (size_t)(width * scale) +
+                   area.x * scale,
                data + (size_t)y * row, row);
     areas_add(&remote->changed, area);
     if (!message->draw.is_last)
@@ -446,9 +456,11 @@ void programs_accept(void)
                 close(fd);
             continue; /* there are too many; the program notices */
         }
-        *program = (struct program){ .next = programs, .fd = fd };
+        *program = (struct program){ .next = programs, .fd = fd, .told_style = gui_style() };
         programs = program;
-        struct message message = { .type = MESSAGE_HELLO, .process = getpid() };
+        struct message message = { .type = MESSAGE_HELLO };
+        message.hello.process = getpid();
+        message.hello.style = program->told_style;
         send(program, &message);
     }
 }

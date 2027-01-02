@@ -56,16 +56,37 @@ void areas_add(struct area_list *list, struct area area)
 
 static uint32_t *picture; /* what is drawn on, row by row */
 static int picture_width, picture_height;
+static int scale = 1; /* how many pixels there are for 1 in the coordinates, in both directions */
 static struct area limits; /* in the picture, and always within it */
 static int origin_x, origin_y;
 
+/* This takes pixels, and everything else coordinates, unless it says so. */
 static uint32_t *pixels_at(int x, int y)
 {
-    return picture + (size_t)y * (size_t)picture_width + x;
+    return picture + (size_t)y * (size_t)(picture_width * scale) + x;
+}
+
+static struct area to_pixels(struct area area)
+{
+    return (struct area){ area.x * scale, area.y * scale, area.width * scale,
+                          area.height * scale };
+}
+
+/* The pixels of an area, as far as they can be drawn on. */
+static struct area visible_pixels(int x, int y, int width, int height)
+{
+    return to_pixels(area_intersect(limits, (struct area){ x + origin_x, y + origin_y, width,
+                                                           height }));
 }
 
 void draw_on(uint32_t *pixels, int width, int height)
 {
+    draw_on_scaled(pixels, width, height, 1);
+}
+
+void draw_on_scaled(uint32_t *pixels, int width, int height, int pixel_scale)
+{
+    scale = pixel_scale;
     picture = pixels;
     picture_width = width;
     picture_height = height;
@@ -104,13 +125,22 @@ void set_drawn_area(struct area area)
 
 uint32_t *drawn_pixels(int x, int y)
 {
-    return pixels_at(x + origin_x, y + origin_y);
+    return pixels_at((x + origin_x) * scale, (y + origin_y) * scale);
+}
+
+int drawn_scale(void)
+{
+    return scale;
+}
+
+int drawn_stride(void)
+{
+    return picture_width * scale;
 }
 
 void fill(int x, int y, int width, int height, uint32_t colour)
 {
-    struct area area = area_intersect(
-        limits, (struct area){ x + origin_x, y + origin_y, width, height });
+    struct area area = visible_pixels(x, y, width, height);
     for (int row = area.y; row < area.y + area.height; row++) {
         uint32_t *pixels = pixels_at(area.x, row);
         for (int i = 0; i < area.width; i++)
@@ -120,12 +150,11 @@ void fill(int x, int y, int width, int height, uint32_t colour)
 
 void fill_dotted(int x, int y, int width, int height, uint32_t colour, uint32_t other)
 {
-    struct area area = area_intersect(
-        limits, (struct area){ x + origin_x, y + origin_y, width, height });
+    struct area area = visible_pixels(x, y, width, height);
     for (int row = area.y; row < area.y + area.height; row++) {
         uint32_t *pixels = pixels_at(area.x, row);
         for (int i = 0; i < area.width; i++)
-            pixels[i] = (area.x - origin_x + i + row - origin_y) & 1 ? colour : other;
+            pixels[i] = ((area.x + i) / scale - origin_x + row / scale - origin_y) & 1 ? colour : other;
     }
 }
 
@@ -172,12 +201,13 @@ static uint32_t mix(uint32_t below, uint32_t above, uint32_t opacity, int shift)
 
 void draw_image(const uint8_t *image, int size, int x, int y, bool enabled)
 {
-    struct area area = area_intersect(limits,
-                                      (struct area){ x + origin_x, y + origin_y, size, size });
+    struct area area = visible_pixels(x, y, size, size);
     for (int row = area.y; row < area.y + area.height; row++) {
         uint32_t *pixels = pixels_at(area.x, row);
-        const uint8_t *source = image + ((row - y - origin_y) * size + area.x - x - origin_x) * 4;
-        for (int i = 0; i < area.width; i++, source += 4) {
+        const uint8_t *start = image + ((row / scale - y - origin_y) * size + area.x / scale - x -
+                                        origin_x) * 4;
+        for (int i = 0; i < area.width; i++) {
+            const uint8_t *source = start + i / scale * 4;
             uint32_t colour = (uint32_t)source[0] << 16 | (uint32_t)source[1] << 8 | source[2];
             uint32_t opacity = source[3];
             if (!enabled) {
@@ -199,8 +229,7 @@ void fill_blended(int x, int y, int width, int height, uint32_t colour)
         fill(x, y, width, height, colour & 0xFFFFFF);
         return;
     }
-    struct area area = area_intersect(
-        limits, (struct area){ x + origin_x, y + origin_y, width, height });
+    struct area area = visible_pixels(x, y, width, height);
     for (int row = area.y; row < area.y + area.height; row++) {
         uint32_t *pixels = pixels_at(area.x, row);
         for (int i = 0; i < area.width; i++)
@@ -237,7 +266,8 @@ void draw_picture(const uint32_t *pixels, int width, int height, struct area are
 {
     area.x += origin_x;
     area.y += origin_y;
-    struct area drawn = area_intersect(limits, area);
+    struct area drawn = to_pixels(area_intersect(limits, area));
+    area = to_pixels(area);
     bool is_same = area.width == width && area.height == height;
     for (int row = drawn.y; row < drawn.y + drawn.height; row++) {
         uint32_t *target = pixels_at(drawn.x, row);
@@ -268,22 +298,23 @@ void draw_picture(const uint32_t *pixels, int width, int height, struct area are
     }
 }
 
-void draw_bitmap(int x, int y, const uint8_t *bits, int width, int height, int scale,
+void draw_bitmap(int x, int y, const uint8_t *bits, int width, int height, int bit_scale,
                  uint32_t colour)
 {
-    int row_size = (width + 7) / 8;
-    x += origin_x;
-    y += origin_y;
-    int left = limits.x, right = limits.x + limits.width;
-    int top = limits.y, bottom = limits.y + limits.height;
-    if (x >= right || y >= bottom || x + width * scale <= left || y + height * scale <= top)
+    int row_size = (width + 7) / 8, size = bit_scale * scale;
+    struct area area = to_pixels(limits);
+    x = (x + origin_x) * scale;
+    y = (y + origin_y) * scale;
+    int left = area.x, right = area.x + area.width;
+    int top = area.y, bottom = area.y + area.height;
+    if (x >= right || y >= bottom || x + width * size <= left || y + height * size <= top)
         return;
-    for (int row = 0; row < height * scale; row++) {
+    for (int row = 0; row < height * size; row++) {
         if (y + row < top || y + row >= bottom)
             continue;
-        const uint8_t *source = bits + row / scale * row_size;
-        for (int column = 0; column < width * scale; column++) {
-            int bit = column / scale;
+        const uint8_t *source = bits + row / size * row_size;
+        for (int column = 0; column < width * size; column++) {
+            int bit = column / size;
             if (source[bit >> 3] & 0x80 >> (bit & 7) && x + column >= left && x + column < right)
                 *pixels_at(x + column, y + row) = colour;
         }
@@ -292,11 +323,24 @@ void draw_bitmap(int x, int y, const uint8_t *bits, int width, int height, int s
 
 void draw_pixels(const uint32_t *pixels, int width, int height)
 {
-    struct area area = area_intersect(limits, (struct area){ origin_x, origin_y, width, height });
-    for (int row = area.y; row < area.y + area.height; row++)
-        memcpy(pixels_at(area.x, row),
-               pixels + (size_t)(row - origin_y) * (size_t)width + area.x - origin_x,
-               (size_t)area.width * sizeof(*pixels));
+    draw_scaled_pixels(pixels, width, height, 1);
+}
+
+void draw_scaled_pixels(const uint32_t *pixels, int width, int height, int pixel_scale)
+{
+    struct area area = visible_pixels(0, 0, width, height);
+    for (int row = area.y; row < area.y + area.height; row++) {
+        uint32_t *target = pixels_at(area.x, row);
+        const uint32_t *source = pixels + (size_t)((row - origin_y * scale) * pixel_scale / scale) *
+                                          (size_t)(width * pixel_scale);
+        int first = area.x - origin_x * scale;
+        if (pixel_scale == scale) {
+            memcpy(target, source + first, (size_t)area.width * sizeof(*target));
+            continue;
+        }
+        for (int i = 0; i < area.width; i++)
+            target[i] = source[(first + i) * pixel_scale / scale];
+    }
 }
 
 /* --- Text ------------------------------------------------------------------ */
@@ -304,43 +348,127 @@ void draw_pixels(const uint32_t *pixels, int width, int height)
 /* Draw one row of a character, whose leftmost pixel is the highest of 16 bits. */
 static void draw_bits(int x, int y, uint16_t bits, uint32_t colour)
 {
-    x += origin_x;
-    y += origin_y;
-    if (!bits || y < limits.y || y >= limits.y + limits.height)
-        return;
     for (; bits; bits = (uint16_t)(bits << 1), x++) {
-        if (bits & 0x8000 && x >= limits.x && x < limits.x + limits.width)
-            *pixels_at(x, y) = colour;
+        if (bits & 0x8000)
+            fill(x, y, 1, 1, colour);
     }
 }
 
-/* Get the next character of a text and move on. */
-static const struct glyph *next_glyph(const struct font *font, const char **text)
+static uint32_t shade(uint32_t below, uint32_t colour, uint32_t part)
+{
+    uint32_t opacity = part * 17;
+    return mix(below, colour, opacity, 16) | mix(below, colour, opacity, 8) |
+           mix(below, colour, opacity, 0);
+}
+
+/* Draw a character from a font that has the size for the scale. This takes pixels. */
+static void draw_letter(const struct letter *letter, const uint8_t *pixels, bool is_smooth, int x,
+                        int y, uint32_t colour)
+{
+    struct area area = { x + letter->x, y + letter->top, letter->width, letter->height };
+    struct area visible = area_intersect(to_pixels(limits), area);
+    int row_size = is_smooth ? (letter->width + 1) / 2 : (letter->width + 7) / 8;
+    for (int row = visible.y; row < visible.y + visible.height; row++) {
+        const uint8_t *source = pixels + (row - area.y) * row_size;
+        uint32_t *target = pixels_at(visible.x, row);
+        for (int i = 0; i < visible.width; i++) {
+            int column = visible.x - area.x + i;
+            uint32_t part = is_smooth ? source[column / 2] >> (column % 2 ? 0 : 4) & 15
+                          : source[column / 8] & 0x80 >> column % 8 ? 15 : 0;
+            if (part > 0)
+                target[i] = shade(target[i], colour, part);
+        }
+    }
+}
+
+static struct gui_style style = { .scale = 1, .selection = USUAL_SELECTION };
+
+/* All of them are about equally bright. */
+static const struct {
+    uint32_t face, shade;
+} tints[TINT_COUNT] = {
+    [TINT_GREY] = { 0xC0C0C0, 0x808080 },
+    [TINT_WARM] = { 0xC6C0B7, 0x868077 },
+    [TINT_COOL] = { 0xBAC1C9, 0x7A8189 },
+};
+
+uint32_t colour_face = 0xC0C0C0, colour_shade = 0x808080, colour_selection = USUAL_SELECTION;
+
+void set_gui_style(struct gui_style new_style)
+{
+    style = new_style;
+    colour_face = tints[style.tint].face;
+    colour_shade = tints[style.tint].shade;
+    colour_selection = style.selection;
+}
+
+struct gui_style gui_style(void)
+{
+    return style;
+}
+
+/* Get the place of the next character of a text in a font and move on. */
+static int next_glyph(const char **text)
 {
     uint32_t c = utf8_next(text);
     if (c >= 0x20 && c <= 0x7E)
-        return &font->glyphs[c - 0x20];
+        return (int)c - 0x20;
     if (c >= 0xA0 && c <= 0xFF)
-        return &font->glyphs[c - 0xA0 + 95];
-    return &font->glyphs[191];
+        return (int)c - 0xA0 + 95;
+    return 191;
+}
+
+/* In pixels, if there are that many of them for 1 in the coordinates. */
+static int glyph_width(const struct font *font, int glyph, int text_scale)
+{
+    const uint8_t *pixels;
+    const struct letter *letter = find_letter(font, text_scale, style.is_smooth, glyph, &pixels);
+    if (letter)
+        return letter->advance;
+    return (style.is_smooth ? font->smooth[glyph].width : font->crisp[glyph].width) * text_scale;
 }
 
 int text_width(const struct font *font, const char *text, size_t length)
 {
     int width = 0;
     for (const char *end = text + length; text < end;)
-        width += next_glyph(font, &text)->width;
-    return width;
+        width += glyph_width(font, next_glyph(&text), style.scale);
+    return (width + style.scale - 1) / style.scale;
+}
+
+/* Draw a character of the usual size. This takes pixels. */
+static void draw_small(const struct font *font, int glyph, int x, int y, uint32_t colour)
+{
+    struct area visible = area_intersect(to_pixels(limits), (struct area){
+        x - scale, y, 16 * scale, TEXT_HEIGHT * scale });
+    for (int i = visible.y; i < visible.y + visible.height; i++) {
+        int row = (i - y) / scale;
+        uint32_t *target = pixels_at(0, i);
+        for (int j = visible.x; j < visible.x + visible.width; j++) {
+            int column = (j - x + scale) / scale;
+            uint32_t part = style.is_smooth
+                          ? (uint32_t)(font->smooth[glyph].rows[row] >> (60 - 4 * column) & 15)
+                          : font->crisp[glyph].rows[row] & 0x8000 >> column ? 15 : 0;
+            if (part > 0)
+                target[j] = shade(target[j], colour, part);
+        }
+    }
 }
 
 void draw_text(const struct font *font, int x, int y, const char *text, size_t length,
                uint32_t colour)
 {
+    x = (x + origin_x) * scale;
+    y = (y + origin_y) * scale;
     for (const char *end = text + length; text < end;) {
-        const struct glyph *glyph = next_glyph(font, &text);
-        for (int row = 0; row < TEXT_HEIGHT; row++)
-            draw_bits(x, y + row, glyph->rows[row], colour);
-        x += glyph->width;
+        int glyph = next_glyph(&text);
+        const uint8_t *pixels;
+        const struct letter *letter = find_letter(font, scale, style.is_smooth, glyph, &pixels);
+        if (letter)
+            draw_letter(letter, pixels, style.is_smooth, x, y, colour);
+        else
+            draw_small(font, glyph, x, y, colour);
+        x += glyph_width(font, glyph, scale);
     }
 }
 
@@ -348,9 +476,10 @@ void draw_text(const struct font *font, int x, int y, const char *text, size_t l
 static size_t fitting_length(const struct font *font, const char *text, int width)
 {
     const char *next = text;
+    width *= style.scale;
     while (*next) {
         const char *end = next;
-        width -= next_glyph(font, &end)->width;
+        width -= glyph_width(font, next_glyph(&end), style.scale);
         if (width < 0)
             break;
         next = end;

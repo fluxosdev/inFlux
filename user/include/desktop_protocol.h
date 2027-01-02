@@ -34,6 +34,7 @@ enum message_type {
     MESSAGE_CHOICE,  /* from the last menu */
     MESSAGE_ASKED,   /* somebody wants to see this part of the window */
     MESSAGE_ANSWER,
+    MESSAGE_STYLE, /* how to draw is different now, so everything has to be drawn again */
 
     /* In both directions */
     MESSAGE_CLIPBOARD, /* it has changed */
@@ -52,6 +53,7 @@ struct message {
         struct {
             struct area area;
             int width, height; /* of the content that it is a part of */
+            int scale;         /* how many pixels there are for 1 in these, in both directions */
             int is_last;       /* nothing is shown before that */
         } draw;
         struct {
@@ -67,7 +69,11 @@ struct message {
             char text[EVENT_TEXT_SIZE];
         } key;
         struct pointer pointer;
-        int process; /* MESSAGE_HELLO */
+        struct gui_style style;
+        struct {
+            int process;
+            struct gui_style style;
+        } hello;
         int choice;
         int part;   /* MESSAGE_SHOW, where it is negative if that does not matter, and MESSAGE_ASKED */
         int yes;    /* MESSAGE_MODIFIED and MESSAGE_ACTIVE */

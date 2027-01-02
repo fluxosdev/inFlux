@@ -20,6 +20,7 @@ enum kind {
     KIND_DISK, /* a directory that a disk is mounted on */
     KIND_PROGRAM,
     KIND_SCRIPT,
+    KIND_AUDIO,
     KIND_TEXT, /* or anything else */
 };
 
@@ -83,12 +84,22 @@ static bool ends_with(const char *name, const char *end)
     return length > end_length && strcmp(name + length - end_length, end) == 0;
 }
 
+static bool has_wave_extension(const char *name)
+{
+    size_t length = strlen(name);
+    if (length < 4)
+        return false;
+    const char *end = name + length - 4;
+    return end[0] == '.' && (end[1] == 'w' || end[1] == 'W') &&
+           (end[2] == 'a' || end[2] == 'A') && (end[3] == 'v' || end[3] == 'V');
+}
+
 /* Find out what a file is, by its first characters. This is only done for those that are seen. */
 static void identify(const struct files *files, struct item *item)
 {
     if (item->kind != KIND_UNKNOWN)
         return;
-    char path[PATH_MAX], start[4] = "";
+    char path[PATH_MAX], start[12] = "";
     int fd = join_path(path, files->path, item->name) ? open(path, O_RDONLY) : -ENAMETOOLONG;
     if (fd >= 0) {
         read(fd, start, sizeof(start));
@@ -98,6 +109,9 @@ static void identify(const struct files *files, struct item *item)
         item->kind = KIND_PROGRAM;
     else if (memcmp(start, "#!", 2) == 0 || ends_with(item->name, ".sh"))
         item->kind = KIND_SCRIPT;
+    else if ((memcmp(start, "RIFF", 4) == 0 && memcmp(start + 8, "WAVE", 4) == 0) ||
+             has_wave_extension(item->name))
+        item->kind = KIND_AUDIO;
     else
         item->kind = KIND_TEXT;
 }
@@ -434,6 +448,8 @@ static void open_selected(struct window *window)
         go_to(files, path, NULL);
     else if (item->kind == KIND_PROGRAM)
         start_terminal(files, path);
+    else if (item->kind == KIND_AUDIO)
+        launch(window, (char *const[]){ "audioplayer", path, NULL });
     else
         launch(window, (char *const[]){ is_for_browser(item->name) ? "browser" : "editor",
                                         path, NULL });
@@ -723,9 +739,12 @@ static const struct tool tools[] = {
 static void open_menu(struct files *files, int x, int y)
 {
     if (has_selection(&files->window)) {
-        const struct item *item = &files->items[files->selected];
+        struct item *item = &files->items[files->selected];
+        identify(files, item);
+        bool is_audio = item->kind == KIND_AUDIO;
         const struct menu_item items[] = {
-            { "Open", ICON_OPEN, open_selected, false, false },
+            { is_audio ? "Play" : "Open", is_audio ? ICON_SOUND : ICON_OPEN,
+              open_selected, false, false },
             { "Cut", ICON_CUT, cut_selected, false, true },
             { "Copy", ICON_COPY, copy_selected, false, false },
             { "Rename", ICON_EDIT, ask_for_name, false, true },
@@ -767,6 +786,7 @@ static void draw_item(struct files *files, int index)
         [KIND_DISK] = ICON_DISK,
         [KIND_PROGRAM] = ICON_PROGRAM,
         [KIND_SCRIPT] = ICON_SCRIPT,
+        [KIND_AUDIO] = ICON_SOUND,
         [KIND_TEXT] = ICON_TEXT,
     };
     struct item *item = &files->items[index];

@@ -10,17 +10,28 @@
 #define MAX_DISPLAY_SCALE 3
 #define MAX_DISPLAY_SIZE  16384 /* the width and height */
 #define USUAL_BACKGROUND  0x005555
+#define USUAL_SELECTION   0x005555
 #define WALLPAPERS        "/usr/share/wallpapers"
 #define USUAL_WALLPAPER   WALLPAPERS "/bamboo.jpg"
+
+/* The colour of windows, buttons and menus. */
+enum tint {
+    TINT_GREY,
+    TINT_WARM,
+    TINT_COOL,
+    TINT_COUNT,
+};
 
 struct display_preferences {
     struct display_mode mode; /* or 0 to keep what the computer starts with */
     int scale;                /* everything is drawn this many times as large */
     uint32_t background;      /* the colour of the desktop, where there is no wallpaper */
+    uint32_t selection;       /* the colour behind what is selected, where the text is white */
     struct display_mode trial; /* see below; 0 if there is none */
     bool has_wallpaper;
     char wallpaper[PATH_MAX]; /* the file, also if it is not shown */
     uint8_t antialiasing;      /* 1 to smooth edges in the composed picture */
+    uint8_t tint;              /* an enum tint */
 };
 
 /* What is missing in the file, or makes no sense, gets its usual value. */
