@@ -518,8 +518,13 @@ uint64_t thread_idle_ticks(void)
     uint64_t ticks = 0;
     unsigned count = smp_cpu_count();
     for (unsigned i = 0; i < count; i++)
-        ticks += __atomic_load_n(&smp_cpu(i)->idle->cpu_ticks, __ATOMIC_RELAXED);
+        ticks += thread_cpu_idle_ticks(i);
     return ticks / count;
+}
+
+uint64_t thread_cpu_idle_ticks(unsigned number)
+{
+    return __atomic_load_n(&smp_cpu(number)->idle->cpu_ticks, __ATOMIC_RELAXED);
 }
 
 _Noreturn static void idle(void *argument)

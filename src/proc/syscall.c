@@ -1139,6 +1139,9 @@ static int64_t sys_system_info(uint64_t user_info)
         .total_memory = pmm_total_frames() * PAGE_SIZE,
         .free_memory = pmm_free_frames() * PAGE_SIZE,
     };
+    _Static_assert(MAX_CPUS <= PROCESSORS_MAX, "every CPU needs a place");
+    for (unsigned i = 0; i < smp_cpu_count(); i++)
+        info.processor_idle_time[i] = thread_cpu_idle_ticks(i) * 1000 / TIMER_HZ;
     return copy_to_user(user_info, &info, sizeof(info)) ? 0 : -EFAULT;
 }
 

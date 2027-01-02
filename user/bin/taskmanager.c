@@ -5,8 +5,8 @@
  * The task manager: taskmanager
  *
  * It lists all processes, with how much time of the processor and how much memory
- * they use, and can end them. Below that are two graphs for the whole computer. There is only one
- * such window.
+ * they use, and can end them. Below that are two graphs for the whole computer. A right click on the
+ * one for the processor shows each processor by itself instead. There is only one such window.
  */
 
 #define HEADER_HEIGHT 22
@@ -52,7 +52,9 @@ struct manager {
     bool descending;
 
     uint8_t cpu_history[HISTORY], memory_history[HISTORY]; /* in percent, the latest one first */
+    uint8_t processor_history[PROCESSORS_MAX][HISTORY]; /* the same for each one */
     int history_length;
+    bool per_processor; /* their graphs are shown instead of the one for all of them */
 
     bool used, pressed; /* the button: whether the mouse button went down there, and still is */
 
@@ -132,6 +134,8 @@ static void refresh(void)
         return;
     if (result == 1) {
         remember(manager->cpu_history, manager->list.cpu);
+        for (unsigned i = 0; i < system->processors; i++)
+            remember(manager->processor_history[i], manager->list.processor_cpu[i]);
         remember(manager->memory_history,
                  share(system->total_memory - system->free_memory, system->total_memory));
         if (manager->history_length < HISTORY)
@@ -257,10 +261,9 @@ static void draw_row(const struct process_row *row, int y)
 }
 
 /* The latest measurement is on the right, and the others move to the left. */
-static void draw_graph(int index, const char *label, const uint8_t history[HISTORY])
+static void draw_plot(struct area area, const uint8_t history[HISTORY])
 {
-    struct area area = graph_area(index), before = drawn_area();
-    draw_text(&font_regular, area.x, area.y - LABEL_HEIGHT + 3, label, strlen(label), COLOUR_TEXT);
+    struct area before = drawn_area();
     fill(area.x, area.y, area.width, area.height, COLOUR_GRAPH);
     draw_sunken(area.x, area.y, area.width, area.height);
     draw_only((struct area){ area.x + 1, area.y + 1, area.width - 2, area.height - 2 });
@@ -283,16 +286,53 @@ static void draw_graph(int index, const char *label, const uint8_t history[HISTO
     set_drawn_area(before);
 }
 
+/* One graph for each processor, in the place of a single one. They are arranged so that they are
+ * about twice as wide as high, as far as that is possible. */
+static void draw_processors(struct area area)
+{
+    int count = (int)manager->list.system.processors, across = 1, best = 0;
+    for (int i = 1; i <= count; i++) {
+        int width = area.width / i / 2, height = area.height / ((count + i - 1) / i);
+        int size = width < height ? width : height;
+        if (size > best) {
+            best = size;
+            across = i;
+        }
+    }
+    int down = (count + across - 1) / across;
+    for (int i = 0; i < count; i++) {
+        int column = i % across, row = i / across;
+        /* With a gap of one pixel between them. */
+        int left = area.x + column * (area.width + 1) / across;
+        int right = area.x + (column + 1) * (area.width + 1) / across - 1;
+        int top = area.y + row * (area.height + 1) / down;
+        int bottom = area.y + (row + 1) * (area.height + 1) / down - 1;
+        draw_plot((struct area){ left, top, right - left, bottom - top },
+                  manager->processor_history[i]);
+    }
+}
+
+static void draw_label(int index, const char *label)
+{
+    struct area area = graph_area(index);
+    draw_text(&font_regular, area.x, area.y - LABEL_HEIGHT + 3, label, strlen(label), COLOUR_TEXT);
+}
+
 static void draw_panel(void)
 {
     char text[128], used[24], total[24];
     const struct system_info *system = &manager->list.system;
     snprintf(text, sizeof(text), "CPU: %d%%", (manager->list.cpu + 5) / 10);
-    draw_graph(0, text, manager->cpu_history);
+    draw_label(0, text);
+    if (manager->per_processor)
+        draw_processors(graph_area(0));
+    else
+        draw_plot(graph_area(0), manager->cpu_history);
     format_size(used, sizeof(used), system->total_memory - system->free_memory);
     format_size(total, sizeof(total), system->total_memory);
     snprintf(text, sizeof(text), "Memory: %s of %s", used, total);
-    draw_graph(1, text, manager->memory_history);
+    draw_label(1, text);
+    draw_plot(graph_area(1), manager->memory_history);
 
     struct area button = button_area();
     button_draw(button, "End Task", false, manager->pressed && can_end(), can_end());
@@ -380,6 +420,27 @@ static bool use_button(const struct pointer *pointer)
     return inside || was_used;
 }
 
+static void switch_processors(struct window *window)
+{
+    manager->per_processor = !manager->per_processor;
+    window_changed(window);
+}
+
+/* A right click on the graph of the processor, or on the line above it, offers the other view. */
+static void offer_view(struct window *window, const struct pointer *pointer)
+{
+    struct area graph = graph_area(0);
+    graph.y -= LABEL_HEIGHT;
+    graph.height += LABEL_HEIGHT;
+    if (!area_contains(graph, pointer->x, pointer->y))
+        return;
+    const struct menu_item items[] = {
+        { manager->per_processor ? "Show All CPUs Together" : "Show Each CPU", ICON_COUNT,
+          switch_processors, manager->list.system.processors < 2, false },
+    };
+    window_menu(window, pointer->x, pointer->y, items, 1);
+}
+
 static void handle_pointer(struct window *window, const struct pointer *pointer)
 {
     int before = manager->bar.position;
@@ -394,6 +455,8 @@ static void handle_pointer(struct window *window, const struct pointer *pointer)
     }
     if (pointer->action != POINTER_PRESSED)
         return;
+    if (pointer->button == BUTTON_RIGHT)
+        offer_view(window, pointer);
     struct area list = list_area();
     if (pointer->y < list.y && pointer->button == BUTTON_LEFT) {
         use_header(pointer->x);

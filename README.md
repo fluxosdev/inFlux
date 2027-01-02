@@ -215,7 +215,8 @@ otherwise they are only valid until the next restart.
 
 **The task manager**, in the menu of the dock, lists all processes, with the time of the processor
 and the memory that they use, and shows both for the whole computer. With several processors, 100%
-means that all of them are busy. A click on the title of a column sorts by it, and another one the
+means that all of them are busy, and a right click on that graph shows one for each processor in its
+place. A click on the title of a column sorts by it, and another one the
 other way round. *End Task*, the Delete key or the right mouse button end the selected process,
 after a question. Every window belongs to a process of its own, so this also gets rid of a window
 whose program hangs. Changes in it that are not saved are lost. The desktop itself and `init`, which

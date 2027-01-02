@@ -80,6 +80,9 @@ unsigned thread_count(void);
 /* For how many timer ticks there was no thread to run, on average over all CPUs. */
 uint64_t thread_idle_ticks(void);
 
+/* The same for one CPU. */
+uint64_t thread_cpu_idle_ticks(unsigned number);
+
 /* Let the other ready threads run first. */
 void thread_yield(void);
 

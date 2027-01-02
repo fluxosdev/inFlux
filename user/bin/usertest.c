@@ -780,6 +780,11 @@ static void test_process_info(void)
     CHECK(after.idle_time >= before.idle_time);
     CHECK(after.idle_time - before.idle_time < after.uptime - before.uptime);
     CHECK(after.processors >= 1 && after.processors == before.processors);
+    for (unsigned i = 0; i < after.processors; i++) { /* a tick more or less is possible */
+        CHECK(after.processor_idle_time[i] >= before.processor_idle_time[i]);
+        CHECK(after.processor_idle_time[i] - before.processor_idle_time[i] <=
+              after.uptime - before.uptime + 20);
+    }
     CHECK(after.total_memory == before.total_memory && after.free_memory < after.total_memory);
 
     /* Only one of the group is killed. */
@@ -2820,6 +2825,7 @@ int main(int argc, char **argv)
         printf("usertest: this has to run in the foreground\n");
         return 1;
     }
+    CHECK(chdir("/") == 0); /* flags_survive() expects it */
     test_arguments();
     test_pointers();
     test_faults();

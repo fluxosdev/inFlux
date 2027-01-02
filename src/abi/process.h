@@ -5,6 +5,7 @@
 /* What there is to know about the processes and how busy the computer is. */
 
 #define PROCESS_NAME_SIZE 32
+#define PROCESSORS_MAX    64
 
 enum process_state {
     PROCESS_RUNNING, /* or ready to, as soon as it is its turn */
@@ -28,4 +29,5 @@ struct system_info {
                            processors */
     uint64_t processors;
     uint64_t total_memory, free_memory; /* in bytes */
+    uint64_t processor_idle_time[PROCESSORS_MAX]; /* like idle_time, for each one by itself */
 };

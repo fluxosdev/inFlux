@@ -66,8 +66,13 @@ int processes_refresh(struct process_list *list)
         uint64_t before = old >= 0 ? list->rows[old].info.cpu_time : 0;
         rows[i].cpu = share(rows[i].info.cpu_time - before, elapsed * system.processors);
     }
-    if (elapsed > 0)
+    if (elapsed > 0) {
         list->cpu = 1000 - share(system.idle_time - list->system.idle_time, elapsed);
+        for (unsigned i = 0; i < system.processors; i++)
+            list->processor_cpu[i] = 1000 - share(system.processor_idle_time[i] -
+                                                      list->system.processor_idle_time[i],
+                                                  elapsed);
+    }
     free(list->rows);
     list->rows = rows;
     list->count = count;
