@@ -320,6 +320,7 @@ int main(int argc, char **argv)
         uint64_t now = uptime();
         if (now >= next_look) {
             clock_update();
+            dock_update();
             while (try_wait(-1, NULL) > 0)
                 ; /* nobody needs to know how the programs have ended */
             next_look = now + LOOK_INTERVAL;

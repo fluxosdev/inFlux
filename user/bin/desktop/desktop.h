@@ -81,6 +81,10 @@ struct area window_content(const struct window *window);
 
 void windows_draw(struct area area);
 
+/* Those that are minimized, in the order in which they have been. Each is followed by the one that is
+ * `below`. */
+struct window *windows_minimized(void);
+
 /* Move the windows, and make them smaller if possible, until they are on the screen again. */
 void windows_fit(void);
 
@@ -137,6 +141,13 @@ bool dock_pointer(const struct pointer *pointer);
 
 /* Whether one of its buttons is held down. Then it has to get everything until the release. */
 bool dock_is_used(void);
+
+/* A window has been minimized, or the one with this number is not any more. */
+void dock_window_added(void);
+void dock_window_removed(int number);
+
+/* Draw the minimized windows again that have changed. */
+void dock_update(void);
 
 /* --- clock.c --------------------------------------------------------------- */
 

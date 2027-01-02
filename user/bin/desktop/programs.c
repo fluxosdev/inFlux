@@ -32,6 +32,9 @@ struct remote {
     int scale;         /* it has been drawn with that, which may have changed since */
     struct area_list changed; /* what has arrived so far, until it is complete */
 
+    uint32_t *small; /* the same for the dock, or NULL if that has to be made first */
+    int small_width, small_height; /* in pixels */
+
     /* What the program has been told. It does not get another size before it has drawn the last
      * one, so that it does not fall behind while the user changes it. */
     int told_width, told_height; /* 0 at first */
@@ -105,6 +108,69 @@ static void draw(struct window *window, int width, int height)
     fill(0, remote->height, width, height - remote->height, COLOUR_FACE);
 }
 
+static void forget_small(struct remote *remote)
+{
+    free(remote->small);
+    remote->small = NULL;
+}
+
+/* Make the picture for the dock. Each of its pixels is the average of those that it stands for. */
+static void make_small(struct remote *remote, int width, int height)
+{
+    int full_width = remote->width * remote->scale, full_height = remote->height * remote->scale;
+    forget_small(remote);
+    remote->small = malloc((size_t)width * (size_t)height * sizeof(*remote->small));
+    if (!remote->small)
+        return;
+    remote->small_width = width;
+    remote->small_height = height;
+    for (int y = 0; y < height; y++) {
+        int top = y * full_height / height, bottom = (y + 1) * full_height / height;
+        bottom = bottom > top ? bottom : top + 1;
+        for (int x = 0; x < width; x++) {
+            int left = x * full_width / width, right = (x + 1) * full_width / width;
+            right = right > left ? right : left + 1;
+            uint64_t red = 0, green = 0, blue = 0;
+            for (int row = top; row < bottom; row++) {
+                const uint32_t *pixels = remote->pixels + (size_t)row * (size_t)full_width;
+                for (int column = left; column < right; column++) {
+                    red += pixels[column] >> 16 & 0xFF;
+                    green += pixels[column] >> 8 & 0xFF;
+                    blue += pixels[column] & 0xFF;
+                }
+            }
+            uint64_t count = (uint64_t)(bottom - top) * (uint64_t)(right - left);
+            remote->small[y * width + x] = (uint32_t)(red / count << 16 | green / count << 8 |
+                                                      blue / count);
+        }
+    }
+}
+
+/* In the middle of the area, with a black line around it. */
+static void draw_small(struct window *window, struct area area)
+{
+    struct remote *remote = (struct remote *)window;
+    int width = area.width - 2, height = area.height - 2, scale = drawn_scale();
+    if (!remote->pixels || width < 1 || height < 1)
+        return;
+    if (width * remote->height > height * remote->width)
+        width = height * remote->width / remote->height;
+    else
+        height = width * remote->height / remote->width;
+    width = width > 0 ? width : 1;
+    height = height > 0 ? height : 1;
+    if (!remote->small || remote->small_width != width * scale ||
+        remote->small_height != height * scale)
+        make_small(remote, width * scale, height * scale);
+    if (!remote->small)
+        return;
+    int x = area.x + (area.width - width) / 2, y = area.y + (area.height - height) / 2;
+    draw_outline(x - 1, y - 1, width + 2, height + 2, COLOUR_OUTLINE);
+    draw_moved(x, y);
+    draw_scaled_pixels(remote->small, width, height, scale);
+    draw_moved(-x, -y);
+}
+
 static void handle_key(struct window *window, const struct key *key)
 {
     struct remote *remote = (struct remote *)window;
@@ -147,6 +213,7 @@ static void closed(struct window *window)
         link = &(*link)->next;
     *link = remote->next;
     free(remote->pixels);
+    free(remote->small);
     free(remote);
 }
 
@@ -195,6 +262,7 @@ static bool open_window(struct program *program, const struct message *message, 
         .resized = message->open.is_resizable ? resized : NULL,
         .closing = closing,
         .closed = closed,
+        .draw_small = owner ? NULL : draw_small,
         .min_width = min_width,
         .min_height = min_height,
         .max_width = max_width,
@@ -228,6 +296,7 @@ static bool set_size(struct remote *remote, int width, int height, int scale)
     remote->width = width;
     remote->height = height;
     remote->scale = scale;
+    forget_small(remote);
     areas_add(&remote->changed, (struct area){ 0, 0, width, height });
     return true;
 }
@@ -255,6 +324,7 @@ static bool draw_content(struct remote *remote, const struct message *message, c
     areas_add(&remote->changed, area);
     if (!message->draw.is_last)
         return true;
+    forget_small(remote);
     for (int i = 0; i < remote->changed.count; i++)
         window_area_changed(&remote->window, remote->changed.areas[i]);
     remote->changed.count = 0;

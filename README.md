@@ -78,7 +78,9 @@ A click with the right mouse button on the desktop opens a menu as well:
 | **Restart** | start it again |
 
 Windows are moved by their title bar, resized by their edges and corners, and closed with the button
-on the right. Closing a terminal ends all programs in it. The mouse wheel, Page Up and Page Down
+on the right. The one beside it minimizes a window: its program goes on, but all that is left of it
+is a tile in the dock with a small picture and the title. A click on that brings it back. Closing a
+terminal ends all programs in it. The mouse wheel, Page Up and Page Down
 scroll back to what has left its screen, up to 1000 lines.
 
 **The file manager** opens folders with a double click, runs programs and opens text files in the
@@ -504,7 +506,7 @@ These commands show whether it works:
 - A program in user mode that manages the screen and the windows, and only draws what has changed
 - Each window belongs to a process of its own, which draws the content and sends it to the desktop.
   If one crashes or hangs, the others go on
-- Windows that can be moved, resized and overlap, a dock, a clock, terminals, a file manager, a
+- Windows that can be moved, resized, minimized and overlap, a dock, a clock, terminals, a file manager, a
   window for disks, another one for the settings of the display, the network and the sound, a text
   editor, a web browser and a task manager
 - Changing the resolution, at once or with the boot loader, and drawing everything two or three times

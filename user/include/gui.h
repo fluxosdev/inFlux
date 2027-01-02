@@ -301,6 +301,10 @@ struct window_type {
     /* Called once a second. */
     void (*tick)(struct window *window);
 
+    /* This one is only for the desktop: draw the content so small that it fits into this area.
+     * Windows without it cannot be minimized. */
+    void (*draw_small)(struct window *window, struct area area);
+
     int min_width, min_height; /* of the content, with which it is exactly right */
     int max_width, max_height; /* or 0 if there is no limit */
     int step_x, step_y;        /* and what has to be added to that at once, if not 0 */
@@ -319,6 +323,10 @@ struct window {
     bool has_size; /* the desktop has told us */
     bool is_active;
     struct area_list changed;
+
+    /* For the desktop. */
+    bool is_minimized; /* it is in the dock */
+    bool is_outdated;  /* and looks different there by now */
 };
 
 /* Show a new window on top of all others. It goes to the middle of its owner, if it has one. If the
