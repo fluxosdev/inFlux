@@ -1,0 +1,119 @@
+<!doctype html>
+<title>Script networking fixture</title>
+<pre id="result">RUNNING</pre>
+<script>
+const assert = (value, label) => { if (!value) throw new Error(label); };
+const rejects = async (promise, name, label) => {
+    try { await promise; } catch (error) { assert(error.name === name, label + ': ' + error); return; }
+    throw new Error(label + ': unexpectedly fulfilled');
+};
+const report = text => { document.getElementById('result').textContent = text; console.log(text); };
+const cross = 'http://' + location.hostname + ':18766';
+
+function xhr(method, url, setup, body) {
+    return new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        const states = [];
+        request.onreadystatechange = () => states.push(request.readyState);
+        request.open(method, url);
+        setup?.(request);
+        request.onerror = () => reject(new Error('XHR network error'));
+        request.onloadend = () => resolve([request, states]);
+        request.send(body);
+    });
+}
+
+async function test() {
+    const response = await fetch('/json');
+    assert(response.ok && response.status === 200 && response.statusText === 'OK', 'fetch status');
+    assert(response.headers.get('X-Fixture') === 'yes', 'same-origin response headers');
+    assert(response.headers.get('Set-Cookie') === null, 'cookies are never exposed as headers');
+    const copy = response.clone();
+    assert((await response.json()).fixture && (await copy.json()).fixture, 'JSON and clone');
+    await rejects(response.text(), 'TypeError', 'body can only be read once');
+    assert((await (await fetch('/cookie')).text()) === 'fixture=yes', 'same-origin cookies');
+    assert((await (await fetch('/cookie', { credentials: 'omit' })).text()) === '', 'omit cookies');
+
+    const post = new Request('/echo', { method: 'POST', headers: { 'content-type': 'application/json' },
+                                        body: '{"value":42}' });
+    assert((await (await fetch(post)).json()).value === 42 && post.bodyUsed, 'fetch POST');
+    const binary = new Uint8Array([0, 128, 255]);
+    const echoed = await fetch('/echo', { method: 'POST', body: binary });
+    assert([...new Uint8Array(await echoed.arrayBuffer())].join() === '0,128,255', 'binary body');
+    assert(!(await fetch('/missing')).ok, 'HTTP error remains a response');
+    assert((await (await fetch('/json', { method: 'HEAD' })).arrayBuffer()).byteLength === 0, 'HEAD');
+    assert((await (await fetch('/redirect', { method: 'POST', body: 'ignored' })).json()).fixture,
+           '303 changes POST to GET');
+    await rejects(fetch('/redirect', { redirect: 'error' }), 'TypeError', 'redirect error mode');
+    await rejects(fetch('/redirect-cross'), 'TypeError', 'cross-origin redirect');
+
+    await rejects(fetch(cross + '/denied'), 'TypeError', 'CORS without authorization');
+    await rejects(fetch(cross + '/cors', { mode: 'same-origin' }), 'TypeError', 'same-origin mode');
+    await rejects(fetch(cross + '/cors', { credentials: 'include' }), 'TypeError', 'cross-origin credentials');
+    await rejects(fetch(cross + '/cors', { headers: { 'x-denied': 'yes' } }), 'TypeError', 'preflight denial');
+    const cors = await fetch(cross + '/cors', { method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-fixture-request': 'yes' }, body: '{"value":7}' });
+    assert(cors.type === 'cors' && cors.headers.get('x-fixture') === 'yes' &&
+           cors.headers.get('x-hidden') === null && (await cors.json()).value === 7, 'CORS preflight and exposure');
+    assert((await (await fetch(cross + '/cors-cookie')).text()) === '', 'CORS omits cookies');
+
+    const controller = new AbortController();
+    const slow = await fetch('/slow-body', { signal: controller.signal });
+    controller.abort();
+    await rejects(slow.arrayBuffer(), 'AbortError', 'abort after headers');
+    const incomplete = await fetch('/incomplete');
+    await rejects(incomplete.text(), 'TypeError', 'truncated HTTP body');
+
+    const streaming = await fetch('/big');
+    const reader = streaming.body.getReader();
+    assert(streaming.body.locked && !streaming.bodyUsed, 'reader locks the body before reading');
+    await new Promise(resolve => setTimeout(resolve, 250)); /* let the worker reach its queue limit */
+    let total = 0;
+    for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        assert(value[0] === 65 && value[value.length - 1] === 65, 'streamed bytes');
+        total += value.byteLength;
+    }
+    reader.releaseLock();
+    assert(total === 9 * 1024 * 1024 && streaming.bodyUsed && !streaming.body.locked,
+           'stream exceeds the buffered-response limit');
+
+    const [binaryRequest, states] = await xhr('POST', '/echo', request => {
+        request.responseType = 'arraybuffer';
+        request.setRequestHeader('Content-Type', 'application/octet-stream');
+    }, binary);
+    assert(states.join() === '1,2,3,4' && binaryRequest.status === 200 &&
+           [...new Uint8Array(binaryRequest.response)].join() === '0,128,255', 'XHR states and binary');
+    const [jsonRequest] = await xhr('GET', '/json', request => { request.responseType = 'json'; });
+    assert(jsonRequest.getResponseHeader('x-fixture') === 'yes' && jsonRequest.response.fixture, 'XHR JSON');
+    let partial = '';
+    const [textRequest] = await xhr('GET', '/slow-body', request => {
+        request.onprogress = () => { if (!partial) partial = request.responseText; };
+    });
+    assert(partial === 'la' && textRequest.responseText === 'late', 'XHR incremental text');
+    const [timed] = await xhr('GET', '/slow', request => { request.timeout = 80; });
+    assert(timed.readyState === 4 && timed.status === 0, 'XHR timeout');
+    let abortEvents = 0;
+    const aborted = new XMLHttpRequest();
+    aborted.open('GET', '/slow');
+    aborted.onabort = () => abortEvents++;
+    aborted.send();
+    aborted.abort();
+    assert(abortEvents === 1 && aborted.status === 0 && aborted.readyState === 0, 'XHR abort');
+
+    const concurrent = await Promise.all(Array.from({ length: 12 }, () => fetch('/json')));
+    assert(concurrent.every(result => result.ok), 'requests queue behind occupied workers');
+}
+
+const watchdog = setTimeout(() => report('FAIL script networking: timed out'), 20000);
+test().then(() => {
+    clearTimeout(watchdog);
+    report('PASS script networking');
+    if (location.search === '?navigation') location.assign('/navigate');
+}, error => {
+    clearTimeout(watchdog);
+    report('FAIL script networking: ' + error);
+    throw error;
+});
+</script>

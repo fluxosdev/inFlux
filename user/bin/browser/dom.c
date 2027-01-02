@@ -1,16 +1,18 @@
 #include "scripts.h"
+#include "lib/unicode.h"
 
 /*
  * The tree of elements as scripts see it. There is an object for a node as long as a script has it,
  * or has added something to it. See https://dom.spec.whatwg.org/.
  */
 
-enum node_type { NODE_ELEMENT = 1, NODE_TEXT = 3, NODE_COMMENT = 8, NODE_DOCUMENT = 9,
-                 NODE_FRAGMENT = 11 };
+enum node_type { NODE_ELEMENT = 1, NODE_TEXT = 3, NODE_CDATA = 4, NODE_INSTRUCTION = 7,
+                 NODE_COMMENT = 8, NODE_DOCUMENT = 9, NODE_FRAGMENT = 11 };
 
 static struct {
     /* Prototypes. */
     js_value text, comment, fragment, element, html_element, svg_element, node_list, collection;
+    js_value instruction;
     js_value document;
     unsigned round; /* of looking for what can be reached */
 } dom;
@@ -32,7 +34,7 @@ bool node_is_in_page(const struct node *node)
 static js_value prototype_for(const struct node *node)
 {
     if (!node->name)
-        return node->comment ? dom.comment : dom.text;
+        return node->instruction ? dom.instruction : node->comment ? dom.comment : dom.text;
     if (node->tag == TAG_FRAGMENT)
         return dom.fragment;
     if (node->tag == TAG_SVG || node_above((struct node *)node, TAG_SVG))
@@ -224,6 +226,7 @@ static void set_text(struct node *node, const char *text, size_t length)
     struct page *page = script_page();
     if (node->comment) {
         node->comment = arena_copy(&page->arena, text, length);
+        node->comment_length = length;
         return;
     }
     if (length > node->room) {
@@ -343,9 +346,15 @@ static void close_tag(const struct node *node)
 static void put_node(const struct node *node)
 {
     js_check_stack(); /* the tree is not deep, but templates can be in the content of others */
-    if (node->comment) {
+    if (node->instruction) {
+        put_text(&written, "<?");
+        put_text(&written, node->instruction->text);
+        put_text(&written, " ");
+        put(&written, node->comment, node->comment_length);
+        put_text(&written, "?>");
+    } else if (node->comment) {
         put_text(&written, "<!--");
-        put_text(&written, node->comment);
+        put(&written, node->comment, node->comment_length);
         put_text(&written, "-->");
     } else if (!node->name) {
         if (node->parent && is_raw(node->parent))
@@ -822,7 +831,8 @@ JS_FUNCTION(compare_position)
 
 static enum node_type type_of_node(js_value object, const struct node *node)
 {
-    return is_document(object) ? NODE_DOCUMENT : node->comment ? NODE_COMMENT
+    return is_document(object) ? NODE_DOCUMENT : node->instruction ? NODE_INSTRUCTION
+         : node->comment ? NODE_COMMENT
          : !node->name ? NODE_TEXT : node->tag == TAG_FRAGMENT ? NODE_FRAGMENT : NODE_ELEMENT;
 }
 
@@ -847,6 +857,7 @@ JS_FUNCTION(get_node_name)
 {
     struct node *node = need_node(self);
     switch (type_of_node(self, node)) {
+    case NODE_INSTRUCTION: return js_word(node->instruction->text);
     case NODE_DOCUMENT: return js_word("#document");
     case NODE_COMMENT:  return js_word("#comment");
     case NODE_TEXT:     return js_word("#text");
@@ -880,7 +891,7 @@ JS_FUNCTION(get_content)
 {
     const struct node *node = need_node(self);
     if (node->comment)
-        return text_value(node->comment);
+        return js_text(node->comment, node->comment_length);
     if (!node->name)
         return js_text(node->text, node->length);
     return option == CONTENT_VALUE || is_document(self) ? JS_NULL
@@ -1027,8 +1038,11 @@ JS_FUNCTION(remove_node)
 static struct node *copy_node(const struct node *node)
 {
     struct page *page = script_page();
-    if (node->comment)
-        return node_new_comment(page, node->comment, strlen(node->comment));
+    if (node->comment) {
+        struct node *copy = node_new_comment(page, node->comment, node->comment_length);
+        copy->instruction = node->instruction;
+        return copy;
+    }
     if (!node->name)
         return new_text(node->text, node->length);
     struct node *copy = node_new_element(page, node->name, NULL);
@@ -1345,6 +1359,92 @@ JS_FUNCTION(create_element)
 
 enum created { CREATE_TEXT, CREATE_COMMENT, CREATE_FRAGMENT };
 
+static _Noreturn void dom_exception(const char *name, const char *message)
+{
+    js_value reflect = js_get(js_global(), "Reflect"), arguments = js_new_array();
+    js_append(arguments, js_word(message));
+    js_append(arguments, js_word(name));
+    js_value constructor = js_get(js_global(), "DOMException");
+    js_throw_value(js_call(js_get(reflect, "construct"), reflect,
+                          (js_value[]){ constructor, arguments }, 2));
+}
+
+JS_FUNCTION(create_cdata)
+{
+    if (count < 1)
+        js_throw(JS_TYPE_ERROR, "createCDATASection requires data");
+    size_t length;
+    js_to_text(arguments[0], &length);
+    dom_exception("NotSupportedError", "an HTML document cannot create a CDATA section");
+}
+
+/* XML NameStartChar and the extra NameChar ranges. */
+static bool instruction_name_start(uint32_t c)
+{
+    return (c < 0x80 && (is_letter((char)c) || c == ':' || c == '_')) ||
+           (c >= 0xc0 && c <= 0xd6) || (c >= 0xd8 && c <= 0xf6) ||
+           (c >= 0xf8 && c <= 0x2ff) || (c >= 0x370 && c <= 0x37d) ||
+           (c >= 0x37f && c <= 0x1fff) || (c >= 0x200c && c <= 0x200d) ||
+           (c >= 0x2070 && c <= 0x218f) || (c >= 0x2c00 && c <= 0x2fef) ||
+           (c >= 0x3001 && c <= 0xd7ff) || (c >= 0xf900 && c <= 0xfdcf) ||
+           (c >= 0xfdf0 && c <= 0xfffd) || (c >= 0x10000 && c <= 0xeffff);
+}
+
+static bool valid_instruction_name(struct text name)
+{
+    const char *at = name.start, *end = at + name.length;
+    if (at == end || !instruction_name_start(utf8_next(&at)))
+        return false;
+    while (at < end) {
+        uint32_t c = utf8_next(&at);
+        if (!instruction_name_start(c) && !(c >= '0' && c <= '9') && c != '.' && c != '-' &&
+            c != 0xb7 && !(c >= 0x300 && c <= 0x36f) && !(c >= 0x203f && c <= 0x2040))
+            return false;
+    }
+    return true;
+}
+
+static struct node *new_instruction(js_value target, js_value data)
+{
+    struct page *page = script_page();
+    size_t length;
+    const char *name = js_to_text(target, &length);
+    struct text text = { name, length };
+    if (!valid_instruction_name(text))
+        dom_exception("InvalidCharacterError", "invalid processing instruction target");
+    struct atom *instruction = page_atom(page, text);
+    const char *value = js_to_text(data, &length);
+    if (text_contains((struct text){ value, length }, "?>"))
+        dom_exception("InvalidCharacterError", "processing instruction data contains ?>");
+    struct node *node = node_new_comment(page, value, length);
+    node->instruction = instruction;
+    return node;
+}
+
+JS_FUNCTION(create_instruction)
+{
+    if (count < 2)
+        js_throw(JS_TYPE_ERROR, "createProcessingInstruction requires a target and data");
+    return node_object(new_instruction(arguments[0], arguments[1]));
+}
+
+JS_FUNCTION(construct_instruction)
+{
+    if (count < 1)
+        js_throw(JS_TYPE_ERROR, "ProcessingInstruction requires a target");
+    struct node *node = new_instruction(arguments[0], arguments[1] == JS_UNDEFINED
+                                                       ? js_word("") : arguments[1]);
+    return target_object(TARGET_NODE, node, js_made_prototype(dom.instruction));
+}
+
+JS_FUNCTION(get_instruction_target)
+{
+    const struct atom *target = need_node(self)->instruction;
+    if (!target)
+        js_throw(JS_TYPE_ERROR, "this is no processing instruction");
+    return js_word(target->text);
+}
+
 JS_FUNCTION(create_node)
 {
     struct page *page = script_page();
@@ -1495,6 +1595,7 @@ static void add_node_members(js_value prototype)
         int number;
     } constants[] = {
         { "ELEMENT_NODE", NODE_ELEMENT }, { "TEXT_NODE", NODE_TEXT },
+        { "CDATA_SECTION_NODE", NODE_CDATA }, { "PROCESSING_INSTRUCTION_NODE", NODE_INSTRUCTION },
         { "COMMENT_NODE", NODE_COMMENT }, { "DOCUMENT_NODE", NODE_DOCUMENT },
         { "DOCUMENT_FRAGMENT_NODE", NODE_FRAGMENT }, { "DOCUMENT_POSITION_DISCONNECTED", 1 },
         { "DOCUMENT_POSITION_PRECEDING", 2 }, { "DOCUMENT_POSITION_FOLLOWING", 4 },
@@ -1568,6 +1669,8 @@ static void add_document_members(js_value prototype)
         { "createElement", create_element, 1, 0 },
         { "createElementNS", create_element, 2, 1 },
         { "createTextNode", create_node, 1, CREATE_TEXT },
+        { "createCDATASection", create_cdata, 1 },
+        { "createProcessingInstruction", create_instruction, 2 },
         { "createComment", create_node, 1, CREATE_COMMENT },
         { "createDocumentFragment", create_node, 0, CREATE_FRAGMENT },
         { "importNode", clone_node, 2, true },
@@ -1590,7 +1693,7 @@ static void add_document_members(js_value prototype)
 void dom_mark(void)
 {
     dom.round++;
-    const js_value values[] = { dom.text, dom.comment, dom.fragment, dom.element,
+    const js_value values[] = { dom.text, dom.comment, dom.instruction, dom.fragment, dom.element,
                                 dom.html_element, dom.svg_element, dom.node_list,
                                 dom.collection, dom.document };
     for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++)
@@ -1609,14 +1712,19 @@ void dom_open(void)
         { "namedItem", list_item, 1, true },
     };
     static const struct js_member content = { "content", template_content, -1 };
+    static const struct js_member instruction_target = { "target", get_instruction_target, -1 };
     dom.text = dom.comment = dom.fragment = dom.element = dom.html_element = JS_UNDEFINED;
     dom.svg_element = dom.node_list = dom.collection = dom.document = JS_UNDEFINED;
+    dom.instruction = JS_UNDEFINED;
     js_value node = js_add_class("Node", NULL, 0, event_target_prototype());
     add_node_members(node);
     js_value data = js_add_class("CharacterData", NULL, 0, node);
     JS_ADD_MEMBERS(data, data_members);
     dom.text = js_add_class("Text", NULL, 0, data);
+    js_add_class("CDATASection", NULL, 0, dom.text);
     dom.comment = js_add_class("Comment", NULL, 0, data);
+    dom.instruction = js_add_class("ProcessingInstruction", construct_instruction, 2, data);
+    js_add_members(dom.instruction, &instruction_target, 1);
     dom.fragment = js_add_class("DocumentFragment", NULL, 0, node);
     add_parent_members(dom.fragment);
     js_set(dom.fragment, "getElementById", js_new_function("getElementById", get_element_by_id,

@@ -388,6 +388,7 @@ struct node *node_new_comment(struct page *page, const char *text, size_t length
 {
     struct node *node = node_new_text(page, "", 0);
     node->comment = arena_copy(&page->arena, text, length);
+    node->comment_length = length;
     return node;
 }
 

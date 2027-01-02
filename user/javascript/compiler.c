@@ -1613,20 +1613,30 @@ struct work {
     int line;
     bool is_function;
     struct js_code *code;
+    js_phase_changed changed;
+    void *trace;
 };
 
 static void work(void *context)
 {
     struct work *work = context;
+    if (work->changed)
+        work->changed(JS_PARSE, work->trace);
     struct function *function = parse(&work->tree, work->source, work->line, work->is_function);
+    if (work->changed)
+        work->changed(JS_COMPILE, work->trace);
     work->code = compile_function(&work->tree, function, work->source);
 }
 
-struct js_code *js_compile(struct js_source *source, int line, bool is_function)
+struct js_code *js_compile(struct js_source *source, int line, bool is_function,
+                           js_phase_changed changed, void *context)
 {
-    struct work job = { .source = source, .line = line, .is_function = is_function };
+    struct work job = { .source = source, .line = line, .is_function = is_function,
+                        .changed = changed, .trace = context };
     js_value error;
     bool is_done = js_attempt(work, &job, &error);
+    if (changed)
+        changed(JS_PHASE_END, context);
     tree_free(&job.tree);
     if (!is_done)
         js_throw_value(error);

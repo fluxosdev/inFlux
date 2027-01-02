@@ -1,7 +1,7 @@
 #include "browser.h"
 
 /*
- * browser [address or file]
+ * browser [--trace] [address or file]
  *
  * A web browser: the window with the page, and the way from one page to the next.
  */
@@ -162,6 +162,7 @@ static struct {
 } browser;
 
 static struct application application;
+bool browser_trace;
 
 static void load(const char *address, char *form, size_t form_length, const char *from,
                  enum arrival arrival, int target);
@@ -983,13 +984,25 @@ static void finish_script(struct loading *file)
     struct text type = { transfer->type, strlen(transfer->type) };
     bool is_usable = transfer->is_done && transfer->status == 200 && !transfer->problem[0] &&
                      !text_contains(type, "html") && is_allowed(browser.page, transfer->address);
-    char *data = transfer->data;
+    if (browser_trace && !is_usable) {
+        char address[256];
+        trace_address(transfer->address, address, sizeof(address));
+        const char *reason = !transfer->is_done ? "timed out" :
+                             transfer->problem[0] ? "transfer failed" :
+                             transfer->status != 200 ? "unexpected status" :
+                             text_contains(type, "html") ? "response is HTML" : "blocked address";
+        fdprintf(STDERR, "browser trace: script rejected url=%s reason=%s\n", address, reason);
+    }
+    char *data = NULL;
     size_t length = transfer->length;
-    transfer->data = NULL;
+    if (is_usable) {
+        /* Give the runner the download buffer. A successful empty script still has source. */
+        data = transfer->data ? transfer->data : malloc(1);
+        transfer->data = NULL;
+    }
     file->script = NULL;
     transfer_clear(transfer);
-    script_loaded(script, !is_usable ? NULL : data ? data : "", length);
-    free(data);
+    script_loaded(script, data, length);
 }
 
 static void start_scripts(void)
@@ -999,12 +1012,17 @@ static void start_scripts(void)
     while (browser.wants_rest && (file = find_free()) && (script = scripts_next())) {
         const char *address = script_address(script);
         if (!is_allowed(browser.page, address)) {
+            if (browser_trace) {
+                char shown[256];
+                trace_address(address, shown, sizeof(shown));
+                fdprintf(STDERR, "browser trace: script blocked url=%s\n", shown);
+            }
             script_loaded(script, NULL, 0);
             continue;
         }
         file->script = script;
         file->until = uptime() + SCRIPT_TIMEOUT;
-        transfer_start_sheet(&file->transfer, address, browser.page->address);
+        transfer_start_script(&file->transfer, address, browser.page->address);
         if (file->transfer.is_done)
             finish_script(file);
     }
@@ -2492,6 +2510,11 @@ static void move_things(void)
 
 /* --- What scripts can do with the window --- */
 
+void browser_wake_scripts(void)
+{
+    application.frame = move_things;
+}
+
 void browser_changed(void)
 {
     need_layout();
@@ -3324,11 +3347,16 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--fetch") == 0)
         return fetch();
-    if (argc > 2 || (argc == 2 && argv[1][0] == '-')) {
-        fdprintf(STDERR, "usage: browser [address or file]\n");
+    int first = 1;
+    if (argc > first && strcmp(argv[first], "--trace") == 0) {
+        browser_trace = true;
+        first++;
+    }
+    if (argc > first + 1 || (argc > first && argv[first][0] == '-')) {
+        fdprintf(STDERR, "usage: browser [--trace] [address or file]\n");
         return 2;
     }
-    argument = argv[1];
+    argument = argc > first ? argv[first] : NULL;
     gui_start("browser");
     fonts_start();
     char *stack = malloc(STACK_SIZE);

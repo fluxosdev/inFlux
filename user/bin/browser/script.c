@@ -20,6 +20,14 @@ struct script {
     size_t length;
 };
 
+struct script_run {
+    const struct script *script;
+    struct script_run *parent;
+    enum js_phase phase;
+    uint64_t phase_start, elapsed[JS_PHASE_END];
+    unsigned phases_seen;
+};
+
 static struct {
     bool is_off; /* the user does not want scripts */
     char *stack_start, *stack_end;
@@ -28,6 +36,7 @@ static struct {
     bool is_open;
     int depth; /* how many functions below script_call() there are */
     enum js_failure failure;
+    struct script_run *traced_run;
     int report_count;
 
     struct script *scripts;
@@ -83,9 +92,25 @@ const char *value_text(js_value value)
 
 /* --- For the library ------------------------------------------------------------------ */
 
+static void trace_phase(enum js_phase phase, void *context)
+{
+    struct script_run *run = context;
+    uint64_t now = uptime();
+    if (run->phase != JS_PHASE_END)
+        run->elapsed[run->phase] = now - run->phase_start;
+    run->phase = phase;
+    if (phase != JS_PHASE_END) {
+        run->phase_start = now;
+        run->phases_seen |= 1u << phase;
+    }
+}
+
 static _Noreturn void host_fail(enum js_failure failure)
 {
     world.failure = failure;
+    /* A time or heap limit bypasses the normal JavaScript exception handlers. */
+    for (struct script_run *run = world.traced_run; run; run = run->parent)
+        trace_phase(JS_PHASE_END, run);
     memory_leave();
 }
 
@@ -152,6 +177,7 @@ void scripts_close(void)
 {
     if (world.is_open) {
         world.is_open = false;
+        requests_close();
         js_close();
         globals_close();
         events_close();
@@ -161,6 +187,7 @@ void scripts_close(void)
     }
     world.page = NULL;
     world.depth = 0;
+    world.traced_run = NULL;
     free(world.written.text); /* they can be very large */
     free(world.inserted.text);
     world.written = world.inserted = (struct output){ 0 };
@@ -169,6 +196,9 @@ void scripts_close(void)
 /* They have been left in the middle of something, so there is no way to go on. */
 static void give_up(void)
 {
+    if (browser_trace)
+        fdprintf(STDERR, "browser trace: scripts stopped reason=%s\n",
+                 world.failure == JS_NO_TIME ? "execution limit" : "memory limit or setup failure");
     scripts_close();
     browser_changed();
     browser_tell(world.failure == JS_NO_TIME
@@ -208,7 +238,10 @@ bool script_call(void (*work)(void *context), void *context)
     world.failure = JS_NO_MEMORY;
     world.depth++;
     js_start_time();
+    struct script_run *timing = world.traced_run;
     if (!with_memory(call_from_outside, &call)) {
+        if (timing)
+            trace_phase(JS_PHASE_END, timing);
         give_up();
         return false;
     }
@@ -291,8 +324,13 @@ static bool is_javascript(const struct node *node)
 
 static void run_text(void *context)
 {
-    const struct script *script = context;
-    js_run(script->text, script->length, script->address ? script->address : "the page", 1);
+    struct script_run *run = context;
+    const struct script *script = run->script;
+    const char *name = script->address ? script->address : "the page";
+    if (browser_trace)
+        js_run_traced(script->text, script->length, name, 1, trace_phase, run);
+    else
+        js_run(script->text, script->length, name, 1);
 }
 
 static void run(struct script *script)
@@ -306,7 +344,31 @@ static void run(struct script *script)
         world.current = world.last_written = script;
         if (is_first)
             world.write_after = node;
-        script_call(run_text, script);
+        char address[256];
+        uint64_t started = 0;
+        struct script_run timing = { .script = script, .parent = world.traced_run,
+                                     .phase = JS_PHASE_END };
+        if (browser_trace) {
+            trace_address(script->address ? script->address : "(inline)", address, sizeof(address));
+            started = uptime();
+            world.traced_run = &timing;
+        }
+        bool ran = script_call(run_text, &timing);
+        if (browser_trace) {
+            trace_phase(JS_PHASE_END, &timing);
+            uint64_t total = uptime() - started;
+            world.traced_run = world.is_open ? timing.parent : NULL;
+            char times[JS_PHASE_END][24];
+            for (int i = 0; i < JS_PHASE_END; i++) {
+                if (timing.phases_seen & (1u << i))
+                    snprintf(times[i], sizeof(times[i]), "%lums", timing.elapsed[i]);
+                else
+                    snprintf(times[i], sizeof(times[i]), "-");
+            }
+            fdprintf(STDERR, "browser trace: script execution %s elapsed=%lums parse=%s compile=%s "
+                     "execute=%s source=%s\n", ran ? "finished" : "failed", total, times[JS_PARSE],
+                     times[JS_COMPILE], times[JS_EXECUTE], address);
+        }
         if (!world.is_open)
             return;
         world.current = before;
@@ -398,9 +460,14 @@ static void find_script(struct node *node, bool is_first)
 {
     struct page *page = world.page;
     const char *source = node_attribute(node, "src");
-    if (node->has_run || (!source && !node->first) || world.count >= MAX_SCRIPTS ||
-        !is_javascript(node))
+    if (node->has_run || (!source && !node->first) || world.count >= MAX_SCRIPTS)
         return;
+    if (!is_javascript(node)) {
+        const char *type = node_attribute(node, "type");
+        if (browser_trace && type && text_is(text_trim((struct text){ type, strlen(type) }), "module"))
+            fdprintf(STDERR, "browser trace: script skipped reason=JavaScript modules are unsupported\n");
+        return;
+    }
     node->has_run = true;
     is_first |= world.is_writing && world.state == STATE_READING;
     struct script *script = arena_get(&page->arena, sizeof(*script));
@@ -448,14 +515,11 @@ const char *script_address(const struct script *script)
     return script->address;
 }
 
-void script_loaded(struct script *script, const char *text, size_t length)
+void script_loaded(struct script *script, char *text, size_t length)
 {
-    script->state = SCRIPT_FAILED;
-    if (text && (script->text = malloc(length + 1))) {
-        memcpy(script->text, text, length);
-        script->length = length;
-        script->state = SCRIPT_READY;
-    }
+    script->text = text;
+    script->length = length;
+    script->state = text ? SCRIPT_READY : SCRIPT_FAILED;
     run_ready();
 }
 
@@ -495,7 +559,9 @@ bool scripts_step(void)
     if (!world.is_open)
         return false;
     run_ready();
-    return globals_step() || next_ready();
+    bool timers = globals_step();
+    bool requests = requests_step();
+    return timers || requests || next_ready();
 }
 
 /* --- At the start ----------------------------------------------------------------------------- */

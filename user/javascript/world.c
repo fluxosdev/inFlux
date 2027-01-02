@@ -108,7 +108,33 @@ void js_start_time(void)
 
 js_value js_run(const char *text, size_t length, const char *name, int line)
 {
-    return js_run_code(js_compile(js_source_new(text, length, name), line, false));
+    return js_run_code(js_compile(js_source_new(text, length, name), line, false, NULL, NULL));
+}
+
+struct traced_execution {
+    struct js_code *code;
+    js_value result;
+};
+
+static void execute_traced(void *context)
+{
+    struct traced_execution *execution = context;
+    execution->result = js_run_code(execution->code);
+}
+
+js_value js_run_traced(const char *text, size_t length, const char *name, int line,
+                       js_phase_changed changed, void *context)
+{
+    struct js_code *code = js_compile(js_source_new(text, length, name), line, false, changed,
+                                      context);
+    struct traced_execution execution = { .code = code };
+    js_value error;
+    changed(JS_EXECUTE, context);
+    bool ran = js_attempt(execute_traced, &execution, &error);
+    changed(JS_PHASE_END, context);
+    if (!ran)
+        js_throw_value(error);
+    return execution.result;
 }
 
 js_value js_compile_kind(const char *begin, const char *parameters, const char *text,
@@ -121,7 +147,7 @@ js_value js_compile_kind(const char *begin, const char *parameters, const char *
     memcpy(whole + start + length, "\n})", 3);
     struct js_source *source = js_source_new(whole, (size_t)start + length + 3, name);
     js_memory_free(whole, size);
-    return js_run_code(js_compile(source, line, true));
+    return js_run_code(js_compile(source, line, true, NULL, NULL));
 }
 
 js_value js_compile_function(const char *parameters, const char *text, size_t length,
@@ -292,4 +318,11 @@ js_value js_add_class(const char *name, js_native *function, int parameters, js_
 js_value js_global(void)
 {
     return js_from_object(js.global);
+}
+
+void js_set_global_prototype(js_value prototype)
+{
+    js.global->prototype = js_as_object(prototype);
+    js.global->fixed_prototype = true;
+    js.global->prototype->fixed_prototype = true;
 }

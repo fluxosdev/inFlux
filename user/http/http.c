@@ -14,7 +14,9 @@ static char header[HEADER_SIZE + 1];
 /* Describe a problem. Returns false, so that the caller can do the same. */
 static bool fail(struct http *http, const char *subject, const char *message)
 {
-    snprintf(http->problem, sizeof(http->problem), "%.300s: %s", subject, message);
+    http->problem_detail = (size_t)snprintf(http->problem, sizeof(http->problem), "%.300s: ", subject);
+    snprintf(http->problem + http->problem_detail, sizeof(http->problem) - http->problem_detail,
+             "%s", message);
     return false;
 }
 
@@ -36,15 +38,15 @@ static bool starts_with(const char *text, const char *start)
 /* --- The connection -------------------------------------------------------- */
 
 /* Read the host and the port. Returns where the path starts, or NULL if there is a problem. */
-static const char *parse_host(struct http *http, uint32_t *port)
+static const char *parse_host(const char *address, char host[256], uint32_t *port)
 {
-    const char *address = http->address;
     bool is_encrypted = url_has_scheme(address, "https");
-    if (!is_encrypted && !url_has_scheme(address, "http")) {
-        fail(http, address, "only http:// and https:// are possible");
+    if (!is_encrypted && !url_has_scheme(address, "http"))
         return NULL;
-    }
-    const char *start = address + (is_encrypted ? strlen("https://") : strlen("http://"));
+    const char *start = address + (is_encrypted ? strlen("https:") : strlen("http:"));
+    if (start[0] != '/' || start[1] != '/')
+        return NULL;
+    start += 2;
     size_t length = 0;
     for (char c; (c = to_lower(start[length])) != '\0'; length++) {
         if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '.' && c != '-' && c != '_')
@@ -52,31 +54,46 @@ static const char *parse_host(struct http *http, uint32_t *port)
     }
     const char *rest = start + length;
     *port = is_encrypted ? HTTPS_PORT : HTTP_PORT;
-    bool is_valid = length > 0 && length < sizeof(http->host);
+    bool is_valid = length > 0 && length < 256;
     if (*rest == ':') {
         char text[8];
         size_t digits = 0;
         for (rest++; *rest >= '0' && *rest <= '9' && digits + 1 < sizeof(text); rest++)
             text[digits++] = *rest;
         text[digits] = '\0';
-        if (digits > 0)
-            is_valid = is_valid && parse_number(text, 65535, port) && *port > 0;
+        is_valid = is_valid && digits > 0 && parse_number(text, 65535, port) && *port > 0;
     }
-    if (!is_valid || *rest != '/') {
-        fail(http, address, "not a valid address");
+    if (!is_valid || *rest != '/')
         return NULL;
-    }
-    memcpy(http->host, start, length);
-    http->host[length] = '\0';
+    for (size_t i = 0; i < length; i++)
+        host[i] = to_lower(start[i]);
+    host[length] = '\0';
     return rest;
+}
+
+bool http_origin(const char *address, char origin[URL_SIZE], uint32_t *port)
+{
+    char host[256], suffix[8] = "";
+    uint32_t number;
+    if (!parse_host(address, host, &number))
+        return false;
+    bool https = url_has_scheme(address, "https");
+    if (number != (https ? HTTPS_PORT : HTTP_PORT))
+        snprintf(suffix, sizeof(suffix), ":%u", number);
+    snprintf(origin, URL_SIZE, "%s://%s%s", https ? "https" : "http", host, suffix);
+    if (port)
+        *port = number;
+    return true;
 }
 
 static bool connect_to(struct http *http, uint32_t port)
 {
     struct network_address remote = { .port = port };
+    http->stage = "dns";
     int error = find_address(http->host, &remote.address);
     if (error)
         return fail(http, http->host, error_text(error == -ENOENT ? -EHOSTUNREACH : error));
+    http->stage = "tcp";
     http->fd = open_socket(SOCKET_TCP);
     if (http->fd < 0)
         return fail(http, "socket", error_text(http->fd));
@@ -85,6 +102,7 @@ static bool connect_to(struct http *http, uint32_t port)
         return fail(http, http->host, error_text(error));
     if (!url_has_scheme(http->address, "https"))
         return true;
+    http->stage = "tls";
     http->tls = tls_connect(http->fd, http->host);
     if (!http->tls)
         return fail(http, http->host, error_text(-ENOMEM));
@@ -134,21 +152,29 @@ static bool send_request(struct http *http, const char *path, uint32_t port,
         snprintf(port_text, sizeof(port_text), ":%u", port);
     if (with_form)
         describe_form(http, request, form_text, sizeof(form_text));
+    else if (request->body || (request->method && strcmp(request->method, "POST") == 0))
+        snprintf(form_text, sizeof(form_text), "Content-Length: %zu\r\n", request->body_length);
     if (request->get_cookies)
         request->get_cookies(http->address, with_form, cookies);
     const char *fragment = url_fragment(path); /* that is only for whoever reads the file */
     int path_length = (int)(fragment ? fragment - path - 1 : (long)strlen(path));
     int length = snprintf(text, sizeof(text),
-                          "%s %.*s HTTP/1.1\r\nHost: %s%s\r\nUser-Agent: %s\r\nAccept: %s\r\n"
-                          "Accept-Encoding: %s\r\n%s%s%s%sConnection: close\r\n\r\n",
-                          with_form ? "POST" : "GET", path_length, path, http->host, port_text,
-                          request->agent, request->accept,
+                          "%s %.*s HTTP/1.1\r\nHost: %s%s\r\nUser-Agent: %s\r\n%s%s%s"
+                          "Accept-Encoding: %s\r\n%s%s%s%s",
+                          request->method ? request->method : with_form ? "POST" : "GET",
+                          path_length, path, http->host, port_text, request->agent,
+                          request->accept ? "Accept: " : "", request->accept ? request->accept : "",
+                          request->accept ? "\r\n" : "",
                           request->may_compress ? "gzip" : "identity", form_text,
                           cookies[0] ? "Cookie: " : "", cookies, cookies[0] ? "\r\n" : "");
     if (length >= (int)sizeof(text))
         return fail(http, http->host, "the request is too long");
+    static const char end[] = "Connection: close\r\n\r\n";
     return send(http, text, (size_t)length) &&
-           (!with_form || send(http, request->form, request->form_length));
+           (!request->headers || send(http, request->headers, strlen(request->headers))) &&
+           send(http, end, sizeof(end) - 1) &&
+           (!with_form || send(http, request->form, request->form_length)) &&
+           (!request->body_length || send(http, request->body, request->body_length));
 }
 
 /* Wait until there is something to read. Returns false at the end of the connection, or if there is
@@ -180,6 +206,12 @@ static char *next_line(char *line)
     while (*line && *line != '\n')
         line++;
     return *line ? line + 1 : NULL;
+}
+
+const char *http_response_fields(void)
+{
+    const char *fields = next_line(header);
+    return fields ? fields : "";
 }
 
 /* Whether the last line of the header is empty, which is how it ends. */
@@ -324,8 +356,7 @@ static bool start_inflating(struct http *http)
 }
 
 /* `location` is where the file is instead, or an empty string. */
-static bool read_answer(struct http *http, const struct http_request *request,
-                        char location[URL_SIZE])
+static bool read_answer(struct http *http, const struct http_request *request)
 {
     bool is_compressed = false;
     do { /* there can be others first, which are not the real answer yet */
@@ -336,14 +367,17 @@ static bool read_answer(struct http *http, const struct http_request *request,
             status++;
         char code[4];
         snprintf(code, sizeof(code), "%s", *status == ' ' ? status + 1 : "");
-        if (!starts_with(header, "http/") || !parse_number(code, 999, &http->status))
+        if (!starts_with(header, "http/") || !parse_number(code, 599, &http->status) || http->status < 100)
             return fail(http, http->host, "this is not a web server");
+        http->status_text[0] = '\0';
+        if (strlen(status) > 4 && status[4] == ' ')
+            get_value(status + 4, "", http->status_text, sizeof(http->status_text));
     } while (http->status / 100 == 1);
 
     http->left = UNKNOWN_SIZE;
     http->is_chunked = http->is_done = false;
     http->is_first = true;
-    http->type[0] = location[0] = '\0';
+    http->type[0] = http->location[0] = '\0';
     for (char *line = next_line(header); line; line = next_line(line)) {
         char text[24];
         if (get_value(line, "content-length:", text, sizeof(text))) {
@@ -361,12 +395,14 @@ static bool read_answer(struct http *http, const struct http_request *request,
                             "the server has compressed the file in a way that is not supported");
         } else {
             get_value(line, "content-type:", http->type, sizeof(http->type));
-            get_value(line, "location:", location, URL_SIZE);
+            get_value(line, "location:", http->location, sizeof(http->location));
         }
     }
-    if (http->is_chunked)
+    if ((request->method && strcmp(request->method, "HEAD") == 0) ||
+        http->status == 204 || http->status == 205 || http->status == 304) {
+        http->is_chunked = false;
         http->left = 0;
-    else if (http->status == 204 || http->status == 304)
+    } else if (http->is_chunked)
         http->left = 0;
     if (request->set_cookie)
         take_cookies(http, request);
@@ -400,30 +436,40 @@ static bool follow(struct http *http, const char *location)
 
 bool http_open(struct http *http, const char *address, const struct http_request *request)
 {
-    static char location[URL_SIZE];
     http->fd = -1;
     http->tls = NULL;
     http->inflate = NULL;
     http->start = http->end = 0;
     http->problem[0] = http->host[0] = http->address[0] = '\0';
     http->is_done = true;
+    http->stage = "address";
     if (!url_resolve(NULL, address, http->address))
         return fail(http, address, "not a valid address");
     bool with_form = request->form;
     for (int redirects = 0;; redirects++) {
         uint32_t port;
-        const char *path = parse_host(http, &port);
-        if (!path || !connect_to(http, port) ||
-            !send_request(http, path, port, request, with_form) || !read_answer(http, request, location))
+        http->stage = "address";
+        const char *path = parse_host(http->address, http->host, &port);
+        if (!path)
+            return fail(http, http->address, "not a valid HTTP address");
+        if (!connect_to(http, port))
             return false;
-        if (http->status / 100 != 3 || !location[0])
+        http->stage = "request";
+        if (!send_request(http, path, port, request, with_form))
+            return false;
+        http->stage = "response-headers";
+        if (!read_answer(http, request))
+            return false;
+        http->stage = "response-body";
+        if (request->no_redirects || http->status / 100 != 3 || !http->location[0])
             return true;
+        http->stage = "redirect";
         if (redirects == MAX_REDIRECTS)
             return fail(http, address, "redirected too often");
         disconnect(http);
         if (http->status != 307 && http->status != 308)
             with_form = false; /* it has been sent, and the answer is somewhere else */
-        if (!follow(http, location))
+        if (!follow(http, http->location))
             return false;
     }
 }

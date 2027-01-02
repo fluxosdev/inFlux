@@ -1,0 +1,49 @@
+<!doctype html>
+<title>JavaScript operator lexer fixture</title>
+<pre id="result">RUNNING</pre>
+<script>
+function equal(actual, expected, label) {
+    if (actual !== expected) throw new Error(label + ': got ' + actual + ', expected ' + expected);
+}
+
+function report(text) {
+    document.getElementById('result').textContent = text;
+    console.log(text);
+}
+
+try {
+    const cases = [
+        ['1 == "1"', true], ['1 === "1"', false], ['1 != "1"', false], ['1 !== "1"', true],
+        ['!false', true], ['~0', -1], ['1 < 2', true], ['1 <= 1', true], ['2 > 1', true],
+        ['1 >= 1', true], ['3 + 2 - 1', 4], ['3 * 4 / 2 % 4', 2], ['2 ** 3', 8],
+        ['3 & 6', 2], ['3 | 4', 7], ['3 ^ 1', 2], ['1 << 3', 8], ['-8 >> 2', -2],
+        ['-8 >>> 2', 1073741822], ['true && 3', 3], ['false || 3', 3], ['null ?? 3', 3],
+        ['true?.5:1', 0.5], ['({x: [4]})?.x?.[0]', 4], ['null?.x', undefined],
+        ['[...[], 2].length', 1], ['4 / /a/.test("a")', 4],
+        ['((x) => /a/.test(x))("a")', true], ['((a) => (b) => a + b)(2)(3)', 5],
+        ['(() => { let x = 1; return x++ + ++x; })()', 4],
+        ['(() => { let x = 4; return x-- + --x; })()', 6],
+    ];
+    for (const [source, expected] of cases) equal(eval(source), expected, source);
+
+    const assignments = [
+        ['+=', 4, 2, 6], ['-=', 4, 2, 2], ['*=', 4, 2, 8], ['**=', 4, 2, 16],
+        ['/=', 4, 2, 2], ['%=', 5, 2, 1], ['&=', 7, 2, 2], ['|=', 4, 2, 6], ['^=', 7, 2, 5],
+        ['<<=', 4, 2, 16], ['>>=', -8, 2, -2], ['>>>=', -8, 2, 1073741822],
+        ['&&=', 4, 2, 2], ['||=', 0, 2, 2], ['??=', null, 2, 2],
+    ];
+    for (const [operator, left, right, expected] of assignments)
+        equal(eval('(() => { let x = ' + left + '; x ' + operator + ' ' + right + '; return x; })()'),
+              expected, operator);
+
+    for (const source of ['1 >', '1 >>', '1 >>>', '1 ?', '1 ?.', '1 +', '1 ..', '@']) {
+        let error;
+        try { eval(source); } catch (caught) { error = caught; }
+        equal(error instanceof SyntaxError, true, source);
+    }
+    report('PASS JavaScript operators');
+} catch (error) {
+    report('FAIL JavaScript operators: ' + error);
+    throw error;
+}
+</script>

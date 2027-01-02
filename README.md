@@ -164,14 +164,26 @@ the right mouse button deletes them. Files that a page uses from other sites get
 Pictures are loaded when they come close to what can be seen. A page can use as much memory as there
 is, except for an eighth that is left for other programs. Before that, pictures that are far away
 are forgotten, and loaded again when they are needed. Files of pages can have up to 8 MiB, and
-those of pictures up to 16 MiB.
+those of pictures up to 16 MiB. External JavaScript files can have up to 32 MiB after decompression.
 
-Pages can use JavaScript to change what is shown and to react to clicks and keys. Scripts cannot
-load anything else from the network on their own, so what a page gets that way stays away. They are
-stopped if they work for more than five seconds at once, or need too much memory, and the page stays
-as it is then. What goes wrong in them is written to the terminal that the browser was started from.
+Pages can use JavaScript to change what is shown and to react to clicks and keys. HTTP and HTTPS
+pages can make asynchronous requests with `fetch()` and `XMLHttpRequest`. Same-origin requests can
+use cookies. Cross-origin requests are anonymous and require the server's CORS permission. Redirects
+can follow URLs within the same origin. Request bodies can have up to 1 MiB, and text, JSON, and
+binary response methods buffer up to 8 MiB. `fetch()` can also read larger responses a chunk at a
+time with `response.body.getReader()`.
+
+Scripts are stopped if they work for more than five seconds at once or need too much memory. What
+goes wrong in them is written to the terminal that the browser was started from.
 The menu of the right mouse button turns JavaScript off for a window. What pages keep with
 `localStorage` is gone when the window is closed.
+
+Run `browser --trace [address or file]` from an inFlux terminal to log document and resource loads,
+HTTP failure stages, and script timings to standard error. For each page script, the trace reports
+parsing, bytecode compilation, and execution separately. A dash means the phase was never reached.
+The total also includes work such as setting up the source and running queued promise jobs. Trace
+lines omit URL queries, fragments, and inline URL contents. The browser still prints its usual
+JavaScript errors and console messages.
 
 In place of pictures of other kinds, such as AVIF, there are their descriptions.
 
@@ -589,8 +601,8 @@ These commands show whether it works:
 **Not there (yet)**
 - IPv6, Wi-Fi, and other network cards
 - Older encryption than TLS 1.3, which some servers still need, and encryption for servers in inFlux
-- JavaScript modules, requests to servers by scripts (`fetch`), `<canvas>`, SVG drawings that move,
-  AVIF pictures, and letters other than Latin ones in the browser
+- JavaScript modules, `<canvas>`, SVG drawings that move, AVIF pictures, and letters other than Latin
+  ones in the browser
 - Installing beside another system on the same disk, and updating an installed inFlux
 - FAT12 and FAT16, and creating extended and logical partitions
 - Selecting text in a terminal, and choosing several files at once in the file manager

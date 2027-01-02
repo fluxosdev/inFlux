@@ -1,0 +1,33 @@
+<!doctype html>
+<title>Large external script fixture</title>
+<pre id="result">RUNNING</pre>
+<script>
+const report = text => { document.getElementById('result').textContent = text; console.log(text); };
+const loadScript = address => new Promise(resolve => {
+    const script = document.createElement('script');
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    script.src = address;
+    document.head.appendChild(script);
+});
+
+async function test() {
+    if (!await loadScript('large.js') || globalThis.largeScriptTail !== 'large')
+        throw new Error('the 12 MiB script did not execute its final statement');
+    if (!await loadScript('at-limit.js') || globalThis.largeScriptTail !== 'at-limit')
+        throw new Error('the script at the 32 MiB limit did not execute its final statement');
+    if (await loadScript('over-limit.js') || globalThis.largeScriptTail !== 'at-limit')
+        throw new Error('the oversized script was not rejected');
+    if (!await loadScript('empty.js')) throw new Error('the empty script did not load');
+}
+
+const deadline = setTimeout(() => report('FAIL large external script: timed out'), 20000);
+test().then(() => {
+    clearTimeout(deadline);
+    report('PASS large external script');
+}, error => {
+    clearTimeout(deadline);
+    report('FAIL large external script: ' + error);
+    throw error;
+});
+</script>

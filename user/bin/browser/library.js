@@ -30,6 +30,85 @@ class Target extends EventTarget {
     }
 }
 
+class DOMException extends Error {
+    constructor(message = '', name = 'Error') {
+        super(String(message));
+        Object.defineProperty(this, 'name', { value: String(name), configurable: true });
+    }
+}
+
+/* --- Message channels within a page */
+const messageHandler = Object.getOwnPropertyDescriptor(window, 'onmessage');
+const messageErrorHandler = Object.getOwnPropertyDescriptor(window, 'onmessageerror');
+const portKey = Symbol();
+let makePorts;
+class MessagePort extends EventTarget {
+    #peer = null;
+    #queue = [];
+    #started = false;
+    #timer;
+    static {
+        makePorts = () => {
+            const first = new MessagePort(portKey), second = new MessagePort(portKey);
+            first.#peer = second;
+            second.#peer = first;
+            return [first, second];
+        };
+    }
+    constructor(key) {
+        if (key !== portKey) throw new TypeError('MessagePort cannot be constructed directly');
+        super();
+    }
+    get onmessage() { return messageHandler.get.call(this); }
+    set onmessage(listener) { messageHandler.set.call(this, listener); this.start(); }
+    get onmessageerror() { return messageErrorHandler.get.call(this); }
+    set onmessageerror(listener) { messageErrorHandler.set.call(this, listener); }
+
+    postMessage(message, options) {
+        if (arguments.length === 0) throw new TypeError('postMessage requires a message');
+        const peer = this.#peer;
+        if (!peer) return;
+        const transfer = Array.isArray(options) ? options : options?.transfer ?? [];
+        if ([...transfer].length !== 0)
+            throw new DOMException('MessagePort transfers are unsupported', 'DataCloneError');
+        let data;
+        try {
+            data = structuredClone(message);
+        } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+            throw new DOMException(error.message, 'DataCloneError');
+        }
+        if (this.#peer !== peer) return; /* a getter may have closed one end while cloning */
+        peer.#queue.push(data);
+        peer.#schedule();
+    }
+    start() { this.#started = true; this.#schedule(); }
+    close() {
+        if (this.#peer) this.#peer.#peer = null;
+        this.#peer = null;
+        this.#queue.length = 0;
+        if (this.#timer !== undefined) clearTimeout(this.#timer);
+        this.#timer = undefined;
+    }
+    #schedule() {
+        if (!this.#started || this.#timer !== undefined || this.#queue.length === 0) return;
+        this.#timer = later(() => {
+            this.#timer = undefined;
+            const data = this.#queue.shift();
+            this.#schedule();
+            this.dispatchEvent(Object.assign(new MessageEvent('message'), {
+                data, origin: '', lastEventId: '', source: null, ports: [],
+            }));
+        });
+    }
+}
+
+class MessageChannel {
+    #ports = makePorts();
+    get port1() { return this.#ports[0]; }
+    get port2() { return this.#ports[1]; }
+}
+
 /* --- Lists */
 const list = Array.prototype;
 for (const type of [NodeList, HTMLCollection, DOMTokenList]) {
@@ -417,38 +496,518 @@ const CSS = {
         .replace(/^(-?)(\d)/, (all, sign, digit) => `${sign}\\3${digit} `),
 };
 
-/* --- The network, which scripts cannot use */
-class XMLHttpRequest extends Target {
-    readyState = 0; status = 0; statusText = ''; responseText = ''; response = ''; responseURL = '';
+/* --- Script requests */
+const fieldName = name => {
+    const text = String(name).toLowerCase();
+    if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(text)) throw new TypeError('Invalid header name');
+    return text;
+};
+const fieldValue = value => {
+    const text = String(value);
+    if (/[\u0000-\u0008\u000a-\u001f\u007f]/.test(text)) throw new TypeError('Invalid header value');
+    return text.replace(/^[ \t]+|[ \t]+$/g, '');
+};
+const forbiddenFields = new Set([
+    'accept-charset', 'accept-encoding', 'connection', 'content-length', 'cookie', 'cookie2',
+    'date', 'dnt', 'expect', 'host', 'keep-alive', 'origin', 'referer', 'set-cookie', 'te',
+    'trailer', 'transfer-encoding', 'upgrade', 'user-agent', 'via', 'access-control-request-method',
+    'access-control-request-headers', 'x-http-method', 'x-http-method-override', 'x-method-override',
+]);
+const isForbidden = name => forbiddenFields.has(name) || /^(proxy-|sec-)/.test(name);
+
+let protectHeaders;
+class Headers {
+    #fields = new Map();
+    #guard = '';
+    static {
+        protectHeaders = (headers, guard) => { headers.#guard = guard; return headers; };
+    }
+    constructor(init) {
+        if (init == null) return;
+        for (const pair of typeof init[Symbol.iterator] === 'function' ? init : Object.entries(init)) {
+            const [name, value, ...extra] = pair;
+            if (value === undefined || extra.length) throw new TypeError('Expected a header pair');
+            this.append(name, value);
+        }
+    }
+    #allows(name) {
+        if (this.#guard === 'immutable') throw new TypeError('Response headers are immutable');
+        return this.#guard !== 'request' || !isForbidden(name);
+    }
+    append(name, value) {
+        name = fieldName(name); value = fieldValue(value);
+        if (!this.#allows(name)) return;
+        const previous = this.#fields.get(name);
+        this.#fields.set(name, previous === undefined ? value : previous + ', ' + value);
+    }
+    delete(name) { name = fieldName(name); if (this.#allows(name)) this.#fields.delete(name); }
+    get(name) { return this.#fields.get(fieldName(name)) ?? null; }
+    has(name) { return this.#fields.has(fieldName(name)); }
+    set(name, value) {
+        name = fieldName(name); value = fieldValue(value);
+        if (this.#allows(name)) this.#fields.set(name, value);
+    }
+    *entries() {
+        for (const name of [...this.#fields.keys()].sort()) yield [name, this.#fields.get(name)];
+    }
+    *keys() { for (const [name] of this) yield name; }
+    *values() { for (const [, value] of this) yield value; }
+    [Symbol.iterator]() { return this.entries(); }
+    forEach(work, self) { for (const [name, value] of this) work.call(self, value, name, this); }
+}
+
+const requestMethod = input => {
+    const method = String(input), upper = method.toUpperCase();
+    if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/i.test(method)) throw new TypeError('Invalid request method');
+    if (['CONNECT', 'TRACE', 'TRACK'].includes(upper)) throw new TypeError('Forbidden request method');
+    return ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'].includes(upper) ? upper : method;
+};
+const requestAddress = url => {
+    const address = native.resolve(String(url), native.base());
+    const info = address === null ? null : split(address);
+    if (!info || !info.hostname || info.user || !/^https?:$/.test(info.protocol))
+        throw new TypeError('Expected an HTTP or HTTPS URL without credentials');
+    return address;
+};
+const encodeBody = (body, headers) => {
+    if (body == null) return null;
+    if (body instanceof ArrayBuffer) return body.slice(0);
+    if (ArrayBuffer.isView(body))
+        return body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
+    if (body instanceof FormData) throw new TypeError('Multipart request bodies are unsupported');
+    if (!headers.has('content-type'))
+        headers.set('content-type', body instanceof URLSearchParams
+            ? 'application/x-www-form-urlencoded;charset=UTF-8' : 'text/plain;charset=UTF-8');
+    return new TextEncoder().encode(String(body)).buffer;
+};
+
+const bodies = new WeakMap();
+const MAX_BUFFERED_BODY = 8 * 1024 * 1024;
+const HIGH_WATER = 256 * 1024;
+
+const joinBody = (chunks, length) => {
+    const data = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+        data.set(new Uint8Array(chunk), offset);
+        offset += chunk.byteLength;
+    }
+    return data.buffer;
+};
+
+class IncomingBody {
+    #chunks = []; #length = 0; #done = false; #error; #wake; #paused = false;
+    constructor(pause, stop) { this.pause = pause; this.stop = stop; }
+    #flow() {
+        const paused = this.#length >= HIGH_WATER;
+        if (paused !== this.#paused) {
+            this.#paused = paused;
+            this.pause(paused);
+        }
+        this.#wake?.();
+        this.#wake = undefined;
+    }
+    push(chunk) {
+        this.#chunks.push(chunk);
+        this.#length += chunk.byteLength;
+        this.#flow();
+    }
+    finish() { this.#done = true; this.#flow(); }
+    fail(error) {
+        this.#error = { value: error };
+        this.#chunks.length = this.#length = 0;
+        this.finish();
+    }
+    cancel() {
+        this.stop();
+        this.#chunks.length = this.#length = 0;
+        this.finish();
+    }
+    async pull() {
+        while (!this.#done && this.#length === 0)
+            await new Promise(resolve => { this.#wake = resolve; });
+        if (this.#error) throw this.#error.value;
+        const chunk = this.#chunks.shift();
+        if (chunk) {
+            this.#length -= chunk.byteLength;
+            this.#flow();
+        }
+        return chunk;
+    }
+    async collect() {
+        const chunks = [];
+        let length = 0;
+        for (let chunk; (chunk = await this.pull());) {
+            length += chunk.byteLength;
+            if (length > MAX_BUFFERED_BODY) {
+                this.cancel();
+                throw new RangeError('Response exceeds the buffered body limit');
+            }
+            chunks.push(chunk);
+        }
+        return joinBody(chunks, length);
+    }
+}
+
+const setBody = (object, bytes, promise = Promise.resolve(bytes)) => {
+    bodies.set(object, { bytes, promise, used: false, locked: false, taken: false });
+};
+const readBody = async (object, format) => {
+    const state = bodies.get(object);
+    if (!state || state.used || state.locked) throw new TypeError('Body has already been used or locked');
+    if (state.bytes !== null) state.used = true;
+    const bytes = await (state.stream ? state.stream.collect() : state.promise);
+    if (format === 'bytes') return bytes === null ? new ArrayBuffer(0) : bytes.slice(0);
+    const text = bytes === null ? '' : native.decodeResponse(bytes);
+    return format === 'json' ? JSON.parse(text) : text;
+};
+const bodyReader = state => ({
+    get locked() { return state.locked; },
+    getReader() {
+        if (state.locked) throw new TypeError('The body already has a reader');
+        state.locked = true;
+        let released = false, pending = 0, tail = Promise.resolve();
+        return {
+            async read() {
+                if (released) throw new TypeError('The reader has been released');
+                state.used = true;
+                pending++;
+                const next = tail.then(async () => {
+                    if (state.cancelled) return { value: undefined, done: true };
+                    let chunk;
+                    if (state.stream) chunk = await state.stream.pull();
+                    else if (!state.taken) {
+                        state.taken = true;
+                        chunk = (await state.promise)?.slice(0);
+                    }
+                    return chunk ? { value: new Uint8Array(chunk), done: false }
+                                 : { value: undefined, done: true };
+                });
+                tail = next.catch(nothing);
+                try { return await next; } finally { pending--; }
+            },
+            releaseLock() {
+                if (released) return;
+                if (pending) throw new TypeError('There is a read in progress');
+                released = true;
+                state.locked = false;
+            },
+            async cancel() {
+                if (released) throw new TypeError('The reader has been released');
+                state.used = state.cancelled = true;
+                state.stream?.cancel();
+            },
+        };
+    },
+});
+const requestHeaders = input => {
+    const headers = protectHeaders(new Headers(), 'request');
+    for (const pair of new Headers(input)) headers.append(...pair);
+    return headers;
+};
+
+class Request {
+    #url; #method; #headers; #mode; #credentials; #redirect; #signal;
+    constructor(input, init = {}) {
+        init ??= {};
+        const old = input instanceof Request ? input : null;
+        this.#url = old ? old.url : requestAddress(input);
+        this.#method = requestMethod(init.method ?? old?.method ?? 'GET');
+        this.#headers = requestHeaders(init.headers ?? old?.headers);
+        this.#mode = init.mode ?? old?.mode ?? 'cors';
+        this.#credentials = init.credentials ?? old?.credentials ?? 'same-origin';
+        this.#redirect = init.redirect ?? old?.redirect ?? 'follow';
+        this.#signal = init.signal ?? old?.signal ?? new AbortSignal();
+        if (!['cors', 'same-origin'].includes(this.#mode) ||
+            !['same-origin', 'omit', 'include'].includes(this.#credentials) ||
+            !['follow', 'error'].includes(this.#redirect) || !(this.#signal instanceof AbortSignal))
+            throw new TypeError('Unsupported request mode, credentials, redirect mode or signal');
+        if (old?.bodyUsed && init.body == null) throw new TypeError('Body has already been used');
+        const body = init.body == null && old ? bodies.get(old).bytes?.slice(0) ?? null
+                                             : encodeBody(init.body, this.#headers);
+        if (body && (this.#method === 'GET' || this.#method === 'HEAD'))
+            throw new TypeError('GET and HEAD requests cannot have a body');
+        setBody(this, body);
+    }
+    get url() { return this.#url; }
+    get method() { return this.#method; }
+    get headers() { return this.#headers; }
+    get mode() { return this.#mode; }
+    get credentials() { return this.#credentials; }
+    get redirect() { return this.#redirect; }
+    get signal() { return this.#signal; }
+    get bodyUsed() { return bodies.get(this).used; }
+    arrayBuffer() { return readBody(this, 'bytes'); }
+    text() { return readBody(this, 'text'); }
+    json() { return readBody(this, 'json'); }
+    clone() { return new Request(this); }
+}
+
+class Response {
+    #status; #statusText; #headers; #url = ''; #type = 'default'; #redirected = false;
+    static fromNetwork(head, request, stream) {
+        const [status, statusText, url, fields] = head;
+        const response = new Response(null, { status, statusText, headers: receivedHeaders(fields) });
+        response.#url = url;
+        response.#type = origin(url) === origin(native.address()) ? 'basic' : 'cors';
+        response.#redirected = url !== request.url.split('#')[0];
+        protectHeaders(response.#headers, 'immutable');
+        const empty = request.method === 'HEAD' || [204, 205, 304].includes(status);
+        if (!empty) {
+            setBody(response, undefined);
+            bodies.get(response).stream = stream;
+        }
+        return response;
+    }
+    constructor(body = null, init = {}) {
+        const status = Number(init.status ?? 200);
+        if (!Number.isInteger(status) || status < 200 || status > 599)
+            throw new RangeError('Invalid response status');
+        this.#status = status;
+        this.#statusText = fieldValue(init.statusText ?? '');
+        this.#headers = new Headers(init.headers);
+        if (body != null && [204, 205, 304].includes(status))
+            throw new TypeError('This status does not allow a body');
+        setBody(this, encodeBody(body, this.#headers));
+    }
+    get status() { return this.#status; }
+    get statusText() { return this.#statusText; }
+    get headers() { return this.#headers; }
+    get url() { return this.#url; }
+    get type() { return this.#type; }
+    get redirected() { return this.#redirected; }
+    get ok() { return this.#status >= 200 && this.#status < 300; }
+    get body() {
+        const state = bodies.get(this);
+        return state.bytes === null ? null : state.reader ??= bodyReader(state);
+    }
+    get bodyUsed() { return bodies.get(this).used; }
+    arrayBuffer() { return readBody(this, 'bytes'); }
+    text() { return readBody(this, 'text'); }
+    json() { return readBody(this, 'json'); }
+    clone() {
+        const state = bodies.get(this);
+        if (state.used || state.locked) throw new TypeError('Body has already been used or locked');
+        const copy = new Response(null, this);
+        copy.#url = this.#url; copy.#type = this.#type; copy.#redirected = this.#redirected;
+        if (this.#type !== 'default') protectHeaders(copy.#headers, 'immutable');
+        if (state.stream) {
+            state.promise = state.stream.collect();
+            state.promise.catch(nothing);
+            state.stream = undefined;
+        }
+        setBody(copy, state.bytes, state.promise);
+        return copy;
+    }
+}
+
+const receivedHeaders = fields => {
+    const headers = new Headers();
+    for (const line of fields.split('\n')) {
+        const colon = line.indexOf(':');
+        if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1));
+    }
+    return headers;
+};
+
+/* Keep the worker interface private. The worker independently validates request fields and CORS. */
+const sendRequest = (request, notify) => {
+    const headers = [...request.headers].map(([name, value]) => name + ': ' + value + '\n').join('');
+    const body = bodies.get(request).bytes;
+    const flags = Number(request.mode === 'same-origin') |
+        (request.credentials === 'omit' ? 2 : request.credentials === 'include' ? 4 : 0) |
+        (request.redirect === 'error' ? 8 : 0);
+    let id = 0, timer, closed = false;
+    const stop = () => {
+        closed = true;
+        if (timer !== undefined) clearTimeout(timer);
+        if (id) native.cancelRequest(id);
+    };
+    const receive = (kind, value) => {
+        if (closed) return;
+        if (kind !== 'headers' && kind !== 'chunk') { closed = true; id = 0; }
+        notify(kind, value);
+    };
+    const start = () => {
+        try {
+            id = native.startRequest(request.url, request.method, headers, body, flags, receive);
+            if (!id) timer = setTimeout(start, 20);
+        } catch {
+            later(() => receive('error'));
+        }
+    };
+    start();
+    return { stop, pause(value) { if (id && !closed) native.pauseRequest(id, value); } };
+};
+
+const fetch = (input, init) => new Promise((resolve, reject) => {
+    const request = new Request(input, init);
+    const signal = request.signal;
+    signal.throwIfAborted();
+    if (input instanceof Request && init?.body == null && bodies.get(input).bytes !== null)
+        bodies.get(input).used = true;
+    let operation, response;
+    const stop = () => {
+        operation.stop();
+        signal.removeEventListener('abort', abort);
+    };
+    const body = new IncomingBody(value => operation.pause(value), stop);
+    const failRequest = error => {
+        if (response) body.fail(error);
+        else reject(error);
+    };
+    const abort = () => { stop(); failRequest(signal.reason); };
+    operation = sendRequest(request, (kind, value) => {
+        if (kind === 'chunk') { body.push(value); return; }
+        if (kind === 'headers') {
+            try {
+                response = Response.fromNetwork(value, request, body);
+                resolve(response);
+            } catch (error) {
+                stop();
+                reject(error);
+            }
+            return;
+        }
+        signal.removeEventListener('abort', abort);
+        if (kind === 'done') body.finish();
+        else failRequest(new TypeError('Failed to fetch'));
+    });
+    signal.addEventListener('abort', abort, { once: true });
+});
+
+class XMLHttpRequest extends EventTarget {
+    #state = 0; #status = 0; #statusText = ''; #responseURL = ''; #response = null;
+    #headers = new Headers(); #method; #url; #cancel; #timer; #active;
     responseType = ''; responseXML = null; timeout = 0; withCredentials = false;
     upload = new Target();
-    open() { this.readyState = 1; this.happen('readystatechange'); }
-    setRequestHeader() {}
-    overrideMimeType() {}
-    getResponseHeader() { return null; }
-    getAllResponseHeaders() { return ''; }
-    abort() { this.readyState = 0; }
-    send() {
-        later(() => {
-            if (this.readyState !== 1) return;
-            this.readyState = 4;
-            this.happen('readystatechange');
-            this.happen('error');
-            this.happen('loadend');
-        });
+    get readyState() { return this.#state; }
+    get status() { return this.#status; }
+    get statusText() { return this.#statusText; }
+    get responseURL() { return this.#responseURL; }
+    get responseText() {
+        if (this.responseType !== '' && this.responseType !== 'text')
+            throw new DOMException('The response type is not text', 'InvalidStateError');
+        if (this.#state === 3 && this.#active)
+            return native.decodeResponse(joinBody(this.#active.chunks, this.#active.length));
+        return this.#response ?? '';
     }
+    get response() {
+        return this.responseType === '' || this.responseType === 'text' ? this.responseText : this.#response;
+    }
+    #stateTo(state) {
+        this.#state = state;
+        this.dispatchEvent(new Event('readystatechange'));
+    }
+    #event(type, loaded = 0) {
+        this.dispatchEvent(Object.assign(new ProgressEvent(type), { loaded, total: 0, lengthComputable: false }));
+    }
+    #reset() {
+        this.#cancel?.();
+        clearTimeout(this.#timer);
+        this.#cancel = this.#timer = this.#active = undefined;
+        this.#status = 0; this.#statusText = this.#responseURL = '';
+        this.#response = null;
+        this.#headers = new Headers();
+    }
+    open(method, url, async = true, username = null, password = null) {
+        method = requestMethod(method);
+        url = requestAddress(url).split('#')[0];
+        if (!async || username !== null || password !== null)
+            throw new DOMException('Synchronous requests and URL credentials are unsupported', 'InvalidAccessError');
+        this.#reset();
+        this.#method = method; this.#url = url;
+        this.#headers = requestHeaders();
+        if (this.#state !== 1) this.#stateTo(1);
+    }
+    setRequestHeader(name, value) {
+        if (this.#state !== 1 || this.#active)
+            throw new DOMException('The request is not open', 'InvalidStateError');
+        this.#headers.append(name, value);
+    }
+    overrideMimeType() {
+        if (this.#state >= 3) throw new DOMException('The response is loading', 'InvalidStateError');
+    }
+    getResponseHeader(name) { return this.#state >= 2 ? this.#headers.get(name) : null; }
+    getAllResponseHeaders() {
+        return this.#state >= 2 ? [...this.#headers].map(([name, value]) => name + ': ' + value + '\r\n').join('') : '';
+    }
+    #finish(kind, loaded = 0) {
+        this.#cancel = this.#active = undefined;
+        clearTimeout(this.#timer);
+        this.#timer = undefined;
+        this.#stateTo(4);
+        if (this.#state === 4) this.#event(kind, loaded);
+        if (this.#state === 4) this.#event('loadend', loaded);
+    }
+    #failed(kind) {
+        this.#reset();
+        this.#finish(kind);
+    }
+    abort() {
+        const active = this.#active;
+        if (active) this.#failed('abort');
+        if (this.#state === 4) this.#state = 0;
+    }
+    send(body = null) {
+        if (this.#state !== 1 || this.#active)
+            throw new DOMException('The request is not open', 'InvalidStateError');
+        if (this.#method === 'GET' || this.#method === 'HEAD') body = null;
+        const request = new Request(this.#url, {
+            method: this.#method, headers: this.#headers, body,
+            credentials: this.withCredentials ? 'include' : 'same-origin',
+        });
+        const active = this.#active = { chunks: [], length: 0 };
+        this.#event('loadstart');
+        if (this.#active !== active) return;
+        this.#cancel = sendRequest(request, (kind, value) => {
+            if (this.#active !== active) return;
+            if (kind === 'headers') {
+                const [status, reason, url, fields] = value;
+                this.#status = status; this.#statusText = reason; this.#responseURL = url;
+                this.#headers = receivedHeaders(fields);
+                this.#stateTo(2);
+            } else if (kind === 'chunk') {
+                active.length += value.byteLength;
+                if (active.length > MAX_BUFFERED_BODY) { this.#failed('error'); return; }
+                active.chunks.push(value);
+                if (this.#state < 3) this.#stateTo(3);
+                if (this.#active === active) this.#event('progress', active.length);
+            } else if (kind === 'done') {
+                const data = joinBody(active.chunks, active.length);
+                if (this.responseType === 'arraybuffer') this.#response = data;
+                else {
+                    const text = native.decodeResponse(data);
+                    if (this.responseType === 'json') {
+                        try { this.#response = JSON.parse(text); } catch { this.#response = null; }
+                    } else {
+                        this.#response = text;
+                    }
+                }
+                this.#finish('load', active.length);
+            } else {
+                this.#failed(kind);
+            }
+        }).stop;
+        if (this.timeout > 0)
+            this.#timer = setTimeout(() => { if (this.#active === active) this.#failed('timeout'); },
+                                     this.timeout);
+    }
+}
+for (const type of ['readystatechange', 'abort', 'error', 'load', 'loadend', 'loadstart', 'progress', 'timeout']) {
+    const name = 'on' + type;
+    Object.defineProperty(XMLHttpRequest.prototype, name, Object.getOwnPropertyDescriptor(window, name));
 }
 ['UNSENT', 'OPENED', 'HEADERS_RECEIVED', 'LOADING', 'DONE'].forEach((name, number) => {
     XMLHttpRequest[name] = XMLHttpRequest.prototype[name] = number;
 });
-const fetch = () => Promise.reject(new TypeError('Failed to fetch: scripts cannot load files here'));
 class AbortSignal extends Target {
     aborted = false; reason = undefined; onabort = null;
     throwIfAborted() { if (this.aborted) throw this.reason; }
 }
 class AbortController {
     signal = new AbortSignal();
-    abort(reason = new Error('AbortError: this has been stopped')) {
+    abort(reason = new DOMException('The operation was aborted', 'AbortError')) {
         if (this.signal.aborted) return;
         this.signal.aborted = true;
         this.signal.reason = reason;
@@ -747,6 +1306,8 @@ define(Element.prototype, {
 define(Node.prototype, {
     isEqualNode(other) {
         if (!other || other.nodeType !== this.nodeType) return false;
+        if (this.nodeType === Node.PROCESSING_INSTRUCTION_NODE && this.target !== other.target)
+            return false;
         return this.nodeType === 1 ? this.outerHTML === other.outerHTML
                                    : this.textContent === other.textContent;
     },
@@ -756,6 +1317,7 @@ for (const type of [HTMLLinkElement, HTMLAnchorElement])
 
 class NodeFilter {
     static SHOW_ALL = 0xFFFFFFFF; static SHOW_ELEMENT = 1; static SHOW_TEXT = 4;
+    static SHOW_CDATA_SECTION = 8; static SHOW_PROCESSING_INSTRUCTION = 64;
     static SHOW_COMMENT = 128; static FILTER_ACCEPT = 1; static FILTER_REJECT = 2;
     static FILTER_SKIP = 3;
 }
@@ -909,7 +1471,9 @@ define(window, {
     cancelIdleCallback: number => clearTimeout(number),
     reportError: error => print(error),
     focus: nothing, blur: nothing,
-    URL, URLSearchParams, FormData, MediaQueryList, XMLHttpRequest, AbortSignal, AbortController,
+    URL, URLSearchParams, FormData, MediaQueryList, Headers, Request, Response, XMLHttpRequest,
+    AbortSignal, AbortController,
+    DOMException, MessageChannel, MessagePort,
     IntersectionObserver, ResizeObserver, MutationObserver, PerformanceObserver, CSSStyleSheet,
     NodeFilter, TreeWalker, DOMParser, TextEncoder, TextDecoder,
     Audio: function Audio(source) {
@@ -926,8 +1490,7 @@ for (const name of Object.getOwnPropertyNames(window)) {
     const type = /^[A-Z]/.test(name) ? window[name] : undefined;
     if (typeof type === 'function' &&
         (type.prototype instanceof Event || type.prototype instanceof EventTarget ||
-         [Event, NodeList, HTMLCollection, DOMTokenList, Storage].includes(type)))
+         [Event, NodeList, HTMLCollection, DOMTokenList, Storage, DOMException, MessageChannel].includes(type)))
         Object.defineProperty(type.prototype, Symbol.toStringTag,
                               { value: name, configurable: true });
 }
-Object.defineProperty(window, Symbol.toStringTag, { value: 'Window', configurable: true });

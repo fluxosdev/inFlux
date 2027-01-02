@@ -1,0 +1,48 @@
+<!doctype html>
+<title>DOM character data fixture</title>
+<pre id="result">RUNNING</pre>
+<script>
+const assert = (condition, label) => { if (!condition) throw new Error(label); };
+const throws = (work, name) => {
+    try { work(); } catch (error) { assert(error.name === name, String(error)); return; }
+    throw new Error('Expected ' + name);
+};
+const report = text => { document.getElementById('result').textContent = text; console.log(text); };
+
+try {
+    assert(Object.getPrototypeOf(CDATASection.prototype) === Text.prototype, 'CDATA inheritance');
+    assert(Object.getPrototypeOf(ProcessingInstruction.prototype) === CharacterData.prototype,
+           'processing instruction inheritance');
+    assert(Node.CDATA_SECTION_NODE === 4 && Node.PROCESSING_INSTRUCTION_NODE === 7, 'node constants');
+    throws(() => new CDATASection(), 'TypeError');
+    throws(() => document.createCDATASection('data'), 'NotSupportedError');
+
+    const instruction = document.createProcessingInstruction('fixture:target', 'a=b');
+    assert(instruction instanceof ProcessingInstruction, 'factory prototype');
+    assert(instruction.nodeType === 7 && instruction.target === 'fixture:target' &&
+           instruction.nodeName === instruction.target && instruction.ownerDocument === document,
+           'instruction metadata');
+    assert(instruction.data === 'a=b' && instruction.nodeValue === 'a=b' &&
+           instruction.textContent === 'a=b' && instruction.length === 3, 'instruction data');
+    assert(new ProcessingInstruction('fixture').data === '', 'constructor default data');
+    assert(new ProcessingInstruction('caf\u00e9', 'value').target === 'caf\u00e9', 'Unicode target');
+    throws(() => document.createProcessingInstruction('bad name', ''), 'InvalidCharacterError');
+    throws(() => new ProcessingInstruction('fixture', 'bad?>data'), 'InvalidCharacterError');
+
+    instruction.data = 'x\u0000y';
+    const copy = instruction.cloneNode();
+    assert(copy !== instruction && copy.isEqualNode(instruction) && copy.data === 'x\u0000y' &&
+           copy.target === instruction.target && copy.length === 3, 'instruction copy and mutation');
+    assert(!copy.isEqualNode(new ProcessingInstruction('other', copy.data)), 'target equality');
+    instruction.nodeValue = 'final';
+    const parent = document.createElement('div');
+    parent.append('first', instruction, document.createComment('hidden'), 'last');
+    parent.normalize();
+    assert(parent.textContent === 'firstlast' && parent.childNodes.length === 4, 'document tree');
+    assert(parent.innerHTML === 'first<?fixture:target final?><!--hidden-->last', 'serialization');
+    report('PASS DOM character data');
+} catch (error) {
+    report('FAIL DOM character data: ' + error);
+    throw error;
+}
+</script>

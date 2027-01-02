@@ -244,6 +244,7 @@ struct js_object {
     struct js_cell cell;
     uint8_t class;
     bool is_closed;      /* no properties can be added */
+    bool fixed_prototype;
     bool is_constructor;
     uint32_t count, room; /* of the properties. The first one includes those that are deleted */
     struct js_object *prototype; /* or NULL */
@@ -406,7 +407,8 @@ struct js_code {
     } *captures;
 };
 
-struct js_code *js_compile(struct js_source *source, int line, bool is_function);
+struct js_code *js_compile(struct js_source *source, int line, bool is_function,
+                           js_phase_changed changed, void *context);
 struct js_source *js_source_new(const char *text, size_t length, const char *name);
 void js_code_free(struct js_code *code);
 void js_code_mark(const struct js_code *code);

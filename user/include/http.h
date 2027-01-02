@@ -14,6 +14,9 @@
 /* Whether an address starts with this scheme, such as "https". */
 bool url_has_scheme(const char *address, const char *scheme);
 
+/* Canonical origin of a supported HTTP(S) URL. `port` can be NULL. */
+bool http_origin(const char *address, char origin[URL_SIZE], uint32_t *port);
+
 /* Find out what an address means in a file that has the address `base`, which can be NULL. So
  * "../a.html" in "http://b.c/d/e.html" is "http://b.c/a.html". Characters that are not allowed are
  * encoded. `result` has room for URL_SIZE characters, and can be the same as `base`. Returns false
@@ -39,6 +42,12 @@ struct http_request {
     size_t form_length;
     const char *form_page; /* the address of the page with the form, or NULL if that is unknown */
     bool may_compress;     /* the server can send the file compressed, which is undone here */
+    /* For callers that manage redirects and supply their own validated HTTP request fields. */
+    const char *method;
+    const char *headers; /* complete field lines ending in CRLF */
+    const void *body;
+    size_t body_length;
+    bool no_redirects;
 
     /* For cookies, or NULL. The first function puts together what to send to an address, such as
      * "a=1; b=2", or an empty text. The second one is called for each that comes from there, with
@@ -57,8 +66,12 @@ int64_t http_now(void);
 struct http {
     char address[URL_SIZE]; /* where the server has sent us in the end */
     uint32_t status;        /* 200 if all went well */
+    char status_text[128];
+    char location[URL_SIZE];
     char type[128];         /* of the file, such as "text/html; charset=utf-8", or empty */
     char problem[512];      /* what has gone wrong, or empty */
+    const char *stage;      /* which part of the request was being processed */
+    size_t problem_detail;  /* offset of the message after the address in `problem` */
 
     /* For http.c. */
     int fd;
@@ -77,6 +90,9 @@ struct http {
 /* Ask a server for a file, and go to where it sends us. Returns false if there is a problem, but
  * not if the server answers with an error, which `status` tells. */
 bool http_open(struct http *http, const char *address, const struct http_request *request);
+
+/* Borrow the last HTTP response's field lines until the next http_open(). */
+const char *http_response_fields(void);
 
 /* Read the file. Returns how much that was, 0 at its end, or -1 if there is a problem. That is also
  * so if the connection ends before the file is complete. */

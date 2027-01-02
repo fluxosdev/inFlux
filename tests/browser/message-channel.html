@@ -1,0 +1,63 @@
+<!doctype html>
+<title>MessageChannel fixture</title>
+<pre id="result">RUNNING</pre>
+<script>
+const assert = (condition, label) => { if (!condition) throw new Error(label); };
+const report = text => { document.getElementById('result').textContent = text; console.log(text); };
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function test() {
+    const channel = new MessageChannel();
+    const { port1, port2 } = channel;
+    assert(port1 !== port2 && port1 instanceof MessagePort && port2 instanceof EventTarget,
+           'entangled port types');
+    const other = new MessageChannel();
+    other.port2.onmessage = () => { throw new Error('independent channel received a message'); };
+
+    const delivered = [];
+    port2.addEventListener('message', event => {
+        assert(event instanceof MessageEvent && event.target === port2 &&
+               event.currentTarget === port2 && event.origin === '' && event.source === null &&
+               event.ports.length === 0, 'message event');
+        delivered.push(event.data);
+        if (event.data === undefined) port2.postMessage('reply');
+    });
+    const original = { number: 1 };
+    original.self = original;
+    port1.postMessage(original, { transfer: [] });
+    original.number = 2;
+    port1.postMessage(undefined);
+    await delay(25);
+    assert(delivered.length === 0, 'port queue remains disabled until start');
+
+    const reply = new Promise(resolve => { port1.onmessage = event => resolve(event.data); });
+    port2.start();
+    assert(delivered.length === 0, 'messages are asynchronous');
+    assert(await reply === 'reply', 'reverse direction and onmessage start');
+    assert(delivered.length === 2 && delivered[0].number === 1 &&
+           delivered[0].self === delivered[0] && delivered[1] === undefined, 'clone and FIFO');
+
+    let cloneError;
+    try { port1.postMessage(() => {}); } catch (error) { cloneError = error; }
+    assert(cloneError instanceof DOMException && cloneError.name === 'DataCloneError',
+           'uncloneable messages throw');
+    port1.postMessage('queued before close');
+    port2.close();
+    port1.postMessage('sent after close');
+    await delay(25);
+    assert(delivered.length === 2, 'close discards pending and future messages');
+    other.port1.close();
+    other.port2.close();
+    port1.close();
+}
+
+const deadline = setTimeout(() => report('FAIL MessageChannel: timed out'), 2000);
+test().then(() => {
+    clearTimeout(deadline);
+    report('PASS MessageChannel');
+}, error => {
+    clearTimeout(deadline);
+    report('FAIL MessageChannel: ' + error);
+    throw error;
+});
+</script>

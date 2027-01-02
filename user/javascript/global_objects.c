@@ -110,16 +110,18 @@ JS_FUNCTION(object_get_prototype)
     return prototype ? js_from_object(prototype) : JS_NULL;
 }
 
-static void set_prototype(js_value object, js_value prototype)
+static bool set_prototype(js_value object, js_value prototype)
 {
     if (!js_is(prototype, JS_OBJECT) && prototype != JS_NULL)
         js_throw(JS_TYPE_ERROR, "a prototype has to be an object or null");
     if (!js_is(object, JS_OBJECT))
-        return;
+        return true;
     struct js_object *target = js_as_object(object);
     struct js_object *new = prototype == JS_NULL ? NULL : js_as_object(prototype);
     if (new == target->prototype)
-        return;
+        return true;
+    if (target->fixed_prototype)
+        return false;
     if (target->is_closed)
         js_throw(JS_TYPE_ERROR, "the prototype of this object cannot be changed");
     for (const struct js_object *other = new; other; other = other->prototype) {
@@ -127,12 +129,17 @@ static void set_prototype(js_value object, js_value prototype)
             js_throw(JS_TYPE_ERROR, "an object cannot be its own prototype");
     }
     target->prototype = new;
+    return true;
 }
 
 JS_FUNCTION(object_set_prototype)
 {
-    set_prototype(arguments[0], arguments[1]);
-    return option ? JS_TRUE : arguments[0];
+    bool changed = set_prototype(arguments[0], arguments[1]);
+    if (option)
+        return js_boolean(changed);
+    if (!changed)
+        js_throw(JS_TYPE_ERROR, "the prototype of this object cannot be changed");
+    return arguments[0];
 }
 
 static js_value get_part(struct js_object *from, struct js_string *name, int *flag, int value)
@@ -385,8 +392,9 @@ JS_FUNCTION(object_read_proto)
 
 JS_FUNCTION(object_write_proto)
 {
-    if (js_is(arguments[0], JS_OBJECT) || arguments[0] == JS_NULL)
-        set_prototype(self, arguments[0]);
+    if ((js_is(arguments[0], JS_OBJECT) || arguments[0] == JS_NULL) &&
+        !set_prototype(self, arguments[0]))
+        js_throw(JS_TYPE_ERROR, "the prototype of this object cannot be changed");
     return JS_UNDEFINED;
 }
 

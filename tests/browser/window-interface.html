@@ -1,0 +1,61 @@
+<!doctype html>
+<title>Window interface fixture</title>
+<pre id="result">RUNNING</pre>
+<script>
+const assert = (condition, label) => { if (!condition) throw new Error(label); };
+const typeError = (work, label) => {
+    try { work(); } catch (error) { assert(error instanceof TypeError, label); return; }
+    throw new Error(label);
+};
+const report = text => { document.getElementById('result').textContent = text; console.log(text); };
+
+try {
+    assert(window === globalThis && window === self && window === document.defaultView,
+           'window is the existing global object');
+    assert(window instanceof Window && window instanceof EventTarget && window.constructor === Window,
+           'window interface inheritance');
+    assert(Object.getPrototypeOf(window) === Window.prototype &&
+           Window.prototype instanceof EventTarget && Object.getPrototypeOf(Window) === EventTarget,
+           'window prototype chain');
+    assert(Object.prototype.toString.call(window) === '[object Window]', 'window tag');
+    typeError(() => new Window(), 'Window is not constructible');
+    typeError(() => Window(), 'Window is not callable');
+    assert(Reflect.setPrototypeOf(window, Window.prototype), 'assigning the existing prototype');
+    assert(!Reflect.setPrototypeOf(window, {}) && !Reflect.setPrototypeOf(Window.prototype, {}),
+           'Reflect rejects replacing the window prototypes');
+    typeError(() => Object.setPrototypeOf(window, {}), 'Object.setPrototypeOf rejects replacement');
+
+    const add = Window.prototype.addEventListener;
+    let calls = 0, wrapped = 0;
+    const listener = function (event) {
+        assert(this === window && event.target === window && event.currentTarget === window,
+               'dispatch uses the actual global window');
+        calls++;
+        event.preventDefault();
+    };
+    Window.prototype.addEventListener = function (...args) {
+        wrapped++;
+        return add.apply(this, args);
+    };
+    try {
+        window.addEventListener('window-fixture', listener);
+        assert(dispatchEvent(new Event('window-fixture', { cancelable: true })) === false,
+               'dispatch goes through the native window target');
+        removeEventListener('window-fixture', listener);
+        window.dispatchEvent(new Event('window-fixture'));
+        assert(calls === 1 && wrapped === 1, 'prototype patches work and removal uses the same target');
+    } finally {
+        delete Window.prototype.addEventListener;
+    }
+
+    let handled = false;
+    window.onmessage = function (event) { handled = this === window && event.data === 'fixture'; };
+    Window.prototype.dispatchEvent.call(window, new MessageEvent('message', { data: 'fixture' }));
+    window.onmessage = null;
+    assert(handled, 'existing window event handler properties work');
+    report('PASS Window interface');
+} catch (error) {
+    report('FAIL Window interface: ' + error);
+    throw error;
+}
+</script>

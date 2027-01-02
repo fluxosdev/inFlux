@@ -389,49 +389,82 @@ static void read_word(struct lexer *lexer)
 
 /* --- Operators ------------------------------------------------------------------------------- */
 
+/* Dispatch on the first byte; only ambiguous prefixes need a suffix check. */
+#define SUFFIX(text, token, operation) { text, sizeof(text) - 1, TOKEN_##token, TOKEN_##operation }
+
 static void read_operator(struct lexer *lexer)
 {
     static const struct {
-        char text[5];
-        uint8_t token, operator;
-    } operators[] = { /* the longer ones first */
-        { ">>>=", TOKEN_ASSIGN, TOKEN_SHIFT_UNSIGNED }, { "...", TOKEN_DOTS, 0 },
-        { "===", TOKEN_SAME, 0 }, { "!==", TOKEN_NOT_SAME, 0 },
-        { "**=", TOKEN_ASSIGN, TOKEN_POWER }, { "<<=", TOKEN_ASSIGN, TOKEN_SHIFT_LEFT },
-        { ">>=", TOKEN_ASSIGN, TOKEN_SHIFT_RIGHT }, { ">>>", TOKEN_SHIFT_UNSIGNED, 0 },
-        { "&&=", TOKEN_ASSIGN, TOKEN_AND }, { "||=", TOKEN_ASSIGN, TOKEN_OR },
-        { "\?\?=", TOKEN_ASSIGN, TOKEN_COALESCE }, { "=>", TOKEN_ARROW, 0 },
-        { "==", TOKEN_EQUAL, 0 }, { "!=", TOKEN_UNEQUAL, 0 }, { "<=", TOKEN_LESS_EQUAL, 0 },
-        { ">=", TOKEN_GREATER_EQUAL, 0 }, { "&&", TOKEN_AND, 0 }, { "||", TOKEN_OR, 0 },
-        { "??", TOKEN_COALESCE, 0 }, { "?.", TOKEN_OPTIONAL, 0 }, { "++", TOKEN_INCREMENT, 0 },
-        { "--", TOKEN_DECREMENT, 0 }, { "+=", TOKEN_ASSIGN, TOKEN_PLUS },
-        { "-=", TOKEN_ASSIGN, TOKEN_MINUS }, { "*=", TOKEN_ASSIGN, TOKEN_TIMES },
-        { "/=", TOKEN_ASSIGN, TOKEN_DIVIDE }, { "%=", TOKEN_ASSIGN, TOKEN_MODULO },
-        { "&=", TOKEN_ASSIGN, TOKEN_BIT_AND }, { "|=", TOKEN_ASSIGN, TOKEN_BIT_OR },
-        { "^=", TOKEN_ASSIGN, TOKEN_BIT_XOR }, { "<<", TOKEN_SHIFT_LEFT, 0 },
-        { ">>", TOKEN_SHIFT_RIGHT, 0 }, { "**", TOKEN_POWER, 0 },
-        { "=", TOKEN_ASSIGN, TOKEN_ASSIGN }, { "<", TOKEN_LESS, 0 }, { ">", TOKEN_GREATER, 0 },
-        { "+", TOKEN_PLUS, 0 }, { "-", TOKEN_MINUS, 0 }, { "*", TOKEN_TIMES, 0 },
-        { "/", TOKEN_DIVIDE, 0 }, { "%", TOKEN_MODULO, 0 }, { "&", TOKEN_BIT_AND, 0 },
-        { "|", TOKEN_BIT_OR, 0 }, { "^", TOKEN_BIT_XOR, 0 }, { "!", TOKEN_NOT, 0 },
-        { "~", TOKEN_BIT_NOT, 0 }, { "?", TOKEN_QUESTION, 0 }, { ":", TOKEN_COLON, 0 },
-        { ";", TOKEN_SEMICOLON, 0 }, { ",", TOKEN_COMMA, 0 }, { ".", TOKEN_DOT, 0 },
-        { "(", TOKEN_OPEN, 0 }, { ")", TOKEN_CLOSE, 0 }, { "[", TOKEN_OPEN_SQUARE, 0 },
-        { "]", TOKEN_CLOSE_SQUARE, 0 }, { "{", TOKEN_OPEN_CURLY, 0 },
-        { "}", TOKEN_CLOSE_CURLY, 0 },
+        uint8_t single;
+        struct {
+            char text[4];
+            uint8_t length, token, operation;
+        } suffixes[5]; /* longest first; a zero length ends the list */
+    } prefixes[128] = {
+        ['='] = { TOKEN_ASSIGN, {
+            SUFFIX("==", SAME, END), SUFFIX("=", EQUAL, END), SUFFIX(">", ARROW, END),
+        } },
+        ['!'] = { TOKEN_NOT, { SUFFIX("==", NOT_SAME, END), SUFFIX("=", UNEQUAL, END) } },
+        ['<'] = { TOKEN_LESS, {
+            SUFFIX("<=", ASSIGN, SHIFT_LEFT), SUFFIX("<", SHIFT_LEFT, END),
+            SUFFIX("=", LESS_EQUAL, END),
+        } },
+        ['>'] = { TOKEN_GREATER, {
+            SUFFIX(">>=", ASSIGN, SHIFT_UNSIGNED), SUFFIX(">>", SHIFT_UNSIGNED, END),
+            SUFFIX(">=", ASSIGN, SHIFT_RIGHT), SUFFIX(">", SHIFT_RIGHT, END),
+            SUFFIX("=", GREATER_EQUAL, END),
+        } },
+        ['+'] = { TOKEN_PLUS, { SUFFIX("+", INCREMENT, END), SUFFIX("=", ASSIGN, PLUS) } },
+        ['-'] = { TOKEN_MINUS, { SUFFIX("-", DECREMENT, END), SUFFIX("=", ASSIGN, MINUS) } },
+        ['*'] = { TOKEN_TIMES, {
+            SUFFIX("*=", ASSIGN, POWER), SUFFIX("*", POWER, END), SUFFIX("=", ASSIGN, TIMES),
+        } },
+        ['/'] = { TOKEN_DIVIDE, { SUFFIX("=", ASSIGN, DIVIDE) } },
+        ['%'] = { TOKEN_MODULO, { SUFFIX("=", ASSIGN, MODULO) } },
+        ['&'] = { TOKEN_BIT_AND, {
+            SUFFIX("&=", ASSIGN, AND), SUFFIX("&", AND, END), SUFFIX("=", ASSIGN, BIT_AND),
+        } },
+        ['|'] = { TOKEN_BIT_OR, {
+            SUFFIX("|=", ASSIGN, OR), SUFFIX("|", OR, END), SUFFIX("=", ASSIGN, BIT_OR),
+        } },
+        ['^'] = { TOKEN_BIT_XOR, { SUFFIX("=", ASSIGN, BIT_XOR) } },
+        ['?'] = { TOKEN_QUESTION, {
+            SUFFIX("?=", ASSIGN, COALESCE), SUFFIX("?", COALESCE, END), SUFFIX(".", OPTIONAL, END),
+        } },
+        ['.'] = { TOKEN_DOT, { SUFFIX("..", DOTS, END) } },
+        ['~'] = { .single = TOKEN_BIT_NOT }, [':'] = { .single = TOKEN_COLON },
+        [';'] = { .single = TOKEN_SEMICOLON }, [','] = { .single = TOKEN_COMMA },
+        ['('] = { .single = TOKEN_OPEN }, [')'] = { .single = TOKEN_CLOSE },
+        ['['] = { .single = TOKEN_OPEN_SQUARE }, [']'] = { .single = TOKEN_CLOSE_SQUARE },
+        ['{'] = { .single = TOKEN_OPEN_CURLY }, ['}'] = { .single = TOKEN_CLOSE_CURLY },
     };
-    for (size_t i = 0; i < sizeof(operators) / sizeof(operators[0]); i++) {
-        if (operators[i].text[0] != *lexer->at || !starts_with(lexer, operators[i].text))
+    unsigned char first = (unsigned char)*lexer->at;
+    if (first >= sizeof(prefixes) / sizeof(prefixes[0]) || !prefixes[first].single)
+        lexer_fail(lexer, "a character has no meaning here");
+    lexer->at++;
+    lexer->token = (enum token)prefixes[first].single;
+    lexer->operator = first == '=' ? TOKEN_ASSIGN : TOKEN_END;
+
+    size_t left = (size_t)(lexer->end - lexer->at);
+    for (size_t i = 0; i < sizeof(prefixes[first].suffixes) / sizeof(prefixes[first].suffixes[0]); i++) {
+        size_t length = prefixes[first].suffixes[i].length;
+        if (!length)
+            break;
+        const char *tail = prefixes[first].suffixes[i].text;
+        if (left < length || lexer->at[0] != tail[0] ||
+            (length >= 2 && lexer->at[1] != tail[1]) || (length == 3 && lexer->at[2] != tail[2]))
             continue;
-        if (operators[i].token == TOKEN_OPTIONAL && is_digit(peek(lexer, 2)))
+        enum token token = (enum token)prefixes[first].suffixes[i].token;
+        if (token == TOKEN_OPTIONAL && left > 1 && is_digit(lexer->at[1]))
             continue; /* a?.5:1 */
-        lexer->token = (enum token)operators[i].token;
-        lexer->operator = (enum token)operators[i].operator;
-        lexer->at += strlen(operators[i].text);
-        return;
+        lexer->token = token;
+        lexer->operator = (enum token)prefixes[first].suffixes[i].operation;
+        lexer->at += length;
+        break;
     }
-    lexer_fail(lexer, "a character has no meaning here");
 }
+
+#undef SUFFIX
 
 void lexer_next(struct lexer *lexer)
 {

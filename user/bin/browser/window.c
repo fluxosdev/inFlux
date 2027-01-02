@@ -639,11 +639,13 @@ js_value globals_open(void)
     add_store("sessionStorage", true);
     js_value native = js_new_object();
     JS_ADD_MEMBERS(native, members);
+    requests_add(native);
     return native;
 }
 
 void globals_mark(void)
 {
+    requests_mark();
     js_mark(window.store_prototype);
     for (const struct timer *timer = window.timers; timer; timer = timer->next) {
         js_mark(timer->function);

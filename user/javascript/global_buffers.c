@@ -117,6 +117,26 @@ static void get_bytes(struct js_object *buffer, uint32_t count)
     memset(buffer->bytes, 0, count);
 }
 
+js_value js_buffer(const void *bytes, size_t length)
+{
+    if (length > MAX_BYTES)
+        js_throw(JS_RANGE_ERROR, "the buffer is too large");
+    struct js_object *buffer = js_object_new(CLASS_BUFFER, js.buffer_prototype);
+    get_bytes(buffer, (uint32_t)length);
+    if (length)
+        memcpy(buffer->bytes, bytes, length);
+    return js_from_object(buffer);
+}
+
+const void *js_buffer_bytes(js_value value, size_t *length)
+{
+    if (!js_is_class(value, CLASS_BUFFER))
+        return NULL;
+    const struct js_object *buffer = js_as_object(value);
+    *length = buffer->byte_count;
+    return *length ? (const void *)buffer->bytes : "";
+}
+
 /* A view with a buffer of its own. */
 static void get_numbers(struct js_object *view, uint32_t length)
 {

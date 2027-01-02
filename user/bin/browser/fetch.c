@@ -30,6 +30,15 @@ static void send_text(enum part_type type, const char *text)
     send(type, text, strlen(text));
 }
 
+static void send_http_failure(const struct http *http)
+{
+    if (order.trace) {
+        char detail[256];
+        snprintf(detail, sizeof(detail), "%s: %s", http->stage, http->problem + http->problem_detail);
+        send_text(PART_HTTP_FAILURE, detail);
+    }
+}
+
 static void send_all(const void *data, size_t size)
 {
     for (size_t sent = 0; sent < size; sent += sizeof(buffer))
@@ -181,9 +190,10 @@ static void send_cookie(const char *line)
     send_text(PART_COOKIE, line);
 }
 
-static void fetch_web(const char *address, const char *page, const char *form, size_t form_length)
+static void fetch_web(const char *address, const char *page, const char *form, size_t form_length,
+                      const struct script_request *script)
 {
-    static struct http http;
+    static struct http http = { .fd = -1 };
     const struct http_request request = {
         .agent = "browser/1.0",
         .accept = order.is_picture
@@ -198,20 +208,29 @@ static void fetch_web(const char *address, const char *page, const char *form, s
     };
     cookies_start(page, order.is_part, send_cookie);
     char status[16];
-    if (!http_open(&http, address, &request)) {
+    bool opened = script ? script_http_open(&http, address, page, script)
+                         : http_open(&http, address, &request);
+    if (!opened) {
+        send_http_failure(&http);
         send_text(PART_PROBLEM, http.problem);
+        http_close(&http);
         return;
     }
     send_text(PART_ADDRESS, http.address);
     send_text(PART_TYPE, http.type);
     snprintf(status, sizeof(status), "%u", http.status);
     send_text(PART_STATUS, status);
+    if (script) {
+        send_text(PART_STATUS_TEXT, http.status_text);
+        send_text(PART_HEADERS, script_http_headers());
+    }
     int64_t count;
     while ((count = http_read(&http, buffer, sizeof(buffer))) > 0)
         send_data(buffer, (size_t)count);
-    if (count < 0)
+    if (count < 0) {
+        send_http_failure(&http);
         send_problem(http.problem);
-    else
+    } else
         send_end();
     http_close(&http);
 }
@@ -275,6 +294,7 @@ static char *read_text(size_t length)
 int fetch(void)
 {
     if (!read_input(&order, sizeof(order)) || order.form_length > MAX_FORM ||
+        order.method_length > SCRIPT_METHOD_MAX || order.headers_length > SCRIPT_HEADERS_MAX ||
         order.page_length >= URL_SIZE || order.cookies_length > MAX_COOKIE_TEXT ||
         order.address_length > (order.is_picture ? MAX_PICTURE : URL_SIZE - 1))
         return 1;
@@ -295,11 +315,21 @@ int fetch(void)
             return 1;
         }
     }
-    if (order.is_picture && strncmp(address, "data:", 5) == 0)
+    if (order.method_length) {
+        char *method = read_text(order.method_length), *headers = read_text(order.headers_length);
+        if (!method || !headers || strlen(method) != order.method_length ||
+            strlen(headers) != order.headers_length) {
+            send_text(PART_PROBLEM, "Invalid script request fields.");
+            return 1;
+        }
+        const struct script_request request = { method, headers, form, order.form_length,
+                                                order.request_flags };
+        fetch_web(address, page, NULL, 0, &request);
+    } else if (order.is_picture && strncmp(address, "data:", 5) == 0)
         fetch_data(address);
     else if (url_has_scheme(address, "file"))
         fetch_file(address);
     else
-        fetch_web(address, page, form, order.form_length);
+        fetch_web(address, page, form, order.form_length, NULL);
     return 0;
 }

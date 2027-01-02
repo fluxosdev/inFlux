@@ -62,6 +62,11 @@ const char *value_text(js_value value);
 
 /* Add what belongs to the window. Returns an object with functions for the script in library.c. */
 js_value globals_open(void);
+void browser_wake_scripts(void);
+void requests_add(js_value native);
+bool requests_step(void);
+void requests_mark(void);
+void requests_close(void);
 void globals_close(void);
 void globals_mark(void);
 /* Run the timers whose time has come. Returns whether there are any. */

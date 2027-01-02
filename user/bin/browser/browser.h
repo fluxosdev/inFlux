@@ -162,8 +162,10 @@ struct node {
 
     /* For a text. */
     const char *text;
-    size_t length, room;
-    const char *comment; /* or NULL. The text is empty if this is not. */
+    size_t length;
+    union { size_t room, comment_length; };
+    const char *comment; /* data of a comment or processing instruction, or NULL */
+    const struct atom *instruction; /* target of a processing instruction, or NULL */
 
     struct target *target; /* what scripts have added to it, or NULL. See events.c. */
     unsigned round;        /* for dom.c */
@@ -1127,6 +1129,9 @@ struct part {
         PART_ADDRESS, /* where the file was in the end */
         PART_TYPE,    /* its content type, which can be empty */
         PART_STATUS,  /* the answer of the server, as a text */
+        PART_STATUS_TEXT,
+        PART_HEADERS, /* filtered field lines for a script request */
+        PART_HTTP_FAILURE, /* the HTTP stage and error detail, for diagnostics */
         PART_COOKIE,  /* a new one, as in cookies.c */
         PART_NO_MEMORY, /* a problem too, but it could work later */
         PART_PICTURE, /* a struct decoded. The data are the colours then, and the changes. */
@@ -1142,10 +1147,27 @@ struct part {
  * form, but the address can be a data: address of any length. */
 struct order {
     uint32_t address_length, page_length, cookies_length, form_length;
+    uint32_t method_length, headers_length;
+    unsigned request_flags;
     bool has_form;
     bool is_part; /* of the page */
     bool is_picture;
+    bool trace;
     int width, height; /* how large the picture will be shown, or 0 */
+};
+
+#define SCRIPT_BODY_MAX (1u << 20)
+#define SCRIPT_HEADERS_MAX 8192
+#define SCRIPT_METHOD_MAX 32
+
+enum request_flags { REQUEST_SAME_ORIGIN = 1, REQUEST_OMIT_COOKIES = 2,
+                     REQUEST_INCLUDE_COOKIES = 4, REQUEST_REFUSE_REDIRECT = 8 };
+
+struct script_request {
+    const char *method, *headers;
+    const void *body;
+    size_t length;
+    unsigned flags;
 };
 
 /* A file that is being loaded, or has been. */
@@ -1158,12 +1180,22 @@ struct transfer {
     char problem[512]; /* or empty */
     char *data;
     size_t length, room;
+    size_t received;
+    size_t body_limit;
     struct decoded picture; /* for a picture. `width` is 0 before it is there. */
     bool lacks_memory;
     bool is_done;
 
+    unsigned trace_id;
+    uint64_t trace_started;
+    const char *trace_kind;
+    char http_failure[256];
+
     /* What is being read. */
     char *cookie; /* as much as there is of it, or NULL */
+    char *headers;
+    bool headers_ready;
+    char status_text[128];
     struct part part;
     size_t part_read; /* also of the structure itself */
 };
@@ -1174,6 +1206,9 @@ void transfer_start(struct transfer *transfer, const char *address, const char *
                     size_t form_length, const char *page);
 /* The same for a part of a page. For a picture, the data are the colours, and then the changes. */
 void transfer_start_sheet(struct transfer *transfer, const char *address, const char *page);
+void transfer_start_script(struct transfer *transfer, const char *address, const char *page);
+void transfer_start_request(struct transfer *transfer, const char *address, const char *page,
+                            const struct script_request *request);
 void transfer_start_picture(struct transfer *transfer, const char *address, int width, int height,
                             const char *page);
 /* Read what there is. This waits if there is nothing yet. */
@@ -1185,6 +1220,13 @@ void transfer_clear(struct transfer *transfer);
 
 /* The main function of the other process. */
 int fetch(void);
+bool script_http_open(struct http *http, const char *address, const char *page,
+                      const struct script_request *script);
+const char *script_http_headers(void);
+
+/* Opt-in diagnostics to stderr. Only the address path is shown for web URLs. */
+extern bool browser_trace;
+void trace_address(const char *address, char *text, size_t size);
 
 /* --- script.c and events.c ------------------------------------------------- */
 
@@ -1212,7 +1254,8 @@ void script_not_loaded(struct script *script);
 /* None of those that are not there yet will come. */
 void scripts_load_no_more(void);
 /* It is there, or it will not come if the text is NULL. */
-void script_loaded(struct script *script, const char *text, size_t length);
+/* Takes ownership of the source, or NULL if the load failed. */
+void script_loaded(struct script *script, char *text, size_t length);
 /* Whether some are still to be loaded or run. */
 bool scripts_are_missing(void);
 

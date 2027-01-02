@@ -127,6 +127,12 @@ void js_start_time(void);
 
 /* Read and run a script. It is UTF-8. `line` is where it starts in its file. */
 js_value js_run(const char *text, size_t length, const char *name, int line);
+
+/* `changed` reports phase changes and must not be NULL. Nested calls and evals count as execution. */
+enum js_phase { JS_PARSE, JS_COMPILE, JS_EXECUTE, JS_PHASE_END };
+typedef void (*js_phase_changed)(enum js_phase phase, void *context);
+js_value js_run_traced(const char *text, size_t length, const char *name, int line,
+                       js_phase_changed changed, void *context);
 /* Make a function of a text. `parameters` is a list with commas. */
 js_value js_compile_function(const char *parameters, const char *text, size_t length,
                              const char *name, int line);
@@ -163,6 +169,10 @@ js_value js_get_at(js_value object, uint32_t index);
 js_value js_new_object(void);
 js_value js_new_array(void);
 void js_append(js_value array, js_value value);
+
+js_value js_buffer(const void *bytes, size_t length);
+/* The bytes of an ArrayBuffer, or NULL for another kind of value. */
+const void *js_buffer_bytes(js_value value, size_t *length);
 
 bool js_is_function(js_value value);
 js_value js_call(js_value function, js_value self, const js_value arguments[], int count);
@@ -208,6 +218,8 @@ js_value js_new_function(const char *name, js_native *function, int parameters, 
 js_value js_add_class(const char *name, js_native *function, int parameters, js_value parent);
 
 js_value js_global(void);
+/* Set the global object's interface prototype and fix both prototype links before scripts run. */
+void js_set_global_prototype(js_value prototype);
 
 /* An object that stands for something of the host. `type` is any number but 0. */
 js_value js_host_object(js_value prototype, void *data, int type);

@@ -211,10 +211,11 @@ static const char *const handlers[] = {
     "onclose", "oncontextmenu", "oncopy", "oncut", "ondblclick", "ondrag", "ondragend",
     "ondragenter", "ondragleave", "ondragover", "ondragstart", "ondrop", "onended", "onerror", "onfocus",
     "onfocusin", "onfocusout", "onhashchange", "oninput", "oninvalid", "onkeydown", "onkeypress",
-    "onkeyup", "onload", "onmessage", "onmousedown", "onmouseenter", "onmouseleave", "onmousemove",
+    "onkeyup", "onload", "onloadend", "onloadstart", "onmessage", "onmessageerror", "onmousedown", "onmouseenter",
+    "onmouseleave", "onmousemove",
     "onmouseout", "onmouseover", "onmouseup", "onpagehide", "onpageshow", "onpaste",
-    "onpointerdown", "onpointermove", "onpointerup", "onpopstate", "onreadystatechange", "onreset",
-    "onresize", "onscroll", "onselect", "onstorage", "onsubmit", "ontoggle", "ontouchend",
+    "onpointerdown", "onpointermove", "onpointerup", "onpopstate", "onprogress", "onreadystatechange", "onreset",
+    "onresize", "onscroll", "onselect", "onstorage", "onsubmit", "ontimeout", "ontoggle", "ontouchend",
     "ontouchmove", "ontouchstart", "ontransitionend", "onunload", "onwheel",
 };
 
@@ -232,6 +233,7 @@ static struct listener *find_handler(const struct target *target, const struct a
 static bool is_for_window(const struct node *node, const struct atom *type)
 {
     static const char *const types[] = { "blur", "error", "focus", "hashchange", "load", "message",
+                                         "messageerror",
                                          "pagehide", "pageshow", "popstate", "resize", "scroll",
                                          "storage", "unload", "beforeunload" };
     if (!node || node != script_page()->body)
@@ -846,9 +848,10 @@ void events_open(void)
         if (i == 0) /* only this one always has details */
             js_set(prototype, "detail", JS_NULL);
     }
-    JS_ADD_MEMBERS(js_global(), target_members);
+    js_value window = js_add_class("Window", NULL, 0, events.target_prototype);
+    js_set_global_prototype(window);
     events_add_handlers(js_global());
-    target_object(TARGET_WINDOW, NULL, events.target_prototype);
+    target_object(TARGET_WINDOW, NULL, window);
     events.window = events.targets;
 }
 

@@ -1,0 +1,18 @@
+<!doctype html>
+<title>JavaScript phase timing fixture</title>
+<pre>Run this page with browser --trace and check the terminal output.</pre>
+<script>
+console.log('TRACE fixture success');
+</script>
+<script>
+const malformed = ;
+</script>
+<script>
+throw new Error('TRACE fixture execution exception');
+</script>
+<script>
+console.log('TRACE fixture timeout starting');
+const deadline = performance.now() + 6500;
+while (performance.now() < deadline) {}
+console.log('FAIL trace fixture did not hit the time budget');
+</script>
