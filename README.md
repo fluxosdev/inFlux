@@ -193,6 +193,8 @@ go through them.
 
 *Display* changes the [resolution](#the-resolution) of the screen, the size in which everything is
 drawn, which is for screens with very small pixels, and the wallpaper or colour of the desktop.
+*Anti-aliasing* smooths diagonal edges across the desktop and its windows. It takes effect
+immediately and is off by default.
 *Double* and *Triple* can only be chosen if windows still have enough room then, which takes
 1280 x 960 or 1920 x 1440 pixels. *Choose...* shows the pictures in any folder, and what each looks
 like as a wallpaper, which does not move. It is made to fill the screen, and what does not fit is cut

@@ -1,9 +1,8 @@
 #include "settings.h"
 
 /*
- * The page for the screen: its resolution, how large everything is drawn, and the wallpaper
- * or colour of the desktop. All but the first can be seen at once. After a change of the resolution there is a question
- * whether to keep it, as it may not work.
+ * The page for the screen: its resolution, how everything is drawn, and the wallpaper or colour of
+ * the desktop. After a change of the resolution there is a question whether to keep it.
  *
  * If inFlux cannot change the resolution with this graphics card, but has been installed, the boot
  * loader does it after a restart; see display.h.
@@ -75,10 +74,18 @@ static struct area scale_area(int scale)
                           SCALE_HEIGHT };
 }
 
+static struct area antialiasing_area(void)
+{
+    return (struct area){ CONTROL_X, scale_area(1).y + SCALE_HEIGHT + MARGIN,
+                          PAGE_WIDTH - CONTROL_X - MARGIN, SCALE_HEIGHT };
+}
+
 static struct area swatch_area(int index)
 {
-    return (struct area){ CONTROL_X + index * SWATCH_STEP, scale_area(1).y + SCALE_HEIGHT + MARGIN,
-                          SWATCH_WIDTH, SWATCH_HEIGHT };
+    struct area antialiasing = antialiasing_area();
+    return (struct area){ CONTROL_X + index * SWATCH_STEP,
+                          antialiasing.y + antialiasing.height + MARGIN, SWATCH_WIDTH,
+                          SWATCH_HEIGHT };
 }
 
 static struct area wallpaper_area(void)
@@ -246,6 +253,16 @@ static void set_scale(int scale)
     save();
 }
 
+static void toggle_antialiasing(void)
+{
+    struct display_preferences preferences = screen.preferences;
+    preferences.antialiasing = !preferences.antialiasing;
+    if (!use(&preferences))
+        return;
+    screen.preferences.antialiasing = preferences.antialiasing;
+    save();
+}
+
 static void set_background(uint32_t colour, bool has_wallpaper)
 {
     struct display_preferences preferences = screen.preferences;
@@ -409,6 +426,9 @@ static void draw(void)
     for (int i = 1; i <= MAX_DISPLAY_SCALE; i++)
         option_draw(scale_area(i).x, scale_area(i).y, scale_names[i - 1], i == scale,
                     is_possible(i));
+    struct area antialiasing = antialiasing_area();
+    checkbox_draw(antialiasing.x, antialiasing.y, "Anti-aliasing",
+                  screen.preferences.antialiasing, true);
 
     draw_label(swatch_area(0).y + 2, "Background:");
     for (int i = 0; i < COLOUR_COUNT; i++) {
@@ -477,6 +497,8 @@ static void handle_pointer(const struct pointer *pointer)
         if (area_contains(scale_area(i), pointer->x, pointer->y))
             set_scale(i);
     }
+    if (area_contains(antialiasing_area(), pointer->x, pointer->y))
+        toggle_antialiasing();
     for (int i = 0; i < COLOUR_COUNT; i++) {
         if (area_contains(swatch_area(i), pointer->x, pointer->y))
             set_background(colours[i], false); /* it could not be seen behind the wallpaper */

@@ -11,7 +11,8 @@ static uint32_t *picture; /* of the screen, row by row */
 static int scale;                 /* 0 until there is a picture */
 static struct display_mode mode;  /* of the screen */
 static struct display_mode first; /* when the computer was started */
-static uint32_t *enlarged; /* the picture as it is on the screen, or NULL if it is the same */
+static bool antialiasing;
+static uint32_t *output; /* the scaled or filtered picture, when needed */
 
 /* --- The picture ----------------------------------------------------------- */
 
@@ -53,11 +54,15 @@ void draw_later(struct area area)
 
 void show_later(struct area area)
 {
+    if (antialiasing && area.width > 0 && area.height > 0) {
+        /* The filter also reads the four neighbours of each changed pixel. */
+        area = (struct area){ area.x - 1, area.y - 1, area.width + 2, area.height + 2 };
+    }
     add_area(&to_show, area);
 }
 
 /* Returns the area on the screen. */
-static struct display_area enlarge(struct area area)
+static struct display_area copy_to_output(struct area area)
 {
     struct display_area result = { area.x * scale, area.y * scale, area.width * scale,
                                    area.height * scale };
@@ -66,7 +71,11 @@ static struct display_area enlarge(struct area area)
     if (result.height > mode.height - result.y)
         result.height = mode.height - result.y;
     for (int y = result.y; y < result.y + result.height; y++) {
-        uint32_t *row = enlarged + (size_t)y * (size_t)mode.width;
+        uint32_t *row = output + (size_t)y * (size_t)mode.width;
+        if (scale == 1) {
+            memcpy(row + result.x, pixels_at(result.x, y), (size_t)result.width * sizeof(*row));
+            continue;
+        }
         if (y % scale != 0) {
             memcpy(row + result.x, row - mode.width + result.x,
                    (size_t)result.width * sizeof(*row));
@@ -77,6 +86,49 @@ static struct display_area enlarge(struct area area)
             row[x] = source[x / scale];
     }
     return result;
+}
+
+static uint32_t blend_corner(uint32_t center, uint32_t horizontal, uint32_t vertical)
+{
+    /* Add the weights without carrying between colour channels. */
+    const uint32_t red_blue = 0xFF00FF, green = 0x00FF00;
+    uint32_t rb = 6 * (center & red_blue) + (horizontal & red_blue) + (vertical & red_blue);
+    uint32_t g = 6 * (center & green) + (horizontal & green) + (vertical & green);
+    return ((rb >> 3) & red_blue) | ((g >> 3) & green);
+}
+
+/* Two matching neighbours across a corner suggest a diagonal when the opposite neighbours
+ * match the center. Soften that corner while keeping straight horizontal and vertical edges. */
+static void smooth_corners(struct area area)
+{
+    const uint32_t colour_mask = 0xF0F0F0; /* compare the upper four bits of each channel */
+    int bottom = area.y + area.height, right = area.x + area.width;
+    for (int y = area.y; y < bottom; y++) {
+        const uint32_t *row = pixels_at(0, y);
+        const uint32_t *north = y > 0 ? row - screen_width : row;
+        const uint32_t *south = y + 1 < screen_height ? row + screen_width : row;
+        for (int x = area.x; x < right; x++) {
+            uint32_t west = x > 0 ? row[x - 1] : row[x];
+            uint32_t east = x + 1 < screen_width ? row[x + 1] : row[x];
+            if (((west ^ east) & colour_mask) == 0 ||
+                ((north[x] ^ south[x]) & colour_mask) == 0)
+                continue;
+
+            bool at_left = ((east ^ row[x]) & colour_mask) == 0;
+            bool at_top = ((south[x] ^ row[x]) & colour_mask) == 0;
+            uint32_t side = at_left ? west : east;
+            uint32_t vertical = at_top ? north[x] : south[x];
+            uint32_t other = at_left ? east : west;
+            uint32_t opposite = at_top ? south[x] : north[x];
+            if ((((side ^ vertical) | (other ^ row[x]) | (opposite ^ row[x])) & colour_mask) != 0)
+                continue;
+
+            int px = x * scale + (at_left ? 0 : scale - 1);
+            int py = y * scale + (at_top ? 0 : scale - 1);
+            if (px < mode.width && py < mode.height)
+                output[(size_t)py * (size_t)mode.width + px] = blend_corner(row[x], side, vertical);
+        }
+    }
 }
 
 void draw_now(void (*draw)(struct area area), void (*cover)(void), void (*uncover)(void))
@@ -93,9 +145,11 @@ void draw_now(void (*draw)(struct area area), void (*cover)(void), void (*uncove
     for (int i = 0; i < to_show.count; i++) {
         struct area area = to_show.areas[i];
         struct display_area place = { area.x, area.y, area.width, area.height };
-        if (enlarged)
-            place = enlarge(area);
-        display_draw(display, enlarged ? enlarged : picture, &place);
+        if (output)
+            place = copy_to_output(area);
+        if (antialiasing)
+            smooth_corners(area);
+        display_draw(display, output ? output : picture, &place);
     }
     uncover();
     to_show.count = 0;
@@ -134,39 +188,46 @@ int screen_configure(const struct display_preferences *preferences)
 {
     struct display_mode new_mode = is_mode(preferences->mode) ? preferences->mode : first;
     int new_scale = usable_scale(new_mode, preferences->scale);
-    if (is_same_mode(new_mode, mode) && new_scale == scale) {
-        background = preferences->background & 0xFFFFFF;
-        wallpaper_configure(preferences->has_wallpaper ? preferences->wallpaper : NULL);
-        draw_later((struct area){ 0, 0, screen_width, screen_height });
-        return 0;
-    }
     if (new_mode.width > MAX_DISPLAY_SIZE || new_mode.height > MAX_DISPLAY_SIZE)
         return -EINVAL;
     int width = (new_mode.width + new_scale - 1) / new_scale;
     int height = (new_mode.height + new_scale - 1) / new_scale;
 
-    uint32_t *new_picture = create_picture(width, height);
-    uint32_t *new_enlarged = new_scale > 1 ? create_picture(new_mode.width, new_mode.height) : NULL;
-    int error = !new_picture || (new_scale > 1 && !new_enlarged) ? -ENOMEM : 0;
-    if (!error && !is_same_mode(new_mode, mode))
+    bool same_mode = is_same_mode(new_mode, mode);
+    bool same_geometry = same_mode && new_scale == scale;
+    bool new_antialiasing = preferences->antialiasing == 1;
+    bool needs_output = new_scale > 1 || new_antialiasing;
+    uint32_t *new_picture = same_geometry ? picture : create_picture(width, height);
+    uint32_t *new_output = needs_output && same_mode ? output : NULL;
+    if (needs_output && !new_output)
+        new_output = create_picture(new_mode.width, new_mode.height);
+    int error = !new_picture || (needs_output && !new_output) ? -ENOMEM : 0;
+    if (!error && !same_mode)
         error = display_resize(display, new_mode.width, new_mode.height);
     if (error) {
-        free(new_picture);
-        free(new_enlarged);
+        if (new_picture != picture)
+            free(new_picture);
+        if (new_output != output)
+            free(new_output);
         return error;
     }
-    free(picture);
-    free(enlarged);
+    if (new_picture != picture)
+        free(picture);
+    if (new_output != output)
+        free(output);
     picture = new_picture;
-    enlarged = new_enlarged;
+    output = new_output;
     mode = new_mode;
     scale = new_scale;
+    antialiasing = new_antialiasing;
     background = preferences->background & 0xFFFFFF;
     screen_width = width;
     screen_height = height;
-    draw_on_screen();
+    if (!same_geometry) {
+        draw_on_screen();
+        to_draw.count = to_show.count = 0; /* these can be beside the screen now */
+    }
     wallpaper_configure(preferences->has_wallpaper ? preferences->wallpaper : NULL);
-    to_draw.count = to_show.count = 0; /* these can be beside the screen now */
     draw_later((struct area){ 0, 0, screen_width, screen_height });
     return 0;
 }

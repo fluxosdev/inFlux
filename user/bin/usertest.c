@@ -1569,25 +1569,28 @@ static void test_display_preferences(void)
 {
     struct display_preferences before, now;
     load_display_preferences(&before);
-    now = (struct display_preferences){ { 1280, 1024 }, 2, 0x0A0B0C, { 16384, 1 }, false, "/a b=c" };
+    now = (struct display_preferences){ .mode = { 1280, 1024 }, .scale = 2,
+                                        .background = 0x0A0B0C, .trial = { 16384, 1 },
+                                        .wallpaper = "/a b=c", .antialiasing = true };
     CHECK(save_display_preferences(&now) == 0);
     memset(&now, 0, sizeof(now));
     load_display_preferences(&now);
     CHECK(is_mode_of(now.mode, 1280, 1024) && now.scale == 2 && now.background == 0x0A0B0C);
-    CHECK(is_mode_of(now.trial, 16384, 1) && !now.has_wallpaper);
+    CHECK(is_mode_of(now.trial, 16384, 1) && !now.has_wallpaper && now.antialiasing);
     CHECK(strcmp(now.wallpaper, "/a b=c") == 0);
 
     /* Without a resolution, there is no line for it, and the last one of several counts. */
     now.mode = now.trial = (struct display_mode){ 0, 0 };
     CHECK(save_display_preferences(&now) == 0);
-    CHECK(file_contains("/etc/display.conf", "scale=2\nbackground=0a0b0c\nwallpaper=0\npicture=/a b=c\n"));
+    CHECK(file_contains("/etc/display.conf",
+                        "scale=2\nantialiasing=1\nbackground=0a0b0c\nwallpaper=0\npicture=/a b=c\n"));
     write_text("/etc/display.conf", "scale=2\nscale=3\n\nbackground=FfFfFf\nresolution=800x600");
     load_display_preferences(&now);
     CHECK(now.scale == 3 && now.background == 0xFFFFFF && is_mode_of(now.mode, 800, 600));
-    CHECK(!is_mode(now.trial));
+    CHECK(!is_mode(now.trial) && !now.antialiasing);
 
     static const char *const nonsense[] = {
-        "", "scale=0\nbackground=12345\nresolution=800\ntrial=x600\nwallpaper=2\npicture=",
+        "", "scale=0\nantialiasing=2\nbackground=12345\nresolution=800\ntrial=x600\nwallpaper=2\npicture=",
         "scale=4\nbackground=1234567\nresolution=800x\ntrial=800x600x32",
         "scale=-1\nbackground=12345g\nresolution=16385x600\ntrial=-800x600",
         "scale=\nbackground=\nresolution=\ntrial=\npicture=home/a.png", "scale=2 \n background=000000\nresolution",
@@ -1597,7 +1600,7 @@ static void test_display_preferences(void)
         write_text("/etc/display.conf", nonsense[i]);
         load_display_preferences(&now);
         CHECK(now.scale == 1 && now.background == USUAL_BACKGROUND);
-        CHECK(!is_mode(now.mode) && !is_mode(now.trial) && now.has_wallpaper);
+        CHECK(!is_mode(now.mode) && !is_mode(now.trial) && now.has_wallpaper && !now.antialiasing);
         CHECK(strcmp(now.wallpaper, USUAL_WALLPAPER) == 0);
     }
     CHECK(remove("/etc/display.conf") == 0);

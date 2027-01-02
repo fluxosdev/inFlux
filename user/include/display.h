@@ -20,6 +20,7 @@ struct display_preferences {
     struct display_mode trial; /* see below; 0 if there is none */
     bool has_wallpaper;
     char wallpaper[PATH_MAX]; /* the file, also if it is not shown */
+    uint8_t antialiasing;      /* 1 to smooth edges in the composed picture */
 };
 
 /* What is missing in the file, or makes no sense, gets its usual value. */
