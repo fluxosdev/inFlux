@@ -64,6 +64,14 @@ A temporary QEMU profiling build sampled the browser's user-mode instruction poi
 
 The fixed replay isolates the input and shows a 22% reduction in parse time. The live site served a slightly different bundle on the rerun. That bundle spent another 939 ms compiling and ran for 101 ms before the five-second watchdog stopped the page's scripts. The execution time is partial.
 
+### ASCII lexer and parser arena follow-up
+
+The second profile sampled the saved `late,app` bundle with the operator change in place. Of 494 parser samples, 52 landed in byte-by-byte `memset` during syntax construction. Identifier scanning, keyword recognition, and whitespace checks accounted for much of the remaining lexer work. The parser now clears aligned arena allocations a machine word at a time. The lexer handles ASCII identifiers and whitespace directly, checks comment prefixes only where they can match, and searches keywords by their first letter. [Parser](user/javascript/parser.c) · [Lexer](user/javascript/lexer.c)
+
+The identical 9,805,979-byte replay went from 4,588 ms to 2,760 ms parsing and from 5,584 ms to 3,785 ms total. The operator and lexer regression fixtures both passed in QEMU. [Lexer fixture](tests/browser/javascript-lexer.html)
+
+On the live watch page, `late,app` reached its next exception in **4,019 ms**, with 2,586 ms parsing, 912 ms compiling, and 417 ms executing. The previous live run hit the watchdog at 5,326 ms. The watch page now reports `ReferenceError: Range is not defined` from the application bundle within the five-second budget.
+
 ## 2. Give page scripts real networking
 
 Extend `http_request` and the `browser --fetch` worker protocol to carry the method, request headers, body, and response metadata. Wire a minimal async `fetch()` through the browser event loop, then share the same request machinery with `XMLHttpRequest`. Start with JSON GET and POST, binary responses, timeouts, aborts, and cancellation on navigation. Apply the browser's origin, CORS, redirect, and cookie rules before exposing a response to a script. Extend the existing loader so that media can consume chunks with backpressure. Its current 8 MiB page-resource cap is a poor fit for video. [Fetch Standard](https://fetch.spec.whatwg.org/) · [`fetch.c`](user/bin/browser/fetch.c) · [`loader.c`](user/bin/browser/loader.c)
@@ -96,4 +104,4 @@ Open the same video's watch URL and work through the first reproducible failure 
 
 **Done when** a pasted watch URL opens and plays in inFlux while signed out, and moving to another watch URL releases the first player's resources.
 
-The diagnostics, initial script networking, Window interface, and larger external script downloads are in place. The faster operator lexer brings live parsing under five seconds. The application still exceeds the combined startup budget. Local video playback is the next media milestone.
+The diagnostics, initial script networking, Window interface, and larger external script downloads are in place. The optimized parser brings the live application under its startup budget in the recorded run. The next watch-page compatibility task is the `Range` interface. Local video playback is the next media milestone.

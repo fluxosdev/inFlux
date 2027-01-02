@@ -40,7 +40,10 @@ void *tree_get(struct tree *tree, size_t size)
     }
     void *result = (char *)tree->chunks + tree->chunks->size - tree->left;
     tree->left -= size;
-    memset(result, 0, size);
+    /* Arena allocations are rounded to 16 bytes, so there is no byte tail. */
+    void *at = result;
+    size_t words = size / sizeof(uint64_t);
+    __asm__ volatile("rep stosq" : "+D"(at), "+c"(words) : "a"(0ull) : "memory");
     return result;
 }
 

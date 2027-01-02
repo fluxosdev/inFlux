@@ -1,0 +1,25 @@
+<!doctype html>
+<title>JavaScript lexer fixture</title>
+<pre id="result">RUNNING</pre>
+<script>
+function check(source, expected) {
+    if (eval(source) !== expected) throw new Error('Unexpected result for ' + source);
+}
+function report(message) {
+    document.getElementById('result').textContent = message;
+    console.log(message);
+}
+try {
+    check('(() => { const café = 4; const $a_1 = 5; return café\u00a0+\u2003$a_1; })()', 9);
+    check('(() => { const \\u0061bc = 7; return abc; })()', 7);
+    check('(() => { const instanceo = 3; return ([] instanceof Array) ? instanceo : 0; })()', 3);
+    check('(() => { const brea = 5; if (1 in [0, 1]) return brea; return 0; })()', 5);
+    check('1 /* a multiline\n comment with an asterisk * inside */ + 2', 3);
+    check('1 + <!-- comment\n --> another comment\n 2', 3);
+    check('#!/bin/js\n`price $5: ${2 + 3}`', 'price $5: 5');
+    report('PASS JavaScript lexer');
+} catch (error) {
+    report('FAIL JavaScript lexer: ' + error);
+    throw error;
+}
+</script>

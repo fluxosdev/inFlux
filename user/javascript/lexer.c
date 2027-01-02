@@ -13,10 +13,15 @@ static char peek(const struct lexer *lexer, size_t distance)
     return (size_t)(lexer->end - lexer->at) > distance ? lexer->at[distance] : '\0';
 }
 
-static bool starts_with(const struct lexer *lexer, const char *text)
+static bool starts_with(const struct lexer *lexer, const char *text, size_t length)
 {
-    size_t length = strlen(text);
     return (size_t)(lexer->end - lexer->at) >= length && memcmp(lexer->at, text, length) == 0;
+}
+
+static bool ascii_name_start(unsigned char c)
+{
+    unsigned char lower = c | 0x20;
+    return (lower >= 'a' && lower <= 'z') || c == '$' || c == '_';
 }
 
 static bool is_digit(char c)
@@ -64,7 +69,7 @@ static void skip_blanks(struct lexer *lexer)
             skip_line(lexer);
         } else if (c == '/' && peek(lexer, 1) == '*') {
             lexer->at += 2;
-            while (lexer->at < lexer->end && !starts_with(lexer, "*/")) {
+            while (lexer->at < lexer->end && (*lexer->at != '*' || peek(lexer, 1) != '/')) {
                 if (*lexer->at == '\n') {
                     lexer->line++;
                     lexer->is_after_line = true;
@@ -74,11 +79,13 @@ static void skip_blanks(struct lexer *lexer)
             if (lexer->at == lexer->end)
                 lexer_fail(lexer, "a comment has no end");
             lexer->at += 2;
-        } else if (starts_with(lexer, "<!--") ||
-                   (lexer->is_after_line && starts_with(lexer, "-->"))) {
+        } else if ((c == '<' && starts_with(lexer, "<!--", 4)) ||
+                   (c == '-' && lexer->is_after_line && starts_with(lexer, "-->", 3))) {
             skip_line(lexer); /* to hide scripts from browsers that do not know them */
-        } else if ((uint8_t)c < 0x80 ? js_is_space((uint8_t)c) : true) {
-            size_t length = (uint8_t)c < 0x80 ? 1 : wide_length(lexer);
+        } else if (c == ' ' || (c >= '\t' && c <= '\r')) {
+            lexer->at++;
+        } else if ((uint8_t)c >= 0x80) {
+            size_t length = wide_length(lexer);
             if (length > 1 && !js_is_space(wide_character(lexer, length)))
                 return;
             lexer->at += length;
@@ -227,7 +234,7 @@ void lexer_read_template(struct lexer *lexer)
     bool is_valid = true;
     lexer->token = TOKEN_TEMPLATE;
     lexer->token_start = lexer->at;
-    while (lexer->at < lexer->end && *lexer->at != '`' && !starts_with(lexer, "${")) {
+    while (lexer->at < lexer->end && *lexer->at != '`' && (*lexer->at != '$' || peek(lexer, 1) != '{')) {
         char c = *lexer->at;
         if (c == '\n')
             lexer->line++;
@@ -325,7 +332,7 @@ static void read_number(struct lexer *lexer)
         lexer_fail(lexer, "numbers of any size (BigInt) are not supported");
 }
 
-static const char *const words[] = {
+static const char words[][9] = {
     "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
     "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import",
     "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var",
@@ -336,14 +343,26 @@ static enum token find_word(const char *text, size_t length)
 {
     if (length < 2 || length > 10)
         return TOKEN_NAME;
-    if (length == 2 && memcmp(text, "in", 2) == 0)
+    if (length == 2 && text[0] == 'i' && text[1] == 'n')
         return TOKEN_IN;
-    if (length == 10 && memcmp(text, "instanceof", 10) == 0)
-        return TOKEN_INSTANCEOF;
-    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
-        if (words[i][0] == text[0] && strlen(words[i]) == length &&
-            memcmp(words[i], text, length) == 0)
-            return (enum token)(TOKEN_BREAK + i);
+    if (length >= sizeof(words[0]))
+        return length == 10 && text[0] == 'i' && memcmp(text, "instanceof", 10) == 0
+                   ? TOKEN_INSTANCEOF : TOKEN_NAME;
+    static const struct { uint8_t start, end; } ranges[26] = {
+        ['b' - 'a'] = { TOKEN_BREAK, TOKEN_CASE }, ['c' - 'a'] = { TOKEN_CASE, TOKEN_DEBUGGER },
+        ['d' - 'a'] = { TOKEN_DEBUGGER, TOKEN_ELSE }, ['e' - 'a'] = { TOKEN_ELSE, TOKEN_FALSE },
+        ['f' - 'a'] = { TOKEN_FALSE, TOKEN_IF }, ['i' - 'a'] = { TOKEN_IF, TOKEN_NEW },
+        ['n' - 'a'] = { TOKEN_NEW, TOKEN_RETURN }, ['r' - 'a'] = { TOKEN_RETURN, TOKEN_SUPER },
+        ['s' - 'a'] = { TOKEN_SUPER, TOKEN_THIS }, ['t' - 'a'] = { TOKEN_THIS, TOKEN_VAR },
+        ['v' - 'a'] = { TOKEN_VAR, TOKEN_WHILE }, ['w' - 'a'] = { TOKEN_WHILE, TOKEN_WITH + 1 },
+    };
+    unsigned first = (unsigned)(text[0] - 'a');
+    if (first >= sizeof(ranges) / sizeof(ranges[0]))
+        return TOKEN_NAME;
+    for (unsigned token = ranges[first].start; token < ranges[first].end; token++) {
+        const char *word = words[token - TOKEN_BREAK];
+        if (!word[length] && memcmp(word + 1, text + 1, length - 1) == 0)
+            return (enum token)token;
     }
     return TOKEN_NAME;
 }
@@ -371,7 +390,7 @@ static void read_word(struct lexer *lexer)
             js_put_character(&text, (uint32_t)code);
             lexer->is_escaped = true;
             start = lexer->at;
-        } else if (js_is_name_part((uint8_t)c)) {
+        } else if (ascii_name_start((uint8_t)c) || is_digit(c)) {
             lexer->at++;
         } else {
             break;
@@ -470,7 +489,7 @@ void lexer_next(struct lexer *lexer)
 {
     lexer->last_end = lexer->at;
     lexer->is_after_line = lexer->at == lexer->start;
-    if (lexer->at == lexer->start && starts_with(lexer, "#!"))
+    if (lexer->at == lexer->start && starts_with(lexer, "#!", 2))
         skip_line(lexer); /* which program runs it */
     skip_blanks(lexer);
     lexer->token_start = lexer->at;
@@ -480,7 +499,7 @@ void lexer_next(struct lexer *lexer)
         return;
     }
     char c = *lexer->at;
-    if ((uint8_t)c >= 0x80 || js_is_name_start((uint8_t)c) || c == '\\' || c == '#') {
+    if ((uint8_t)c >= 0x80 || ascii_name_start((uint8_t)c) || c == '\\' || c == '#') {
         read_word(lexer);
     } else if (is_digit(c) || (c == '.' && is_digit(peek(lexer, 1)))) {
         read_number(lexer);
