@@ -77,7 +77,11 @@ static void add_processor(void)
     size_t length = strlen(start);
     while (length > 0 && start[length - 1] == ' ')
         start[--length] = '\0';
-    snprintf(add("Processor"), VALUE_SIZE, "%s", start);
+    struct system_info system;
+    if (system_info(&system) == 0 && system.processors > 1)
+        snprintf(add("Processors"), VALUE_SIZE, "%u x %s", (unsigned)system.processors, start);
+    else
+        snprintf(add("Processor"), VALUE_SIZE, "%s", start);
 }
 
 static void add_memory(void)

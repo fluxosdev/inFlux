@@ -9,8 +9,8 @@
 #define BOOT_MAX_MODES          128
 #define BOOT_EDID_SIZE          128
 
-/* What the bootloader told us. This is a full copy: nothing in it points into
- * bootloader-reclaimable memory. */
+/* What the bootloader told us. This is a full copy: but for one exception, nothing in it points
+ * into bootloader-reclaimable memory. */
 struct boot_info {
     char bootloader_name[32];
     char bootloader_version[32];
@@ -32,6 +32,10 @@ struct boot_info {
     uint8_t partition_id[16];
 
     uint64_t acpi_address; /* virtual, of the tables of the firmware; 0 if there are none */
+
+    /* The CPUs, for smp_prepare(), or NULL if that is not known. This is the exception: it must not
+     * be used any more after pmm_reclaim_bootloader(). */
+    const struct limine_mp_response *processors;
 
     /* The address is 0 if there is no framebuffer. */
     struct {

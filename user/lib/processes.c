@@ -64,7 +64,7 @@ int processes_refresh(struct process_list *list)
     for (int i = 0; i < count; i++) {
         int old = processes_find(list, rows[i].info.id);
         uint64_t before = old >= 0 ? list->rows[old].info.cpu_time : 0;
-        rows[i].cpu = share(rows[i].info.cpu_time - before, elapsed);
+        rows[i].cpu = share(rows[i].info.cpu_time - before, elapsed * system.processors);
     }
     if (elapsed > 0)
         list->cpu = 1000 - share(system.idle_time - list->system.idle_time, elapsed);

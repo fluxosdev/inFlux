@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/smp.h"
 #include "lib/kprintf.h"
 #include "proc/thread.h"
 
@@ -47,7 +48,7 @@ static const char *const exception_names[VECTOR_EXCEPTION_COUNT] = {
     [30] = "#SX Security Exception",
 };
 
-static volatile bool panicking;
+static int panicking_cpu = -1; /* its number */
 
 struct stack_frame {
     const struct stack_frame *next;
@@ -121,7 +122,7 @@ static void print_thread(void)
 {
     const struct thread *thread = thread_current();
     if (thread)
-        kprintf("Thread %lu (%s)\n", thread->id, thread->name);
+        kprintf("Thread %lu (%s) on CPU %u\n", thread->id, thread->name, this_cpu()->number);
 }
 
 static void print_error_code(const struct interrupt_frame *frame, uint64_t cr2)
@@ -157,15 +158,29 @@ _Noreturn static void finish(void)
     cpu_halt_forever();
 }
 
-_Noreturn void panic(const char *format, ...)
+/* Returns false if this CPU is in a panic already. If another one is, this does not return, so that
+ * only the first one reports what has happened. */
+static bool begin(void)
 {
     interrupts_disable();
-    if (panicking) {
+    int own = (int)this_cpu()->number, first = -1;
+    if (!__atomic_compare_exchange_n(&panicking_cpu, &first, own, false, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE)) {
+        if (first != own)
+            smp_stop();
+        return false;
+    }
+    smp_stop_others();
+    kprintf_enter_panic();
+    return true;
+}
+
+_Noreturn void panic(const char *format, ...)
+{
+    if (!begin()) {
         kprintf("\nPanicked again while panicking.\n");
         cpu_halt_forever();
     }
-    panicking = true;
-    kprintf_enter_panic();
 
     kprintf("\n================ KERNEL PANIC ================\n");
     va_list args;
@@ -187,14 +202,11 @@ _Noreturn void panic_interrupt(const struct interrupt_frame *frame)
     /* Read first: another page fault would overwrite it. */
     uint64_t cr2 = read_cr2();
 
-    interrupts_disable();
-    if (panicking) {
+    if (!begin()) {
         kprintf("\nFaulted while panicking: %s at RIP %016lx, CR2 %016lx\n",
                 exception_name(frame->vector), frame->rip, cr2);
         cpu_halt_forever();
     }
-    panicking = true;
-    kprintf_enter_panic();
 
     kprintf("\n================ KERNEL PANIC ================\n");
     kprintf("%s (vector %lu, error code %#lx)\n",

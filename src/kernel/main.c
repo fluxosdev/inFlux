@@ -3,11 +3,11 @@
 #include "abi/errno.h"
 #include "abi/version.h"
 #include "arch/x86_64/cpu.h"
-#include "arch/x86_64/gdt.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/irq.h"
 #include "arch/x86_64/pci.h"
 #include "arch/x86_64/power.h"
+#include "arch/x86_64/smp.h"
 #include "arch/x86_64/timer.h"
 #include "arch/x86_64/usermode.h"
 #include "drivers/ahci.h"
@@ -141,7 +141,7 @@ _Noreturn void kmain(void)
 {
     /* First get to where everything, including a panic, can be seen on the screen. */
     serial_init();
-    gdt_init();
+    smp_init();
     idt_init();
     interrupt_register(VECTOR_BREAKPOINT, on_breakpoint);
     boot_info_init(&boot);
@@ -161,6 +161,7 @@ _Noreturn void kmain(void)
 
     pmm_init(&boot);
     vmm_init(&boot);
+    smp_prepare(&boot);
     pmm_reclaim_bootloader(&boot);
 
     /* Prove that an exception can be taken and returned from. */
@@ -183,6 +184,7 @@ _Noreturn void kmain(void)
     find_devices();
     if (!boot.initramfs_address)
         mount_root();
+    smp_start();
 
     schedtest_run(boot.cmdline);
     fstest_run(boot.cmdline);

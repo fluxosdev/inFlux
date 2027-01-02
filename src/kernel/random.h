@@ -10,7 +10,8 @@ void random_init(void);
 /* Fill a buffer with random bytes, which are also good enough for secret keys. */
 void random_bytes(void *buffer, size_t size);
 
-/* An interrupt has just happened, which nobody knows the exact time of. */
+/* An interrupt has just happened, which nobody knows the exact time of. Interrupts must be
+ * disabled. */
 void random_add_time(void);
 
 /* A single number, for what only has to be hard to guess for others on the network. */

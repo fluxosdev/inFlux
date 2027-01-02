@@ -24,6 +24,8 @@ struct process_info {
 
 struct system_info {
     uint64_t uptime;    /* in milliseconds */
-    uint64_t idle_time; /* the part of it in which there was nothing to do */
+    uint64_t idle_time; /* the part of it in which there was nothing to do, on average over all
+                           processors */
+    uint64_t processors;
     uint64_t total_memory, free_memory; /* in bytes */
 };

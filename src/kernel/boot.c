@@ -42,6 +42,11 @@ LIMINE_REQUEST struct limine_rsdp_request rsdp_request = {
     .id = LIMINE_RSDP_REQUEST_ID,
 };
 
+/* Without this, the bootloader does not start the other CPUs. */
+LIMINE_REQUEST struct limine_mp_request mp_request = {
+    .id = LIMINE_MP_REQUEST_ID,
+};
+
 LIMINE_REQUEST struct limine_executable_file_request file_request = {
     .id = LIMINE_EXECUTABLE_FILE_REQUEST_ID,
 };
@@ -149,6 +154,8 @@ void boot_info_init(struct boot_info *info)
 
     const struct limine_rsdp_response *rsdp = rsdp_request.response;
     info->acpi_address = rsdp ? (uint64_t)rsdp->address : 0;
+
+    info->processors = mp_request.response;
 
     /* Internal modules come before any that are listed in limine.conf. */
     const struct limine_module_response *modules = module_request.response;

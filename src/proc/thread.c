@@ -5,6 +5,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/fpu.h"
 #include "arch/x86_64/gdt.h"
+#include "arch/x86_64/smp.h"
 #include "arch/x86_64/timer.h"
 #include "arch/x86_64/usermode.h"
 #include "kernel/panic.h"
@@ -15,7 +16,8 @@
 #include "mm/vmm.h"
 
 /*
- * Preemptive round-robin scheduling on one CPU.
+ * Preemptive round-robin scheduling. All CPUs take the next thread from the same queue, so none is
+ * idle while a thread is waiting for its turn.
  *
  * Every thread has its own kernel stack. An interrupt saves the general-purpose
  * registers there (isr.asm); if the scheduler then picks another thread,
@@ -24,8 +26,11 @@
  * floating-point numbers, so those of programs only have to be exchanged at that point.
  *
  * sched_lock protects all scheduler state and is held across context_switch(): the
- * thread switched to releases it. That way nobody can touch, or free, a stack before
+ * thread switched to releases it. That way nobody can touch, free, or run on a stack before
  * the CPU has left it.
+ *
+ * A thread can go on on another CPU after every switch, and, unless interrupts are disabled, at any
+ * time. So this_cpu() has to be asked again after a switch.
  */
 
 #define TIME_SLICE_TICKS (TIMER_HZ / 100) /* 10 ms */
@@ -42,14 +47,10 @@ _Static_assert(MAX_STACKS * STACK_SLOT_SIZE <= KERNEL_STACKS_SIZE, "too many sta
 void context_switch(uint64_t *save_rsp, uint64_t load_rsp);
 
 static struct spinlock sched_lock;
-static struct thread *current;
-static struct thread *idle_thread; /* runs when no other thread can; never queued */
 static struct thread_queue ready;
 static struct thread_queue dead;     /* waiting for reap_dead_threads() */
 static struct thread *sleeping;      /* sorted by wake_tick */
 static struct thread *timed;         /* on wait queues with a time limit; in no order */
-static unsigned slice_ticks;         /* used by the current thread */
-static bool reschedule;              /* switch at the end of the current interrupt */
 static uint64_t next_id;
 static unsigned existing_threads = 1; /* the boot thread */
 
@@ -99,12 +100,44 @@ static void remove_from_queue(struct thread_queue *queue, struct thread *thread)
         queue->tail = previous;
 }
 
+/* Whether a CPU has nothing to do, and has not been told yet that this has changed. */
+static bool is_free(const struct cpu *cpu)
+{
+    return cpu->online && cpu->thread == cpu->idle && !cpu->reschedule;
+}
+
+/* Have a CPU without work look at the queue, this one if possible. */
+static void find_cpu(void)
+{
+    struct cpu *own = this_cpu();
+    if (is_free(own)) {
+        own->reschedule = true; /* we are in an interrupt, and it ends with sched_preempt() */
+        return;
+    }
+    for (unsigned i = 0; i < smp_cpu_count(); i++) {
+        struct cpu *cpu = smp_cpu(i);
+        if (is_free(cpu)) {
+            cpu->reschedule = true;
+            smp_send_reschedule(cpu);
+            return;
+        }
+    }
+}
+
 static void make_ready(struct thread *thread)
 {
     thread->state = THREAD_READY;
     enqueue(&ready, thread);
-    if (current == idle_thread)
-        reschedule = true;
+    find_cpu();
+}
+
+/* The same for the running thread, which is about to make room for another one. That does not
+ * change how many CPUs are needed. */
+static void queue_current(void)
+{
+    struct thread *thread = thread_current();
+    thread->state = THREAD_READY;
+    enqueue(&ready, thread);
 }
 
 /* --- Switching ------------------------------------------------------------- */
@@ -113,17 +146,18 @@ static void make_ready(struct thread *thread)
  * current thread wherever it belongs. Returns when that thread is resumed. */
 static void switch_to_next(void)
 {
-    struct thread *previous = current;
+    struct cpu *cpu = this_cpu();
+    struct thread *previous = cpu->thread;
     struct thread *next = dequeue(&ready);
     if (!next)
-        next = idle_thread;
+        next = cpu->idle;
 
-    reschedule = false;
-    slice_ticks = 0;
+    cpu->reschedule = false;
+    cpu->slice_ticks = 0;
     next->state = THREAD_RUNNING;
     if (next == previous)
         return;
-    current = next;
+    cpu->thread = next;
     if (next->stack) {
         /* User mode always enters the kernel with an empty kernel stack. */
         gdt_set_kernel_stack(next->stack + STACK_SIZE);
@@ -140,14 +174,14 @@ _Noreturn static void thread_start(void)
 {
     spin_release(&sched_lock); /* taken by the thread that switched to us */
     interrupts_enable();
+    struct thread *current = thread_current();
     current->entry(current->argument);
     thread_exit();
 }
 
-void sched_tick(void)
+void sched_wake_due(void)
 {
     spin_acquire(&sched_lock);
-    current->cpu_ticks++;
     while (sleeping && sleeping->wake_tick <= timer_ticks()) {
         struct thread *thread = sleeping;
         sleeping = thread->next;
@@ -160,18 +194,31 @@ void sched_tick(void)
         thread->timed_wait = NULL; /* tells it why it runs */
         make_ready(thread);
     }
-    if (++slice_ticks >= TIME_SLICE_TICKS && ready.head)
-        reschedule = true;
     spin_release(&sched_lock);
+}
+
+/* This needs no lock, as it only changes what belongs to this CPU. */
+void sched_tick(void)
+{
+    struct cpu *cpu = this_cpu();
+    /* If this CPU was held up, several ticks can have become one interrupt. */
+    uint64_t now = timer_ticks(), elapsed = now - cpu->last_tick;
+    cpu->last_tick = now;
+    __atomic_store_n(&cpu->thread->cpu_ticks, cpu->thread->cpu_ticks + elapsed, __ATOMIC_RELAXED);
+    cpu->slice_ticks += elapsed;
+    if (__atomic_load_n(&ready.head, __ATOMIC_RELAXED) &&
+        (cpu->thread == cpu->idle || cpu->slice_ticks >= TIME_SLICE_TICKS))
+        __atomic_store_n(&cpu->reschedule, true, __ATOMIC_RELAXED);
 }
 
 void sched_preempt(void)
 {
-    if (!reschedule)
+    const struct cpu *cpu = this_cpu();
+    if (!__atomic_load_n(&cpu->reschedule, __ATOMIC_RELAXED))
         return;
     spin_acquire(&sched_lock);
-    if (current != idle_thread)
-        make_ready(current);
+    if (cpu->thread != cpu->idle)
+        queue_current();
     switch_to_next();
     spin_release(&sched_lock);
 }
@@ -179,13 +226,14 @@ void sched_preempt(void)
 void thread_yield(void)
 {
     uint64_t flags = spin_lock(&sched_lock);
-    make_ready(current);
+    queue_current();
     switch_to_next();
     spin_unlock(&sched_lock, flags);
 }
 
 void thread_sleep(uint64_t milliseconds)
 {
+    struct thread *current = thread_current();
     uint64_t flags = spin_lock(&sched_lock);
     if (current->interrupted) {
         spin_unlock(&sched_lock, flags);
@@ -204,6 +252,7 @@ void thread_sleep(uint64_t milliseconds)
 
 static bool wait_on(struct wait_queue *queue, struct spinlock *lock, bool interruptible)
 {
+    struct thread *current = thread_current();
     /* Wakers need sched_lock, so once we hold it the caller's lock can go. */
     spin_acquire(&sched_lock);
     if (interruptible && current->interrupted) {
@@ -235,6 +284,7 @@ bool wait_queue_sleep_interruptible(struct wait_queue *queue, struct spinlock *l
 static bool wait_until(struct wait_queue *queue, struct spinlock *lock, uint64_t tick,
                        bool interruptible)
 {
+    struct thread *current = thread_current();
     spin_acquire(&sched_lock); /* as in wait_on() */
     if (interruptible && current->interrupted) {
         spin_release(&sched_lock);
@@ -270,7 +320,7 @@ bool wait_queue_sleep_until_interruptible(struct wait_queue *queue, struct spinl
                                           uint64_t tick)
 {
     wait_until(queue, lock, tick, true);
-    return !__atomic_load_n(&current->interrupted, __ATOMIC_RELAXED);
+    return !__atomic_load_n(&thread_current()->interrupted, __ATOMIC_RELAXED);
 }
 
 void thread_pause(uint64_t milliseconds)
@@ -432,6 +482,7 @@ bool thread_create_in_process(const char *name, void (*entry)(void *argument), v
 
 void thread_leave_process(void)
 {
+    struct thread *current = thread_current();
     uint64_t flags = spin_lock(&sched_lock);
     current->process = NULL;
     current->space = &kernel_space;
@@ -441,6 +492,7 @@ void thread_leave_process(void)
 
 _Noreturn void thread_exit(void)
 {
+    struct thread *current = thread_current();
     spin_lock(&sched_lock);
     current->state = THREAD_DEAD;
     enqueue(&dead, current);
@@ -450,7 +502,10 @@ _Noreturn void thread_exit(void)
 
 struct thread *thread_current(void)
 {
-    return current;
+    /* With a single instruction, as the thread could be on another CPU after it. */
+    struct thread *thread;
+    __asm__ volatile("mov %%gs:%c1, %0" : "=r"(thread) : "i"(offsetof(struct cpu, thread)));
+    return thread;
 }
 
 unsigned thread_count(void)
@@ -460,10 +515,14 @@ unsigned thread_count(void)
 
 uint64_t thread_idle_ticks(void)
 {
-    return __atomic_load_n(&idle_thread->cpu_ticks, __ATOMIC_RELAXED);
+    uint64_t ticks = 0;
+    unsigned count = smp_cpu_count();
+    for (unsigned i = 0; i < count; i++)
+        ticks += __atomic_load_n(&smp_cpu(i)->idle->cpu_ticks, __ATOMIC_RELAXED);
+    return ticks / count;
 }
 
-static void idle(void *argument)
+_Noreturn static void idle(void *argument)
 {
     (void)argument;
     for (;;) {
@@ -472,11 +531,30 @@ static void idle(void *argument)
     }
 }
 
+bool sched_add_cpu(struct cpu *cpu)
+{
+    struct thread *thread = allocate_thread("idle", idle, NULL);
+    if (!thread)
+        return false;
+    cpu->idle = cpu->thread = thread;
+    cpu->kernel_stack = thread->stack + STACK_SIZE;
+    return true;
+}
+
+_Noreturn void sched_run_idle(void)
+{
+    struct cpu *cpu = this_cpu();
+    cpu->thread->state = THREAD_RUNNING;
+    cpu->thread->cpu_ticks = cpu->last_tick = timer_ticks(); /* it had nothing to do until now */
+    interrupts_enable();
+    idle(NULL);
+}
+
 void sched_init(void)
 {
-    idle_thread = allocate_thread("idle", idle, NULL);
-    if (!idle_thread)
+    struct cpu *cpu = this_cpu();
+    if (!sched_add_cpu(cpu))
         panic("sched: out of memory while creating the idle thread");
-    current = &boot_thread;
+    cpu->thread = &boot_thread;
     kprintf("sched: round-robin, %lu ms time slice\n", TIME_SLICE_TICKS * 1000ul / TIMER_HZ);
 }

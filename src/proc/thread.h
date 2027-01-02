@@ -6,6 +6,7 @@
 #include "proc/spinlock.h"
 
 struct address_space;
+struct cpu;
 struct fpu_state;
 struct process;
 
@@ -48,9 +49,16 @@ struct wait_queue {
     struct thread_queue threads;
 };
 
-/* Turn the running code into the first thread. Preemption starts once the timer is
+/* Turn the running code into the first thread, on the first CPU. Preemption starts once the timer is
  * running and interrupts are enabled. */
 void sched_init(void);
+
+/* Create the thread for another CPU that runs when there is nothing else to do. Its stack is the
+ * first one that the CPU uses. Returns false if memory is exhausted. */
+bool sched_add_cpu(struct cpu *cpu);
+
+/* Turn the code running on that stack into this thread. Needs disabled interrupts. */
+_Noreturn void sched_run_idle(void);
 
 /* Create a kernel thread and make it ready to run. It ends when `entry` returns. Returns
  * false if memory is exhausted. */
@@ -69,7 +77,7 @@ struct thread *thread_current(void);
 /* How many threads exist, counting finished ones until their memory is freed. */
 unsigned thread_count(void);
 
-/* For how many timer ticks there was no thread to run. */
+/* For how many timer ticks there was no thread to run, on average over all CPUs. */
 uint64_t thread_idle_ticks(void);
 
 /* Let the other ready threads run first. */
@@ -111,7 +119,9 @@ bool wait_queue_sleep_until_interruptible(struct wait_queue *queue, struct spinl
  * notice that it is to end. It must not have ended already. */
 void thread_interrupt(struct thread *thread);
 
-/* For the interrupt code: account for a timer tick, and switch threads if one is due.
- * Both must be called with interrupts disabled. */
+/* For the interrupt code: wake the threads whose time has come, which one CPU has to do at every
+ * timer tick; account for a tick on this CPU; and switch threads if that is due on it. All must be
+ * called with interrupts disabled. */
+void sched_wake_due(void);
 void sched_tick(void);
 void sched_preempt(void);

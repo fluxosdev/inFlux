@@ -3,6 +3,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/fpu.h"
 #include "arch/x86_64/gdt.h"
+#include "arch/x86_64/smp.h"
 #include "lib/kprintf.h"
 
 #define CPUID_EXTENDED_FEATURES 7
@@ -10,12 +11,11 @@
 #define CPUID_EBX_SMAP (1u << 20)
 
 /* usermode.asm */
-extern uint64_t syscall_stack;
 void syscall_entry(void);
 
 void syscall_set_kernel_stack(uint64_t top)
 {
-    syscall_stack = top;
+    this_cpu()->kernel_stack = top;
 }
 
 void usermode_init(void)
@@ -45,6 +45,8 @@ void usermode_init(void)
         cr4 |= CR4_SMAP;
     write_cr4(cr4);
 
+    if (this_cpu()->number > 0) /* they are all the same */
+        return;
     kprintf("usermode: system calls ready, SMEP %s, SMAP %s\n",
             cr4 & CR4_SMEP ? "on" : "unavailable", cr4 & CR4_SMAP ? "on" : "unavailable");
 }

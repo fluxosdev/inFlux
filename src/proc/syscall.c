@@ -12,6 +12,7 @@
 #include "abi/terminal.h"
 #include "abi/time.h"
 #include "arch/x86_64/power.h"
+#include "arch/x86_64/smp.h"
 #include "arch/x86_64/timer.h"
 #include "arch/x86_64/usermode.h"
 #include "drivers/ata.h"
@@ -1134,6 +1135,7 @@ static int64_t sys_system_info(uint64_t user_info)
     struct system_info info = {
         .uptime = timer_ticks() * 1000 / TIMER_HZ,
         .idle_time = thread_idle_ticks() * 1000 / TIMER_HZ,
+        .processors = smp_cpu_count(),
         .total_memory = pmm_total_frames() * PAGE_SIZE,
         .free_memory = pmm_free_frames() * PAGE_SIZE,
     };

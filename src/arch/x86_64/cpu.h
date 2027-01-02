@@ -26,6 +26,8 @@
 #define MSR_STAR   0xC0000081u /* SYSCALL/SYSRET segment selectors */
 #define MSR_LSTAR  0xC0000082u /* SYSCALL entry point */
 #define MSR_SFMASK 0xC0000084u /* RFLAGS bits that SYSCALL clears */
+#define MSR_GS_BASE        0xC0000101u
+#define MSR_KERNEL_GS_BASE 0xC0000102u /* what SWAPGS exchanges the one above with */
 #define EFER_SCE (1ull << 0) /* enables SYSCALL */
 #define EFER_NXE (1ull << 11)
 

@@ -399,7 +399,11 @@ static bool start_controller(struct controller *controller)
 {
     volatile struct registers *registers = controller->registers;
     const struct queue *admin = &controller->admin;
-    controller->works = false; /* so the interrupt handler leaves the queues alone */
+    /* The interrupt handler leaves the queues alone after this. The lock is for the case that it is
+     * just using them on another CPU. */
+    uint64_t flags = spin_lock(&controller->lock);
+    controller->works = false;
+    spin_unlock(&controller->lock, flags);
     if (!switch_controller(controller, false))
         return false;
     empty_queue(&controller->admin);
@@ -417,7 +421,7 @@ static bool start_controller(struct controller *controller)
     else
         registers->interrupt_mask_set = ALL_INTERRUPTS;
 
-    uint64_t flags = spin_lock(&controller->lock);
+    flags = spin_lock(&controller->lock);
     controller->works = true;
     spin_unlock(&controller->lock, flags);
     if (!create_io_queue(controller))

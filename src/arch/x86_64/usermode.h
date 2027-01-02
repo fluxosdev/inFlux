@@ -9,10 +9,10 @@ struct syscall_frame {
     uint64_t rip, rflags, rsp;
 };
 
-/* Set up the CPU for user mode and system calls. */
+/* Set up the running CPU for user mode and system calls. */
 void usermode_init(void);
 
-/* Set the stack that system calls run on. */
+/* Set the stack that system calls run on, on this CPU. Interrupts must be disabled. */
 void syscall_set_kernel_stack(uint64_t top);
 
 /* Start running in ring 3, with all general-purpose registers cleared. */

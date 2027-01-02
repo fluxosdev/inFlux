@@ -146,6 +146,9 @@ struct card {
     uint8_t next_page; /* of the ring, to be read next */
 };
 
+/* Held while a card shows its other bank of registers, which the interrupt handler cannot use. */
+static struct spinlock bank_lock;
+
 static struct card *cards[MAX_CARDS];
 static unsigned card_count;
 
@@ -167,15 +170,14 @@ static void write_pair(const struct card *card, unsigned number, unsigned value)
     write_register(card, number + 1, (uint8_t)(value >> 8));
 }
 
-/* The page that the chip fills next. The interrupt handler needs bank 0, so it must not run
- * meanwhile. */
+/* The page that the chip fills next. */
 static uint8_t read_current_page(const struct card *card)
 {
-    uint64_t flags = interrupts_save();
+    uint64_t flags = spin_lock(&bank_lock);
     write_register(card, REGISTER_COMMAND, COMMAND_BANK_1 | COMMAND_NO_DMA | COMMAND_START);
     uint8_t page = read_register(card, REGISTER_CURRENT);
     write_register(card, REGISTER_COMMAND, COMMAND_NO_DMA | COMMAND_START);
-    interrupts_restore(flags);
+    spin_unlock(&bank_lock, flags);
     return page;
 }
 
@@ -261,7 +263,7 @@ static bool reset(const struct card *card)
 /* Set everything up, with an empty ring. The chip does not receive anything yet. */
 static void set_up(struct card *card)
 {
-    uint64_t flags = interrupts_save();
+    uint64_t flags = spin_lock(&bank_lock);
     write_register(card, REGISTER_COMMAND, COMMAND_NO_DMA | COMMAND_STOP);
     write_register(card, REGISTER_DATA_MODE,
                    DATA_MODE_16_BITS | DATA_MODE_NORMAL | DATA_MODE_FIFO);
@@ -285,7 +287,7 @@ static void set_up(struct card *card)
 
     write_register(card, REGISTER_COMMAND, COMMAND_NO_DMA | COMMAND_START);
     write_register(card, REGISTER_SEND_MODE, SEND_NORMAL);
-    interrupts_restore(flags);
+    spin_unlock(&bank_lock, flags);
 }
 
 static void start_receiving(struct card *card)
@@ -413,10 +415,13 @@ static void receive(struct interface *interface)
 static void on_interrupt(void)
 {
     for (unsigned i = 0; i < card_count; i++) {
-        if (!(read_register(cards[i], REGISTER_INTERRUPTS) & INTERRUPTS_WANTED))
-            continue;
-        write_register(cards[i], REGISTER_MASK, 0);
-        net_wake();
+        spin_acquire(&bank_lock);
+        bool happened = read_register(cards[i], REGISTER_INTERRUPTS) & INTERRUPTS_WANTED;
+        if (happened)
+            write_register(cards[i], REGISTER_MASK, 0);
+        spin_release(&bank_lock);
+        if (happened)
+            net_wake();
     }
 }
 

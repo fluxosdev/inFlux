@@ -10,8 +10,9 @@
 #   make distclean  also remove the downloaded Limine files
 #
 # Overridable: CROSS_COMPILE=x86_64-elf-  QEMU_EXTRA="-accel kvm"  OVMF=<path>  DISK=<path>
-#              MACHINE=q35 (SATA instead of IDE)  USB=<path> (a USB stick)
-#              NVME=<path> (an NVMe disk)  NIC=<what follows -nic in QEMU>, such as none
+#              CPUS=<number of processors>  MACHINE=q35 (SATA instead of IDE)
+#              USB=<path> (a USB stick)  NVME=<path> (an NVMe disk)
+#              NIC=<what follows -nic in QEMU>, such as none
 #              SOUND=<what follows -audiodev in QEMU, but no id>, such as none
 
 .SUFFIXES:
@@ -32,6 +33,7 @@ QEMU    := qemu-system-x86_64
 OVMF    ?= /usr/share/ovmf/OVMF.fd
 DISK    ?= disk.img
 MACHINE ?= pc
+CPUS    ?= 2
 USB     ?=
 NVME    ?=
 NIC     ?= user,model=ne2k_pci
@@ -152,7 +154,7 @@ LDFLAGS   := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 --build-id=
 # The tablet is a mouse that knows where it is, so the pointer can leave the window of QEMU. The
 # network card is an NE2000, behind a router that QEMU simulates, so no rights are needed for it.
 # There is a sound card as well, and unless told otherwise, QEMU finds out by itself how to play that.
-QEMUFLAGS := -M $(MACHINE) -m 256M -serial stdio \
+QEMUFLAGS := -M $(MACHINE) -smp $(CPUS) -m 256M -serial stdio \
 	-drive file=$(DISK),format=raw,if=ide,index=0,media=disk -rtc base=localtime \
 	-device qemu-xhci -device usb-tablet -nic $(NIC) -device intel-hda
 ifeq ($(SOUND),)

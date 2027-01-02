@@ -779,6 +779,7 @@ static void test_process_info(void)
     CHECK(system_info(&after) == 0 && after.uptime >= before.uptime + 250);
     CHECK(after.idle_time >= before.idle_time);
     CHECK(after.idle_time - before.idle_time < after.uptime - before.uptime);
+    CHECK(after.processors >= 1 && after.processors == before.processors);
     CHECK(after.total_memory == before.total_memory && after.free_memory < after.total_memory);
 
     /* Only one of the group is killed. */

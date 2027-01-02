@@ -55,7 +55,11 @@ void idt_init(void)
             .offset_high = stub >> 32,
         };
     }
+    idt_load();
+}
 
+void idt_load(void)
+{
     struct idt_pointer pointer = {
         .limit = sizeof(idt) - 1,
         .base = (uint64_t)idt,

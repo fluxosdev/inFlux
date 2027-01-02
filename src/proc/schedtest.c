@@ -4,12 +4,15 @@
 #include <stdint.h>
 
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/smp.h"
 #include "arch/x86_64/timer.h"
 #include "kernel/panic.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "mm/heap.h"
+#include "mm/memory.h"
 #include "mm/pmm.h"
+#include "mm/vmm.h"
 #include "proc/spinlock.h"
 #include "proc/thread.h"
 
@@ -152,6 +155,96 @@ static void test_spinlock(void)
     kprintf("schedtest: spinlock ok, %lu increments\n", counter);
 }
 
+/* --- Several CPUs -------------------------------------------------------------- */
+
+#define MEETING_ROUNDS 200
+#define FLUSH_ROUNDS   2000
+#define CPU_TIMEOUT    (5 * TIMER_HZ)
+
+static unsigned meeting; /* goes up by one whenever a thread gets to the next meeting */
+
+/* All have to be there before anybody may go on. As interrupts are disabled, none of the threads can
+ * make room for another one meanwhile, so each needs a CPU of its own. */
+static void meeting_worker(void *argument)
+{
+    (void)argument;
+    unsigned count = smp_cpu_count();
+    for (unsigned round = 1; round <= MEETING_ROUNDS; round++) {
+        uint64_t flags = interrupts_save();
+        __atomic_add_fetch(&meeting, 1, __ATOMIC_ACQ_REL);
+        while (__atomic_load_n(&meeting, __ATOMIC_ACQUIRE) < round * count) {
+            smp_poll();
+            cpu_relax();
+        }
+        interrupts_restore(flags);
+    }
+    worker_done();
+}
+
+/* What main and the other thread tell each other: which round is to be read, or has been. */
+static volatile uint64_t *flush_page;
+static uint64_t flush_asked, flush_answered, flush_wrong;
+
+/* Read the page again and again with interrupts disabled, so that this CPU never switches threads
+ * and has no other reason to forget where the page was. */
+static void flush_worker(void *argument)
+{
+    (void)argument;
+    uint64_t flags = interrupts_save();
+    for (uint64_t round = 1; round <= FLUSH_ROUNDS; round++) {
+        while (__atomic_load_n(&flush_asked, __ATOMIC_ACQUIRE) < round) {
+            smp_poll();
+            cpu_relax();
+        }
+        flush_wrong += *flush_page != round;
+        __atomic_store_n(&flush_answered, round, __ATOMIC_RELEASE);
+    }
+    interrupts_restore(flags);
+    worker_done();
+}
+
+static void test_flushing(void)
+{
+    /* The slot of a stack that is not used, as there are not that many threads. */
+    uint64_t page = KERNEL_STACKS_BASE + KERNEL_STACKS_SIZE - PAGE_SIZE;
+    flush_page = (volatile uint64_t *)page;
+    flush_asked = flush_answered = flush_wrong = 0;
+    start_workers(flush_worker, 1);
+    uint64_t kept = 0;
+    for (uint64_t round = 1; round <= FLUSH_ROUNDS; round++) {
+        CHECK(vmm_alloc(&kernel_space, page, PAGE_SIZE, PAGE_WRITE | PAGE_NOEXEC));
+        if (kept)
+            pmm_free(kept);
+        *flush_page = round;
+        __atomic_store_n(&flush_asked, round, __ATOMIC_RELEASE);
+        uint64_t deadline = timer_ticks() + CPU_TIMEOUT;
+        while (__atomic_load_n(&flush_answered, __ATOMIC_ACQUIRE) < round)
+            CHECK(timer_ticks() < deadline);
+        vmm_free(&kernel_space, page, PAGE_SIZE);
+        /* Take the frame, which still has the old number in it, so that the next one differs. */
+        kept = pmm_alloc();
+        CHECK(kept);
+    }
+    pmm_free(kept);
+    wait_for_workers();
+    CHECK(flush_wrong == 0);
+}
+
+static void test_cpus(void)
+{
+    unsigned count = smp_cpu_count();
+    if (count == 1) {
+        kprintf("schedtest: only one CPU\n");
+        return;
+    }
+    meeting = 0;
+    start_workers(meeting_worker, (int)count);
+    wait_for_workers();
+    CHECK(meeting == MEETING_ROUNDS * count);
+    test_flushing();
+    kprintf("schedtest: %u CPUs ok\n", count);
+}
+
 /* --- Concurrent heap use ------------------------------------------------------ */
 
 #define HEAP_SLOTS     16
@@ -272,6 +365,7 @@ void schedtest_run(const char *cmdline)
     test_preemption();
     test_registers();
     test_spinlock();
+    test_cpus();
     test_heap();
     test_sleep();
     test_lifecycle(threads_before);

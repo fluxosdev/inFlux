@@ -25,7 +25,38 @@ isr_stub_%1:
     %assign vector vector + 1
 %endrep
 
+; If the program was interrupted, GS still has its value. With the kernel it is the right one
+; already, except in the few instructions at the start and end of a system call. Only what cannot
+; be disabled can strike there.
+%define MSR_GS_BASE 0xC0000101
+
 isr_common:
+    test byte [rsp + 24], 3     ; CS, above the vector, error code and RIP
+    jz .from_kernel
+    swapgs
+    jmp .save
+.from_kernel:
+    cmp qword [rsp], 2          ; NMI
+    je .check_gs
+    cmp qword [rsp], 8          ; double fault
+    je .check_gs
+    cmp qword [rsp], 18         ; machine check
+    jne .save
+.check_gs:
+    push rax
+    push rcx
+    push rdx
+    mov ecx, MSR_GS_BASE
+    rdmsr
+    test edx, edx               ; the kernel is in the upper half, so its addresses are negative
+    js .gs_checked
+    swapgs                      ; these three end in a panic, so this is never undone
+.gs_checked:
+    pop rdx
+    pop rcx
+    pop rax
+
+.save:
     push rax
     push rbx
     push rcx
@@ -68,6 +99,10 @@ isr_common:
     pop rbx
     pop rax
     add rsp, 16                 ; vector and error code
+    test byte [rsp + 8], 3      ; CS; interrupts are off
+    jz .return
+    swapgs
+.return:
     iretq
 
 section .rodata

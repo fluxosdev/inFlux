@@ -3,12 +3,15 @@
 #include <stddef.h>
 
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/smp.h"
 #include "kernel/boot.h"
 #include "kernel/panic.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "mm/memory.h"
 #include "mm/pmm.h"
+
+#define UNMAP_BATCH 16 /* pages */
 
 struct address_space kernel_space;
 
@@ -162,9 +165,22 @@ bool vmm_alloc(struct address_space *space, uint64_t virt, uint64_t size, unsign
 
 void vmm_free(struct address_space *space, uint64_t virt, uint64_t size)
 {
-    for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE) {
-        pmm_free(unmap_page(space, virt + offset));
-        __atomic_sub_fetch(&space->pages, 1, __ATOMIC_RELAXED);
+    while (size > 0) {
+        uint64_t frames[UNMAP_BATCH];
+        size_t count = 0;
+        for (; count < UNMAP_BATCH && size > 0; count++) {
+            frames[count] = unmap_page(space, virt);
+            virt += PAGE_SIZE;
+            size -= PAGE_SIZE;
+        }
+        /* Other CPUs can still know where the kernel's pages were, and so can this one, if the
+         * thread was on another one before. Those of a process are only used by its one thread, and
+         * a CPU forgets them when it switches to another thread. */
+        if (space == &kernel_space)
+            smp_flush_tlbs();
+        for (size_t i = 0; i < count; i++)
+            pmm_free(frames[i]);
+        __atomic_sub_fetch(&space->pages, count, __ATOMIC_RELAXED);
     }
 }
 

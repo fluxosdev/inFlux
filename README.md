@@ -45,7 +45,8 @@ commands. The terminal that you started QEMU from only shows the messages of the
 | Command | What it does |
 | --- | --- |
 | `make` | build the bootable image, `build/influx.iso` |
-| `make run` | boot it in QEMU |
+| `make run` | boot it in QEMU, on a computer with two processors |
+| `make run CPUS=4` | the same with another number of processors |
 | `make run QEMU_EXTRA="-accel kvm"` | the same, but faster, if your computer supports KVM |
 | `make run MACHINE=q35` | the same on a computer with SATA instead of IDE |
 | `make run NVME=nvme.img` | the same with an NVMe disk as well |
@@ -213,11 +214,12 @@ If inFlux is [installed](#installing), it keeps the settings for the display and
 otherwise they are only valid until the next restart.
 
 **The task manager**, in the menu of the dock, lists all processes, with the time of the processor
-and the memory that they use, and shows both for the whole computer. A click on the title of a
-column sorts by it, and another one the other way round. *End Task*, the Delete key or the right
-mouse button end the selected process, after a question. Every window belongs to a process of its
-own, so this also gets rid of a window whose program hangs. Changes in it that are not saved are
-lost. The desktop itself and `init`, which starts it, cannot be ended here.
+and the memory that they use, and shows both for the whole computer. With several processors, 100%
+means that all of them are busy. A click on the title of a column sorts by it, and another one the
+other way round. *End Task*, the Delete key or the right mouse button end the selected process,
+after a question. Every window belongs to a process of its own, so this also gets rid of a window
+whose program hangs. Changes in it that are not saved are lost. The desktop itself and `init`, which
+starts it, cannot be ended here.
 
 **Gears**, in the menu of the dock, shows three gears that turn each other, drawn with
 [OpenGL](#graphics). The mouse or the arrow keys turn the view, and the space bar stops them. The
@@ -477,6 +479,8 @@ These commands show whether it works:
 - Manages memory with a bitmap of page frames, 4-level page tables and a heap (`kmalloc`,
   `kfree`)
 - Switches between threads every 10 ms, round-robin, and has spinlocks, mutexes and wait queues
+- Uses up to 64 processors or cores at the same time. All take the next thread from the same queue.
+  The first one handles the interrupts of all devices
 - Shows registers and a backtrace when it crashes
 
 **Programs and files**
@@ -573,7 +577,6 @@ These commands show whether it works:
   directories
 
 **Not there (yet)**
-- More than one processor
 - IPv6, Wi-Fi, and other network cards
 - Older encryption than TLS 1.3, which some servers still need, and encryption for servers in inFlux
 - JavaScript modules, requests to servers by scripts (`fetch`), `<canvas>`, SVG drawings that move,

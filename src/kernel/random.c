@@ -104,7 +104,7 @@ static uint64_t ask_generator(void)
     return valid ? value : 0;
 }
 
-/* Needs the lock, or disabled interrupts. */
+/* Needs the lock. */
 static void add_to_pool(uint64_t value)
 {
     pool[3] ^= value;
@@ -114,7 +114,9 @@ static void add_to_pool(uint64_t value)
 
 void random_add_time(void)
 {
+    spin_acquire(&lock);
     add_to_pool(read_tsc());
+    spin_release(&lock);
 }
 
 void random_bytes(void *buffer, size_t size)

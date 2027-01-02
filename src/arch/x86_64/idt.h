@@ -19,6 +19,14 @@ enum exception_vector {
     VECTOR_EXCEPTION_COUNT = 32,
 };
 
+/* Interrupts from the local APIC (lapic.h): those that other CPUs send, and one without meaning. */
+enum apic_vector {
+    VECTOR_TICK = 0xF0,
+    VECTOR_RESCHEDULE,
+    VECTOR_FLUSH,
+    VECTOR_SPURIOUS = 0xFF,
+};
+
 /* CPU state at the point of interruption, in the order isr.asm pushes it. */
 struct interrupt_frame {
     uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
@@ -37,6 +45,9 @@ static inline bool from_user_mode(const struct interrupt_frame *frame)
 typedef void (*interrupt_handler_t)(struct interrupt_frame *frame);
 
 void idt_init(void);
+
+/* All CPUs share the table, but each has to load it. idt_init() does that for the first one. */
+void idt_load(void);
 
 /* Route a vector to `handler`. Without one, an exception in user mode kills the
  * process, and everything else panics. */

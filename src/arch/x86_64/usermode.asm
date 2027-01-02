@@ -7,26 +7,22 @@ default rel
 
 extern syscall_dispatch
 
-section .bss
-align 8
-global syscall_stack
-syscall_stack:                  ; top of the running thread's kernel stack
-    resq 1
-user_rsp:                       ; only used while interrupts are disabled
-    resq 1
+; In struct cpu (smp.h), where GS leads to after SWAPGS.
+%define KERNEL_STACK gs:8       ; top of the running thread's kernel stack
+%define USER_RSP     gs:16      ; only used while interrupts are disabled
 
 section .text
 
 ; Where SYSCALL lands. The CPU has saved RIP in RCX and RFLAGS in R11 and disabled
-; interrupts, but RSP is still the program's. With a single CPU, plain variables are enough
-; to find the kernel stack.
+; interrupts, but RSP and GS are still the program's.
 global syscall_entry
 syscall_entry:
-    mov [user_rsp], rsp
-    mov rsp, [syscall_stack]
+    swapgs
+    mov [USER_RSP], rsp
+    mov rsp, [KERNEL_STACK]
 
     ; struct syscall_frame, ten quadwords, which keeps the stack aligned to 16.
-    push qword [user_rsp]
+    push qword [USER_RSP]
     push r11
     push rcx
     push rax
@@ -53,6 +49,7 @@ syscall_entry:
     pop rcx
     pop r11
     pop rsp
+    swapgs
     o64 sysret
 
 ; void enter_user_mode(uint64_t rip, uint64_t rsp)
@@ -80,6 +77,7 @@ enter_user_mode:
     xor r13d, r13d
     xor r14d, r14d
     xor r15d, r15d
+    swapgs
     iretq
 
 section .note.GNU-stack noalloc noexec nowrite progbits

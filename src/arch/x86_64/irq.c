@@ -5,6 +5,8 @@
 
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/idt.h"
+#include "arch/x86_64/lapic.h"
+#include "arch/x86_64/smp.h"
 #include "kernel/panic.h"
 #include "kernel/random.h"
 #include "lib/kprintf.h"
@@ -81,9 +83,14 @@ static void on_interrupt(struct interrupt_frame *frame)
 
 void irq_init(void)
 {
-    /* PIC interrupts pass through the CPU's local APIC, and the bootloader leaves that
-     * input masked. With the local APIC off, the PICs are wired directly to the CPU. */
-    wrmsr(MSR_APIC_BASE, rdmsr(MSR_APIC_BASE) & ~(APIC_BASE_ENABLE | APIC_BASE_X2APIC));
+    /* PIC interrupts pass through the local APIC of the first CPU, and the bootloader leaves that
+     * input masked. Several CPUs need theirs for each other, but a single one can have it off, and
+     * then the PICs are wired directly to the CPU. */
+    if (smp_cpu_count() > 1)
+        lapic_init(true);
+    else
+        wrmsr(MSR_APIC_BASE,
+              rdmsr(MSR_APIC_BASE) & ~(APIC_BASE_ENABLE | APIC_BASE_X2APIC));
 
     pic_write(PIC1_COMMAND, ICW1_INIT_WITH_ICW4);
     pic_write(PIC2_COMMAND, ICW1_INIT_WITH_ICW4);

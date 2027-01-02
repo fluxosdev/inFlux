@@ -9,7 +9,7 @@
 struct boot_info;
 
 struct address_space {
-    uint64_t root; /* physical address of the top-level page table */
+    uint64_t root; /* physical address of the top-level page table; must come first */
     struct spinlock lock; /* protects the page tables */
     uint64_t pages; /* how many vmm_alloc() has mapped in it */
 };

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /*
- * Mutual exclusion between threads and interrupt handlers. A lock is only ever held
+ * Mutual exclusion between CPUs, threads and interrupt handlers. A lock is only ever held
  * with interrupts disabled: otherwise an interrupt handler, or a thread scheduled by
  * the timer, could wait forever for the code it interrupted.
  *

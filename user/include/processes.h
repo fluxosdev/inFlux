@@ -17,7 +17,7 @@ enum process_column {
 
 struct process_row {
     struct process_info info;
-    int cpu; /* what it has used of the processor lately, in tenths of a percent */
+    int cpu; /* what it has used of all processors together lately, in tenths of a percent */
 };
 
 /* Starts with zeros. */
