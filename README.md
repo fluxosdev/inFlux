@@ -489,8 +489,8 @@ what looks different inside of them. The result is the same as without a card. I
 processor draws the whole desktop until the next restart.
 
 > [!NOTE]
-> On a real HD 4850, all 22 pictures of `gltest` are right. The other cards with this chip have not
-> been tried. Drawing the desktop with the card has only been tested with a simulated one so far.
+> On a real HD 4850, all 22 pictures of `gltest` are right, and it draws the desktop. The other cards
+> with this chip have not been tried.
 
 These commands show whether it works:
 
