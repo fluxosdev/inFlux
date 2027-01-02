@@ -2,6 +2,7 @@
 
 #include "abi/errno.h"
 #include "arch/x86_64/timer.h"
+#include "drivers/gpu.h"
 #include "drivers/input.h"
 #include "drivers/screen.h"
 #include "fs/channel.h"
@@ -105,6 +106,7 @@ int display_get_event(struct event *event, uint64_t tick)
 static void display_release(struct inode *inode)
 {
     (void)inode;
+    gpu_finish(); /* or it could still draw over the text */
     screen_give_back();
     struct file *unused[MAX_CONNECTIONS]; /* the next program can already get new ones */
     uint64_t flags = spin_lock(&lock);

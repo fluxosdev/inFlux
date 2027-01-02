@@ -394,6 +394,16 @@ void screen_find_memory(uint64_t *address, uint64_t *size)
     *size = memory_size;
 }
 
+bool screen_get_picture(struct screen_picture *picture)
+{
+    mutex_lock(&drawing_mutex);
+    /* In another resolution, the picture belongs to the driver for that. */
+    bool is_there = framebuffer && same_format && framebuffer == first.framebuffer;
+    *picture = (struct screen_picture){ memory_address, pitch, width, height };
+    mutex_unlock(&drawing_mutex);
+    return is_there;
+}
+
 void screen_take(void)
 {
     mutex_lock(&drawing_mutex);

@@ -6,7 +6,7 @@
  * The desktop: it has the screen, with the frames of the windows, a dock, a clock and menus. What
  * is in the windows comes from other programs, see programs.c. It keeps a picture of the whole
  * screen in memory. What has changed is drawn again there, from the bottom to the top, and then
- * copied to the screen.
+ * copied to the screen. A graphics card can do that instead, see layers.c.
  */
 
 /* --- screen.c -------------------------------------------------------------- */
@@ -33,20 +33,61 @@ void screen_get_pointer(int *x, int *y);
 /* Let the functions of the library draw on the screen, as they usually do here. */
 void draw_on_screen(void);
 
-/* Say that a part of the screen has to be drawn again. */
+/* Say that a part of the screen has to be drawn again. If something looks different there, and not
+ * just has another place, this is not enough; see layer_changed(). */
 void draw_later(struct area area);
 
-/* The same if the picture is still right, but something else has been drawn over it. */
-void show_later(struct area area);
+/* The same if the picture is still right, but something is drawn over it there, or was. */
+void cover_later(struct area area);
 
-/* Do both. `draw` is called for each part. `cover` is called just before the picture is shown, to
- * draw something over it, and `uncover` has to undo that. */
-void draw_now(void (*draw)(struct area area), void (*cover)(void), void (*uncover)(void));
+/* How to draw everything. */
+struct painter {
+    void (*draw)(struct area area); /* called for each part */
+    /* Called just before the picture is shown, to draw something over it, and to undo that. */
+    void (*cover)(void);
+    void (*uncover)(void);
+    /* This does the same as all of these with a graphics card: it calls layer_show() for everything,
+     * from the bottom to the top. */
+    void (*show_layers)(void);
+};
+
+void draw_now(const struct painter *painter);
 
 /* Get the pixels of a part of the picture, which can be up to the edges of the screen or beyond, or
  * put them back there. */
 void picture_save(struct area area, uint32_t *pixels);
 void picture_restore(struct area area, uint32_t *pixels);
+
+/* --- layers.c -------------------------------------------------------------- */
+
+/* Whether a graphics card draws the screen. If not, there is nothing to do for the functions for
+ * single layers, except that layer_changed() also is a draw_later(). */
+bool layers_are_used(void);
+
+/* Get ready to draw with this resolution and scale, if there is a card for that, and draw all layers
+ * again. The pixels are those of the picture, which the processor does not need then. Returns whether
+ * there is one. */
+bool layers_configure(const struct display_mode *mode, uint32_t *picture, int scale);
+
+/* The card does not work, so do without it from now on. */
+void layers_stop(void);
+
+/* A part of a layer looks different now. Both areas are on the screen. */
+void layer_changed(struct screen_layer *layer, struct area place, struct area area);
+
+/* It is not on the screen any more. */
+void layer_free(struct screen_layer *layer);
+
+/* Put layers together in these parts of the screen, and then show some parts of it. That includes
+ * those that were drawn, and maybe more, as with `is_smooth` a pixel also depends on those around it.
+ * Returns false if the card does not work. */
+void layers_begin(const struct area_list *areas);
+bool layers_end(const struct display_area areas[], int count, bool is_smooth);
+
+/* Between these: put a layer on top of the others. `draw` is called for what has changed, to draw
+ * that on the screen, but only goes to the layer. */
+void layer_show(struct screen_layer *layer, struct area place,
+                void (*draw)(const void *what, struct area area), const void *what);
 
 /* --- wallpaper.c ----------------------------------------------------------- */
 
@@ -60,6 +101,7 @@ void wallpaper_read(void);
 
 /* Draw what is behind all windows: the wallpaper or the colour. */
 void wallpaper_draw(struct area area);
+void wallpaper_show(void); /* with layer_show(), like those below */
 
 /* --- picture.c ------------------------------------------------------------- */
 
@@ -80,6 +122,7 @@ int configure(const struct display_preferences *preferences);
 struct area window_content(const struct window *window);
 
 void windows_draw(struct area area);
+void windows_show(void);
 
 /* Those that are minimized, in the order in which they have been. Each is followed by the one that is
  * `below`. */
@@ -117,6 +160,7 @@ void menu_close(void);
 bool menu_is_open(void);
 
 void menu_draw(struct area area);
+void menu_show(void);
 void menu_key(const struct key *key);
 
 /* Returns false if this is a click beside the menu, which has closed it. */
@@ -135,6 +179,10 @@ void draw_tile(int width, int height, bool down);
 /* Where it is on the screen. Windows can be there too, but below it. */
 struct area dock_area(void);
 void dock_draw(struct area area);
+void dock_show(void);
+
+/* A part of it looks different. */
+void dock_changed(struct area area);
 
 /* Returns false if the pointer is somewhere else. */
 bool dock_pointer(const struct pointer *pointer);
@@ -154,6 +202,7 @@ void dock_update(void);
 /* Where it is on the screen. Like the dock, it is above all windows. */
 struct area clock_area(void);
 void clock_draw(struct area area);
+void clock_show(void);
 
 /* Look at the time, and draw the clock again if that has changed. */
 void clock_update(void);

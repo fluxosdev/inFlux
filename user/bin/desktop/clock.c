@@ -22,6 +22,7 @@
 #define SPACE        3 /* between digits, and around the colon */
 
 static struct date_time shown;
+static struct screen_layer layer;
 
 struct area clock_area(void)
 {
@@ -38,7 +39,7 @@ void clock_update(void)
         now.month == shown.month && now.year == shown.year)
         return; /* the seconds are not shown */
     shown = now;
-    draw_later(clock_area());
+    layer_changed(&layer, clock_area(), clock_area());
 }
 
 /* Seven strokes, as in a display with liquid crystals. */
@@ -96,4 +97,15 @@ void clock_draw(struct area area)
     size_t length = strlen(date);
     draw_text(&font_regular, (TILE_WIDTH - text_width(&font_regular, date, length)) / 2, DATE_Y,
               date, length, COLOUR_TEXT);
+}
+
+static void draw_layer(const void *unused, struct area area)
+{
+    (void)unused;
+    clock_draw(area);
+}
+
+void clock_show(void)
+{
+    layer_show(&layer, clock_area(), draw_layer, NULL);
 }

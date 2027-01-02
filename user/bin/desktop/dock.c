@@ -143,6 +143,24 @@ void dock_draw(struct area area)
     }
 }
 
+static struct screen_layer layer;
+
+static void draw_layer(const void *unused, struct area area)
+{
+    (void)unused;
+    dock_draw(area);
+}
+
+void dock_show(void)
+{
+    layer_show(&layer, dock_area(), draw_layer, NULL);
+}
+
+void dock_changed(struct area area)
+{
+    layer_changed(&layer, dock_area(), area);
+}
+
 bool dock_is_used(void)
 {
     return held != NO_TILE;
@@ -151,7 +169,7 @@ bool dock_is_used(void)
 /* Everything up to the clock, as the other windows can get another place or size. */
 static void draw_all_later(void)
 {
-    draw_later((struct area){ 0, screen_height - TILE_SIZE, screen_width, TILE_SIZE });
+    dock_changed((struct area){ 0, screen_height - TILE_SIZE, screen_width, TILE_SIZE });
 }
 
 void dock_window_added(void)
@@ -174,7 +192,7 @@ void dock_update(void)
     struct window *window = windows_minimized();
     for (int i = TILE_COUNT; window; i++, window = window->below) {
         if (window->is_outdated)
-            draw_later(area_of(i));
+            dock_changed(area_of(i));
         window->is_outdated = false;
     }
 }
@@ -195,7 +213,7 @@ static void press(int tile)
     }
     held = tile;
     pressed = true;
-    draw_later(area_of(tile));
+    dock_changed(area_of(tile));
 }
 
 bool dock_pointer(const struct pointer *pointer)
@@ -213,7 +231,7 @@ bool dock_pointer(const struct pointer *pointer)
 
     bool inside = held != GONE_TILE && area_contains(area_of(held), pointer->x, pointer->y);
     if (inside != pressed && held != GONE_TILE)
-        draw_later(area_of(held));
+        dock_changed(area_of(held));
     pressed = inside;
     if (pointer->action == POINTER_RELEASED && pointer->button == BUTTON_LEFT) {
         int tile = held;
@@ -221,7 +239,7 @@ bool dock_pointer(const struct pointer *pointer)
         pressed = false;
         if (tile == GONE_TILE)
             return true;
-        draw_later(area_of(tile));
+        dock_changed(area_of(tile));
         if (inside && tile < TILE_COUNT)
             tiles[tile].action(NULL);
         else if (inside)

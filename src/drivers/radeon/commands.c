@@ -128,6 +128,12 @@ bool radeon_wait(struct radeon *card, uint32_t number)
     return card->state == RADEON_RUNNING;
 }
 
+bool radeon_is_busy(const struct radeon *card)
+{
+    return card->state == RADEON_RUNNING &&
+           finished_number(card) != __atomic_load_n(&card->last_number, __ATOMIC_RELAXED);
+}
+
 static uint32_t free_words(const struct radeon *card)
 {
     return (radeon_read(card, CP_RB_RPTR) - card->write_index - 1) % RING_WORDS;
@@ -168,30 +174,82 @@ uint32_t radeon_submit(struct radeon *card)
 
 /* --- Copying --------------------------------------------------------------- */
 
-#define MAX_COPY 0x1FFF00u /* bytes at once */
+#define MAX_COPY   0x1FFF00u /* bytes at once */
+#define COPY_WORDS 6         /* for that */
+#define END_WORDS  8         /* after the last one */
+#define ROW_BATCH  64        /* rows to make room for at once, as asking the card takes time */
 
-bool radeon_copy(struct radeon *card, uint64_t target, uint64_t source, uint32_t size)
+/* The programs of the card must not see what was in memory before. */
+static void emit_invalidation(struct radeon *card)
 {
-    if (!radeon_reserve(card, 32 + 6 * (size / MAX_COPY + 1)))
-        return false;
+    RADEON_EMIT(card, PACKET_SURFACE_SYNC,
+                TC_ACTION_ENA | VC_ACTION_ENA | SH_ACTION_ENA | FULL_CACHE_ENA, UINT32_MAX, 0, 10);
+}
+
+void radeon_emit_flush(struct radeon *card)
+{
     /* What has been drawn must have left the caches. */
     RADEON_EMIT(card, PACKET_EVENT_WRITE, EVENT_TYPE(FLUSH_AND_INV_CB_META) | EVENT_INDEX(0));
     RADEON_EMIT(card, PACKET_EVENT_WRITE, EVENT_TYPE(FLUSH_AND_INV_DB_META) | EVENT_INDEX(0));
     RADEON_EMIT(card, PACKET_EVENT_WRITE, EVENT_TYPE(CACHE_FLUSH_AND_INV) | EVENT_INDEX(0));
     RADEON_SET(card, WAIT_UNTIL, WAIT_3D_IDLE | WAIT_3D_IDLECLEAN);
+    emit_invalidation(card);
+}
+
+/* Copy one piece of memory. The last one of several has to be marked. */
+static void emit_copy(struct radeon *card, uint64_t target, uint64_t source, uint32_t size,
+                      bool is_last)
+{
     while (size > 0) {
         uint32_t chunk = size < MAX_COPY ? size : MAX_COPY;
         size -= chunk;
         RADEON_EMIT(card, PACKET_CP_DMA, (uint32_t)source,
-                    (uint32_t)(source >> 32) | (size == 0 ? CP_SYNC : 0), (uint32_t)target,
-                    (uint32_t)(target >> 32), chunk);
+                    (uint32_t)(source >> 32) | (size == 0 && is_last ? CP_SYNC : 0),
+                    (uint32_t)target, (uint32_t)(target >> 32), chunk);
         source += chunk;
         target += chunk;
     }
+}
+
+static void emit_end_of_copy(struct radeon *card)
+{
     RADEON_SET(card, WAIT_UNTIL, WAIT_CP_DMA_IDLE);
-    /* The programs of the card must not see what was there before. */
-    RADEON_EMIT(card, PACKET_SURFACE_SYNC,
-                TC_ACTION_ENA | VC_ACTION_ENA | SH_ACTION_ENA | FULL_CACHE_ENA, UINT32_MAX, 0, 10);
+    emit_invalidation(card);
+}
+
+bool radeon_copy(struct radeon *card, uint64_t target, uint64_t source, uint32_t size)
+{
+    if (!radeon_reserve(card, RADEON_FLUSH_WORDS + COPY_WORDS * (size / MAX_COPY + 1) + END_WORDS))
+        return false;
+    radeon_emit_flush(card);
+    emit_copy(card, target, source, size, true);
+    emit_end_of_copy(card);
+    return true;
+}
+
+bool radeon_copy_rows(struct radeon *card, const struct radeon_rows *parts, unsigned count)
+{
+    if (!radeon_reserve(card, RADEON_FLUSH_WORDS))
+        return false;
+    radeon_emit_flush(card);
+    for (unsigned i = 0; i < count; i++) {
+        struct radeon_rows part = parts[i];
+        if (part.size == part.target_row && part.size == part.source_row &&
+            part.count <= UINT32_MAX / part.size) { /* there is nothing between them */
+            part.size *= part.count;
+            part.count = 1;
+        }
+        for (uint32_t row = 0; row < part.count; row++) {
+            uint32_t rows = part.count < ROW_BATCH ? part.count : ROW_BATCH;
+            if (row % ROW_BATCH == 0 &&
+                !radeon_reserve(card, rows * COPY_WORDS * (part.size / MAX_COPY + 1) + END_WORDS))
+                return false;
+            emit_copy(card, part.target + (uint64_t)row * part.target_row,
+                      part.source + (uint64_t)row * part.source_row, part.size,
+                      i + 1 == count && row + 1 == part.count);
+        }
+    }
+    emit_end_of_copy(card);
     return true;
 }
 

@@ -7,7 +7,8 @@
 /*
  * The programs that the card runs, in its own machine language, which AMD describes in "ATI
  * R700-Family Instruction Set Architecture". There is one for vertices, which only fetches them.
- * For pixels, there is one for every way to combine colour, texture and fog, made here from pieces.
+ * For pixels, there is one for every way to combine colour, texture and fog, made here from pieces,
+ * and another one that softens corners on the way to the screen.
  *
  * A program is a list of steps, 64 bits each. Some of these are clauses, which refer to
  * instructions of one kind that follow after the list. Registers and constants have four
@@ -31,14 +32,23 @@ struct operand {
 
 #define REGISTER(number) (number)
 #define CONSTANT(number) (256u + (number))
+#define SPECIAL_ZERO     248u
+#define SPECIAL_ONE      249u /* as a floating point number */
 
 /* Instructions with two operands, or one. */
 #define OP2_ADD   0x00u
 #define OP2_MUL   0x01u
+#define OP2_FLOOR 0x14u
 #define OP2_MOVE  0x19u
+#define OP2_DOT4  0x50u /* of four components, which takes the whole group */
 #define OP2_RECIPROCAL 0x66u
-/* The only one with three, which multiplies the first two and adds the last one. */
+/* Those with three. The first one multiplies the first two and adds the last one. The other one gives
+ * the second one if the first one is 0, and otherwise the last one. */
 #define OP3_MULTIPLY_ADD 0x10u
+#define OP3_IF_ZERO      0x18u
+
+/* For those with two operands. Without it, only other instructions of the group use the result. */
+#define WRITES_RESULT (1u << 4)
 
 /* The last instruction of a group is marked. */
 #define LAST_IN_GROUP (1u << 31)
@@ -63,9 +73,9 @@ struct program {
     unsigned clause; /* where the current one starts */
 };
 
-static void start_program(struct program *program, uint32_t *words)
+static void start_program(struct program *program, uint32_t *words, uint32_t size)
 {
-    memset(words, 0, PROGRAM_SIZE);
+    memset(words, 0, size);
     *program = (struct program){ .words = words, .end = LIST_WORDS };
 }
 
@@ -118,12 +128,13 @@ static void fetch_vertex(struct program *program, uint32_t target, uint32_t offs
     program->end += 4;
 }
 
-/* The colour of the texture at X and Y of a register. */
-static void sample_texture(struct program *program, uint32_t target, uint32_t place)
+/* The colour of the texture at X and Y of a register, which go from 0 to 1, or count its pixels. */
+static void sample_texture(struct program *program, uint32_t target, uint32_t place,
+                           bool counts_pixels)
 {
     uint32_t *words = &program->words[program->end];
     words[0] = 0x10 | place << 16;
-    words[1] = target | X << 9 | Y << 12 | Z << 15 | W << 18 | 0xFu << 28;
+    words[1] = target | X << 9 | Y << 12 | Z << 15 | W << 18 | (counts_pixels ? 0 : 0xFu << 28);
     words[2] = X << 20 | Y << 23 | (uint32_t)ZERO << 26 | X << 29;
     words[3] = 0;
     program->end += 4;
@@ -159,7 +170,18 @@ static void compute2(struct program *program, uint32_t operation, uint32_t targe
 {
     uint32_t *words = &program->words[program->end];
     words[0] = encode(a) | encode(b) << 13;
-    words[1] = 1u << 4 | operation << 7 | target << 21 | (uint32_t)component << 29 |
+    words[1] = WRITES_RESULT | operation << 7 | target << 21 | (uint32_t)component << 29 |
+               (uint32_t)limited << 31;
+    program->end += 2;
+}
+
+static void compute3(struct program *program, uint32_t operation, uint32_t target,
+                     enum component component, bool limited, struct operand a, struct operand b,
+                     struct operand c)
+{
+    uint32_t *words = &program->words[program->end];
+    words[0] = encode(a) | encode(b) << 13;
+    words[1] = encode(c) | operation << 13 | target << 21 | (uint32_t)component << 29 |
                (uint32_t)limited << 31;
     program->end += 2;
 }
@@ -167,11 +189,7 @@ static void compute2(struct program *program, uint32_t operation, uint32_t targe
 static void multiply_add(struct program *program, uint32_t target, enum component component,
                          struct operand a, struct operand b, struct operand c)
 {
-    uint32_t *words = &program->words[program->end];
-    words[0] = encode(a) | encode(b) << 13;
-    words[1] = encode(c) | OP3_MULTIPLY_ADD << 13 | target << 21 | (uint32_t)component << 29 |
-               1u << 31; /* limited */
-    program->end += 2;
+    compute3(program, OP3_MULTIPLY_ADD, target, component, true, a, b, c);
 }
 
 /* --- The programs ---------------------------------------------------------- */
@@ -179,7 +197,7 @@ static void multiply_add(struct program *program, uint32_t target, enum componen
 static void make_vertex_shader(uint32_t *words)
 {
     struct program program;
-    start_program(&program, words);
+    start_program(&program, words, PROGRAM_SIZE);
     start_fetching(&program);
     fetch_vertex(&program, 1, offsetof(struct gpu_vertex, position));
     fetch_vertex(&program, 2, offsetof(struct gpu_vertex, colour));
@@ -222,7 +240,7 @@ static void read_texture(struct program *program)
     end_arithmetic(program);
 
     start_fetching(program);
-    sample_texture(program, TEXEL, PLACE);
+    sample_texture(program, TEXEL, PLACE, false);
     end_fetching(program, STEP_TEXTURE);
 }
 
@@ -298,7 +316,7 @@ static void make_pixel_shader(uint32_t *words, bool has_texture, enum gpu_combin
                               enum gpu_combination alpha, bool has_fog)
 {
     struct program program;
-    start_program(&program, words);
+    start_program(&program, words, PROGRAM_SIZE);
     if (has_texture)
         read_texture(&program);
     start_arithmetic(&program);
@@ -313,12 +331,175 @@ static void make_pixel_shader(uint32_t *words, bool has_texture, enum gpu_combin
     end_program(&program);
 }
 
+/* --- Softening corners ----------------------------------------------------- */
+
+/*
+ * This does the same as smooth_corners() in user/bin/desktop/screen.c, and has to give the same
+ * colours. Only the upper four bits of each component are compared, so these make a single number for
+ * each pixel. A pixel is at a corner if exactly one of its neighbours to the left and right is
+ * different, and exactly one above and below, and both of these are equal.
+ *
+ * In a group, the instructions must not read the same component of different registers as the same
+ * operand. Here that is so because each component is mostly computed from the same one of others.
+ */
+
+#define SMOOTH_SIZE (4 * PROGRAM_SIZE)
+
+/* What comes from one 8-bit number to the next is 1/255. Something is added before rounding down, as
+ * the results are not exact. */
+enum { UPPER_BITS, WEIGHTS, MIXING };
+
+const uint32_t radeon_smooth_constants[3][4] = {
+    [UPPER_BITS] = { 0x417F0000, 0x3C000000, 0, 0 },           /* 255 / 16, 1 / 128 */
+    [WEIGHTS] = { 0x43800000, 0x41800000, 0x3F800000, 0 },     /* 256, 16, 1 */
+    [MIXING] = { 0x41FF0000, 0x3D800000, 0x3B808081, 0x40C00000 }, /* 255 / 8, 1 / 16, 1 / 255, 6 */
+};
+
+enum {
+    CENTRE = 0, /* and the result */
+    /* PLACE is 1, here in pixels */
+    LEFT = 2,
+    RIGHT,
+    ABOVE,
+    BELOW,
+    SCRATCH,
+    NUMBERS,     /* those for the four neighbours, in this order */
+    DIFFERENCES, /* between these and the one for the centre */
+    TESTS,
+    MIXED,
+    SMOOTH_REGISTERS,
+};
+
+_Static_assert(SMOOTH_REGISTERS == RADEON_SMOOTH_REGISTERS, "the card reserves that many");
+
+/* The same for red, green and blue. */
+static void compute_colour2(struct program *program, uint32_t operation, uint32_t target,
+                            uint32_t a, struct operand b)
+{
+    for (enum component component = X; component <= Z; component++)
+        compute2(program, operation, target, component, false, get(a, component), b);
+    end_group(program);
+}
+
+static void scale_colour(struct program *program, uint32_t target, uint32_t source,
+                         struct operand factor, struct operand summand)
+{
+    for (enum component component = X; component <= Z; component++)
+        compute3(program, OP3_MULTIPLY_ADD, target, component, false, get(source, component),
+                 factor, summand);
+    end_group(program);
+}
+
+static void add_colours(struct program *program, uint32_t target, uint32_t a, uint32_t b)
+{
+    for (enum component component = X; component <= Z; component++)
+        compute2(program, OP2_ADD, target, component, false, get(a, component), get(b, component));
+    end_group(program);
+}
+
+/* Take the colour of one register if a number is 0, and otherwise that of the other one. */
+static void choose_colour(struct program *program, uint32_t target, struct operand number,
+                          uint32_t if_zero, uint32_t otherwise)
+{
+    for (enum component component = X; component <= Z; component++)
+        compute3(program, OP3_IF_ZERO, target, component, false, number, get(if_zero, component),
+                 get(otherwise, component));
+    end_group(program);
+}
+
+/* Make a number of the upper bits of a colour, and put it into some components, which are bits. */
+static void make_number(struct program *program, uint32_t target, unsigned components,
+                        uint32_t colour)
+{
+    scale_colour(program, SCRATCH, colour, get(CONSTANT(UPPER_BITS), X),
+                 get(CONSTANT(UPPER_BITS), Y));
+    compute_colour2(program, OP2_FLOOR, SCRATCH, SCRATCH, get(SPECIAL_ZERO, X));
+    for (enum component component = X; component <= W; component++) {
+        uint32_t source = component == W ? SPECIAL_ZERO : SCRATCH;
+        compute2(program, OP2_DOT4, target, component, false, get(source, component),
+                 get(CONSTANT(WEIGHTS), component));
+        if (!(components >> component & 1))
+            program->words[program->end - 1] &= ~WRITES_RESULT;
+    }
+    end_group(program);
+}
+
+static void read_neighbours(struct program *program)
+{
+    static const struct {
+        int x, y;
+    } steps[] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+    start_arithmetic(program);
+    for (uint32_t i = 0; i < 4; i++) {
+        struct operand x = { steps[i].x ? SPECIAL_ONE : SPECIAL_ZERO, X, steps[i].x < 0 };
+        struct operand y = { steps[i].y ? SPECIAL_ONE : SPECIAL_ZERO, X, steps[i].y < 0 };
+        compute2(program, OP2_ADD, LEFT + i, X, false, get(PLACE, X), x);
+        compute2(program, OP2_ADD, LEFT + i, Y, false, get(PLACE, Y), y);
+        end_group(program);
+    }
+    end_arithmetic(program);
+
+    start_fetching(program);
+    sample_texture(program, CENTRE, PLACE, true);
+    for (uint32_t i = 0; i < 4; i++)
+        sample_texture(program, LEFT + i, LEFT + i, true);
+    end_fetching(program, STEP_TEXTURE);
+}
+
+static void make_smooth_shader(uint32_t *words)
+{
+    struct program program;
+    start_program(&program, words, SMOOTH_SIZE);
+    read_neighbours(&program);
+
+    start_arithmetic(&program);
+    for (uint32_t i = 0; i < 4; i++)
+        make_number(&program, NUMBERS, 1u << i, LEFT + i);
+    make_number(&program, DIFFERENCES, 0xF, CENTRE);
+    for (enum component component = X; component <= W; component++)
+        compute2(&program, OP2_ADD, DIFFERENCES, component, false, get(NUMBERS, component),
+                 minus(DIFFERENCES, component));
+    end_group(&program);
+
+    /* The first two are 0 if at least one neighbour is equal to the centre. Then the sum is the
+     * difference of the other one, or 0 if both are equal. */
+    compute2(&program, OP2_MUL, TESTS, X, false, get(DIFFERENCES, X), get(DIFFERENCES, Y));
+    compute2(&program, OP2_MUL, TESTS, Y, false, get(DIFFERENCES, Z), get(DIFFERENCES, W));
+    compute2(&program, OP2_ADD, TESTS, Z, false, get(DIFFERENCES, X), get(DIFFERENCES, Y));
+    compute2(&program, OP2_ADD, TESTS, W, false, get(DIFFERENCES, Z), get(DIFFERENCES, W));
+    end_group(&program);
+
+    /* Six parts of the centre, and one of each of the neighbours that are different. */
+    choose_colour(&program, SCRATCH, get(DIFFERENCES, Y), LEFT, RIGHT);
+    for (enum component component = X; component <= Z; component++)
+        compute3(&program, OP3_MULTIPLY_ADD, MIXED, component, false, get(CENTRE, component),
+                 get(CONSTANT(MIXING), W), get(SCRATCH, component));
+    end_group(&program);
+    choose_colour(&program, SCRATCH, get(DIFFERENCES, W), ABOVE, BELOW);
+    add_colours(&program, MIXED, MIXED, SCRATCH);
+    scale_colour(&program, MIXED, MIXED, get(CONSTANT(MIXING), X), get(CONSTANT(MIXING), Y));
+    compute_colour2(&program, OP2_FLOOR, MIXED, MIXED, get(SPECIAL_ZERO, X));
+    compute_colour2(&program, OP2_MUL, MIXED, MIXED, get(CONSTANT(MIXING), Z));
+
+    /* Only use that if all the conditions are met. */
+    compute2(&program, OP2_ADD, SCRATCH, X, false, get(TESTS, Z), minus(TESTS, W));
+    end_group(&program);
+    choose_colour(&program, MIXED, get(SCRATCH, X), MIXED, CENTRE);
+    choose_colour(&program, MIXED, get(TESTS, X), MIXED, CENTRE);
+    choose_colour(&program, MIXED, get(TESTS, Y), MIXED, CENTRE);
+    choose_colour(&program, CENTRE, get(TESTS, Z), CENTRE, MIXED);
+    end_arithmetic(&program);
+    export(&program, STEP_LAST_EXPORT, EXPORT_PIXEL, 0, CENTRE);
+    end_program(&program);
+}
+
 /* --- Where they are -------------------------------------------------------- */
 
-/* The one for vertices, those without a texture, and those with one. */
+/* The one for vertices, those without a texture, and those with one. The one for corners follows. */
 #define PROGRAMS (1 + 2 + GPU_COMBINATIONS * GPU_DECAL * 2)
+#define ALL_SIZE (PROGRAMS * PROGRAM_SIZE + SMOOTH_SIZE)
 
-_Static_assert(PROGRAMS * PROGRAM_SIZE <= RADEON_STAGING_SIZE, "they are copied from there");
+_Static_assert(ALL_SIZE <= RADEON_STAGING_SIZE, "they are copied from there");
 
 static unsigned number_with_texture(unsigned colour, unsigned alpha, unsigned fog)
 {
@@ -338,10 +519,11 @@ const char *radeon_load_shaders(struct radeon *card)
                                   colour, alpha, fog);
         }
     }
-    card->shaders = radeon_allocate(card, PROGRAMS * PROGRAM_SIZE);
+    make_smooth_shader(words + PROGRAMS * size);
+    card->shaders = radeon_allocate(card, ALL_SIZE);
     if (!card->shaders)
         return "memory is exhausted";
-    if (!radeon_copy(card, card->shaders, card->staging.address, PROGRAMS * PROGRAM_SIZE) ||
+    if (!radeon_copy(card, card->shaders, card->staging.address, ALL_SIZE) ||
         !radeon_wait(card, radeon_submit(card)))
         return "it does not copy memory";
     return NULL;
@@ -350,6 +532,11 @@ const char *radeon_load_shaders(struct radeon *card)
 uint64_t radeon_vertex_shader(const struct radeon *card)
 {
     return card->shaders;
+}
+
+uint64_t radeon_smooth_shader(const struct radeon *card)
+{
+    return card->shaders + PROGRAMS * PROGRAM_SIZE;
 }
 
 uint64_t radeon_pixel_shader(const struct radeon *card, const struct gpu_draw *draw)

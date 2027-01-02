@@ -989,6 +989,24 @@ static int64_t sys_gpu_read(uint64_t fd, uint64_t user_colours)
     return error ? error : gpu_read(file, user_colours);
 }
 
+static int64_t sys_gpu_update(uint64_t fd, uint64_t number, uint64_t user_update)
+{
+    struct file *file;
+    int error = get_gpu(fd, &file);
+    return error ? error : gpu_update_texture(file, number, user_update);
+}
+
+/* Only the program that has the display may draw there. */
+static int64_t sys_gpu_show(uint64_t fd, uint64_t display, uint64_t user_areas, uint64_t count,
+                            uint64_t flags)
+{
+    struct file *file;
+    int error = get_gpu(fd, &file);
+    if (!error)
+        error = check_display(display);
+    return error ? error : gpu_show(file, user_areas, count, flags);
+}
+
 /* --- The clock ------------------------------------------------------------- */
 
 static int64_t sys_time(uint64_t user_now)
@@ -1138,6 +1156,8 @@ static int64_t sys_system_info(uint64_t user_info)
         .processors = smp_cpu_count(),
         .total_memory = pmm_total_frames() * PAGE_SIZE,
         .free_memory = pmm_free_frames() * PAGE_SIZE,
+        .has_gpu = gpu_is_there(),
+        .gpu_busy_time = gpu_busy_ticks() * 1000 / TIMER_HZ,
     };
     _Static_assert(MAX_CPUS <= PROCESSORS_MAX, "every CPU needs a place");
     for (unsigned i = 0; i < smp_cpu_count(); i++)
@@ -1293,6 +1313,10 @@ static int64_t dispatch(uint64_t number, const uint64_t *arguments)
         return sys_display_mode(arguments[0], arguments[1]);
     case SYS_DISPLAY_RESIZE:
         return sys_display_resize(arguments[0], arguments[1], arguments[2]);
+    case SYS_GPU_UPDATE:
+        return sys_gpu_update(arguments[0], arguments[1], arguments[2]);
+    case SYS_GPU_SHOW:
+        return sys_gpu_show(arguments[0], arguments[1], arguments[2], arguments[3], arguments[4]);
     default:
         return -ENOSYS;
     }

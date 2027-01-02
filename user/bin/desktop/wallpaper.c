@@ -9,6 +9,12 @@
 static uint32_t *pixels; /* or NULL if there is no wallpaper */
 static int width, height;
 static struct picture_loader loader = { .file = -1 };
+static struct screen_layer layer;
+
+static struct area whole_screen(void)
+{
+    return (struct area){ 0, 0, screen_width, screen_height };
+}
 
 /* What has been loaded last, or is just being loaded. */
 static struct {
@@ -65,7 +71,7 @@ void wallpaper_read(void)
     loader.pixels = NULL;
     if (!pixels)
         wanted.path[0] = '\0';
-    draw_later((struct area){ 0, 0, screen_width, screen_height });
+    layer_changed(&layer, whole_screen(), whole_screen());
 }
 
 void wallpaper_draw(struct area area)
@@ -75,4 +81,15 @@ void wallpaper_draw(struct area area)
         draw_pixels(pixels, width, height);
     else
         fill(area.x, area.y, area.width, area.height, background);
+}
+
+static void draw_layer(const void *unused, struct area area)
+{
+    (void)unused;
+    wallpaper_draw(area);
+}
+
+void wallpaper_show(void)
+{
+    layer_show(&layer, whole_screen(), draw_layer, NULL);
 }

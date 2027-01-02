@@ -239,16 +239,10 @@ static bool covers(struct area outer, struct area inner)
            area_contains(outer, inner.x + inner.width - 1, inner.y + inner.height - 1);
 }
 
-/* Draw a window, and before that all below it that can be seen. */
-static void draw_from(const struct window *window, struct area area)
+/* Draw a window, with its frame. */
+static void draw_window(const void *what, struct area area)
 {
-    if (!window) {
-        wallpaper_draw(area);
-        return;
-    }
-    if (!covers(window->frame, area))
-        draw_from(window->below, area);
-
+    const struct window *window = what;
     struct area visible = area_intersect(area, window->frame), content = window_content(window);
     if (visible.width == 0)
         return;
@@ -263,9 +257,40 @@ static void draw_from(const struct window *window, struct area area)
     }
 }
 
+/* The same after all below it that can be seen. */
+static void draw_from(const struct window *window, struct area area)
+{
+    if (!window) {
+        wallpaper_draw(area);
+        return;
+    }
+    if (!covers(window->frame, area))
+        draw_from(window->below, area);
+    draw_window(window, area);
+}
+
 void windows_draw(struct area area)
 {
     draw_from(top, area);
+}
+
+static void show_from(struct window *window)
+{
+    if (!window)
+        return;
+    show_from(window->below);
+    layer_show(&window->layer, window->frame, draw_window, window);
+}
+
+void windows_show(void)
+{
+    show_from(top);
+}
+
+/* A part of a window looks different. The area is on the screen. */
+static void redraw(struct window *window, struct area area)
+{
+    layer_changed(&window->layer, window->frame, area);
 }
 
 void window_changed(struct window *window)
@@ -274,7 +299,7 @@ void window_changed(struct window *window)
         window->is_outdated = true;
         return;
     }
-    draw_later(window_content(window));
+    redraw(window, window_content(window));
 }
 
 void window_area_changed(struct window *window, struct area area)
@@ -286,7 +311,7 @@ void window_area_changed(struct window *window, struct area area)
     }
     area.x += content.x;
     area.y += content.y;
-    draw_later(area_intersect(area, content));
+    redraw(window, area_intersect(area, content));
 }
 
 /* --- Order ----------------------------------------------------------------- */
@@ -315,21 +340,25 @@ struct window *windows_minimized(void)
     return minimized;
 }
 
+static void set_active(struct window *window, bool is_active)
+{
+    draw_later(window->frame);
+    redraw(window, title_of(window));
+    if (window->type->activated)
+        window->type->activated(window, is_active);
+    else
+        redraw(window, window_content(window));
+}
+
 /* Tell the windows about it if the active one has changed. */
 static void update_active(struct window *old)
 {
     if (old == top)
         return;
-    if (old) {
-        draw_later(old->frame);
-        if (old->type->activated)
-            old->type->activated(old, false);
-    }
-    if (top) {
-        draw_later(top->frame);
-        if (top->type->activated)
-            top->type->activated(top, true);
-    }
+    if (old)
+        set_active(old, false);
+    if (top)
+        set_active(top, true);
 }
 
 /* The window that has to be closed before one can be used, or NULL. */
@@ -353,6 +382,7 @@ static void raise(struct window *window)
         take_out(window);
         window->below = top;
         top = window;
+        draw_later(window->frame); /* any other window could have been above it */
     }
     if (restored) /* the dock can have become larger since */
         move_to(restored, restored->frame.x, restored->frame.y);
@@ -435,6 +465,7 @@ void window_close(struct window *window)
     struct window *old = top;
     take_out(window);
     draw_later(window->frame);
+    layer_free(&window->layer);
     update_active(old == window ? NULL : old);
     window->type->closed(window);
 }
@@ -447,7 +478,7 @@ void window_set_title(struct window *window, const char *title)
     if (window->is_minimized)
         window->is_outdated = true;
     else
-        draw_later(title_of(window));
+        redraw(window, title_of(window));
 }
 
 /* --- Moving and resizing --------------------------------------------------- */
@@ -497,6 +528,7 @@ static void minimize(struct window *window)
     if (entered == window)
         entered = NULL;
     draw_later(window->frame);
+    layer_free(&window->layer); /* what changes from now on is only drawn when it comes back */
     update_active(old);
     dock_window_added();
     /* The title bar of another one can be where the dock is now. */
@@ -563,7 +595,6 @@ static struct area maximized_frame(const struct window *window)
 static void toggle_maximized(struct window *window)
 {
     window->is_maximized = !window->is_maximized;
-    draw_later(title_of(window)); /* the button looks different, even if nothing else does */
     if (window->is_maximized) {
         window->restored = window->frame;
         set_frame(window, maximized_frame(window));
@@ -571,7 +602,7 @@ static void toggle_maximized(struct window *window)
         set_frame(window, window->restored);
         fit(window); /* the screen can have become smaller since */
     }
-    draw_later(window->frame); /* the border looks different as well */
+    redraw(window, window->frame); /* the button and the border look different in any case */
 }
 
 static void fit_all(struct window *first)
@@ -675,7 +706,7 @@ static void press(struct window *window, const struct pointer *pointer)
     } else if ((pushed = button_at(window, pointer->x, pointer->y)) != NO_BUTTON) {
         action = PUSHING;
         pressed_button = pushed;
-        draw_later(button_of(window, pushed));
+        redraw(window, button_of(window, pushed));
     } else if ((moved_sides = sides_at(window, pointer->x, pointer->y))) {
         action = RESIZING;
     } else if (!window->is_maximized && area_contains(title_of(window), pointer->x, pointer->y)) {
@@ -703,7 +734,7 @@ static void release(const struct pointer *pointer)
         return; /* until all are released, or it has been closed by that */
     if (action == PUSHING) {
         pressed_button = NO_BUTTON;
-        draw_later(button_of(window, pushed));
+        redraw(window, button_of(window, pushed));
         action = NOTHING;
         used = NULL;
         if (inside && pushed == MINIMIZE_BUTTON)
@@ -733,7 +764,7 @@ static void move(const struct pointer *pointer)
         break;
     case PUSHING:
         if (button != pressed_button)
-            draw_later(button_of(used, pushed));
+            redraw(used, button_of(used, pushed));
         pressed_button = button;
         break;
     case INSIDE:

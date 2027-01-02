@@ -42,6 +42,16 @@ unsigned screen_height(void);
  * none. */
 void screen_find_memory(uint64_t *address, uint64_t *size);
 
+/* What a graphics card needs to know to draw the picture itself. */
+struct screen_picture {
+    uint64_t address; /* in physical memory */
+    uint64_t pitch;   /* bytes per row of pixels */
+    unsigned width, height;
+};
+
+/* Returns false if there is none, or if its colours are not 0xRRGGBB. */
+bool screen_get_picture(struct screen_picture *picture);
+
 void screen_get_status(struct display_status *status);
 
 /* The resolutions that the screen can have, from the smallest to the largest. Returns false if there

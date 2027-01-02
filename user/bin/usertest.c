@@ -1868,10 +1868,14 @@ static void test_sound(void)
 
 #define IMAGE_SIZE 50 /* the card has to use more than that for each row */
 
+static bool gpu_has_screen;
+
 static int open_gpu(void)
 {
     static struct gpu_info info;
-    return (int)system_call(SYS_GPU_OPEN, (uint64_t)&info, 0, 0, 0);
+    int gpu = (int)system_call(SYS_GPU_OPEN, (uint64_t)&info, 0, 0, 0);
+    gpu_has_screen = gpu >= 0 && info.has_screen;
+    return gpu;
 }
 
 static int64_t resize_image(int gpu, uint64_t width, uint64_t height)
@@ -1894,6 +1898,17 @@ static int64_t draw(int gpu, const void *draws, uint64_t draw_count, const void 
 {
     return system_call_5(SYS_GPU_DRAW, (uint64_t)gpu, (uint64_t)draws, draw_count,
                          (uint64_t)vertices, vertex_count);
+}
+
+static int64_t update_texture(int gpu, uint64_t number, const void *update)
+{
+    return system_call(SYS_GPU_UPDATE, (uint64_t)gpu, number, (uint64_t)update, 0);
+}
+
+static int64_t show(int gpu, int display, const void *areas, uint64_t count, uint64_t flags)
+{
+    return system_call_5(SYS_GPU_SHOW, (uint64_t)gpu, (uint64_t)display, (uint64_t)areas, count,
+                         flags);
 }
 
 /* Two triangles that cover the image, in a colour that is 0xFFFF0033. */
@@ -2004,9 +2019,10 @@ static void test_textures(int gpu)
     CHECK(draw(gpu, &textured, 1, corners, 6) == 0 && image_is(gpu, 0xFF112233));
 
     static const struct gpu_texture bad[] = {
-        { 0, 2, 1, 0, { colours } }, { 2, 3, 1, 0, { colours } },
+        { 0, 2, 1, 0, { colours } }, { 2, 3, 2, 0, { colours, colours } },
         { 2, 2, 0, 0, { colours } }, { 2, 2, 3, 0, { colours, colours, colours } },
-        { 2 * GPU_MAX_TEXTURE_SIZE, 1, 1, 0, { colours } },
+        { 2 * GPU_MAX_TEXTURE_SIZE, 1, 2, 0, { colours, colours } },
+        { GPU_MAX_PICTURE_SIZE + 1, 1, 1, 0, { colours } },
         { 2, 2, UINT32_MAX, 0, { colours } },
     };
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
@@ -2015,6 +2031,78 @@ static void test_textures(int gpu)
     CHECK(set_texture(gpu, 5, &texture) == -EFAULT);
     CHECK(draw(gpu, &textured, 1, corners, 6) == -EINVAL); /* it is not there any more */
     CHECK(set_texture(gpu, 5, NULL) == 0 && set_texture(gpu, 5, NULL) == 0);
+}
+
+/* Parts of a texture that has only one level, so that any size will do. */
+static void test_updates(int gpu)
+{
+    static uint32_t colours[2 * 7];
+    for (int i = 0; i < 2 * 7; i++)
+        colours[i] = i % 7 < 3 ? 0xFF445566 : 0xFFFFFFFF; /* each row has 3 and a gap */
+    const struct gpu_texture texture = { 3, 5, 1, 0, { NULL } };
+    struct gpu_update update = { 0, 0, 3, 1, colours, 7 };
+    CHECK(update_texture(gpu, 6, &update) == -EINVAL); /* there is none with this number */
+    CHECK(set_texture(gpu, 6, &texture) == 0);
+    CHECK(update_texture(gpu, GPU_MAX_TEXTURES, &update) == -EINVAL);
+    CHECK(update_texture(gpu, 6, UNMAPPED) == -EFAULT);
+    CHECK(update_texture(gpu, 6, KERNEL_ADDRESS) == -EFAULT);
+
+    const struct gpu_update bad[] = {
+        { 0, 0, 0, 1, colours, 7 }, { 0, 0, 1, 0, colours, 7 }, { 1, 0, 3, 1, colours, 7 },
+        { 0, 4, 1, 2, colours, 7 }, { 4, 0, 1, 1, colours, 7 }, { 0, 5, 1, 1, colours, 7 },
+        { UINT32_MAX, 0, 1, 1, colours, 7 }, { 0, UINT32_MAX, 1, 1, colours, 7 },
+        { 0, 0, UINT32_MAX, 1, colours, 7 }, { 0, 0, 1, UINT32_MAX, colours, 7 },
+        { 0, 0, 1, 2, colours, UINT64_MAX },
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(update_texture(gpu, 6, &bad[i]) == -EINVAL);
+    update.colours = UNMAPPED;
+    CHECK(update_texture(gpu, 6, &update) == -EFAULT);
+    update.colours = KERNEL_ADDRESS;
+    CHECK(update_texture(gpu, 6, &update) == -EFAULT);
+
+    update.colours = colours;
+    update.height = 2;
+    for (update.y = 0; update.y < 4; update.y++)
+        CHECK(update_texture(gpu, 6, &update) == 0);
+    struct gpu_draw textured = whole_image;
+    textured.texture = 6;
+    textured.combine_colour = textured.combine_alpha = GPU_TEXTURE;
+    CHECK(draw(gpu, &textured, 1, corners, 6) == 0 && image_is(gpu, 0xFF445566));
+    CHECK(set_texture(gpu, 6, NULL) == 0);
+    CHECK(update_texture(gpu, 6, &update) == -EINVAL);
+}
+
+static void test_showing(int gpu)
+{
+    const struct display_area area = { 0, 0, IMAGE_SIZE, IMAGE_SIZE };
+    struct display_info info;
+    CHECK(show(gpu, 1000, &area, 1, 0) == -EBADF && show(gpu, STDIN, &area, 1, 0) == -EINVAL);
+    int display = display_open(&info);
+    CHECK(display >= 0 && show(display, display, &area, 1, 0) == -EINVAL);
+    if (!gpu_has_screen) {
+        CHECK(show(gpu, display, &area, 1, 0) < 0);
+    } else {
+        const struct display_area bad[] = {
+            { 0, 0, 0, 1 }, { 0, 0, 1, 0 }, { -1, 0, 1, 1 }, { 0, -1, 1, 1 }, { 0, 0, -1, 1 },
+            { 0, 0, 1, INT32_MIN }, { 1, 0, IMAGE_SIZE, 1 }, { 0, 1, 1, IMAGE_SIZE },
+            { INT32_MAX, 0, 1, 1 }, { 1, 1, INT32_MAX, INT32_MAX },
+        };
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            const struct display_area both[2] = { area, bad[i] };
+            CHECK(show(gpu, display, both, 2, 0) == -EINVAL);
+        }
+        CHECK(show(gpu, display, UNMAPPED, 1, 0) == -EFAULT);
+        CHECK(show(gpu, display, KERNEL_ADDRESS, 1, 0) == -EFAULT);
+        CHECK(show(gpu, display, &area, GPU_MAX_AREAS + 1, 0) == -EINVAL);
+        CHECK(show(gpu, display, &area, UINT64_MAX, 0) == -EINVAL);
+        CHECK(show(gpu, display, &area, 1, 2) == -EINVAL);
+        CHECK(show(gpu, display, NULL, 0, 0) == 0);
+        for (int i = 0; i < 100; i++)
+            CHECK(show(gpu, display, &area, 1, i % 2 ? GPU_SMOOTH : 0) == 0);
+        CHECK(image_is(gpu, 0xFFFF0033)); /* it stays as it is */
+    }
+    CHECK(close(display) == 0);
 }
 
 /* Use up the memory of the card. */
@@ -2050,7 +2138,9 @@ static void test_graphics_card(int gpu)
     test_textures(gpu);
     test_large_images();
     CHECK(draw(gpu, NULL, 0, NULL, 0) == 0);
+    test_updates(gpu);
     CHECK(draw(gpu, &whole_image, 1, corners, 6) == 0 && image_is(gpu, 0xFFFF0033));
+    test_showing(gpu);
     CHECK(close(gpu) == 0);
 }
 
@@ -2076,6 +2166,7 @@ static void test_graphics(void)
 {
     CHECK(resize_image(STDIN, 1, 1) == -EINVAL && read_image(1000, scratch) == -EBADF);
     CHECK(set_texture(1000, 0, NULL) == -EBADF && draw(STDIN, NULL, 0, NULL, 0) == -EINVAL);
+    CHECK(update_texture(1000, 0, NULL) == -EBADF && show(1000, STDIN, NULL, 0, 0) == -EBADF);
     int gpu = open_gpu();
     if (gpu == -ENODEV) {
         printf("usertest: only the processor draws, as there is no graphics card for that\n");

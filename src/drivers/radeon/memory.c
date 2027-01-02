@@ -105,6 +105,15 @@ const char *radeon_look_at_memory(struct radeon *card)
     return NULL;
 }
 
+uint64_t radeon_find_picture(const struct radeon *card, const struct screen_picture *picture)
+{
+    uint64_t size = picture->pitch * picture->height, offset = picture->address - card->window_address;
+    if (picture->address < card->window_address || offset > card->memory_size ||
+        size > card->memory_size - offset || offset + size > card->window_size)
+        return 0;
+    return card->memory_start + offset;
+}
+
 /* --- Shared buffers -------------------------------------------------------- */
 
 static bool allocate_buffer(struct radeon_buffer *buffer, uint32_t size)

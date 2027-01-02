@@ -19,6 +19,7 @@ static struct window *window;
 static struct area place; /* with a width of 0 if there is no menu */
 static struct area opened_by; /* the button on the screen, whose size is 0 if there is none */
 static uint64_t opened_at;
+static struct screen_layer layer;
 
 bool menu_is_open(void)
 {
@@ -61,8 +62,8 @@ void menu_open_at(struct area button, const struct menu_item new_items[], int co
     if (y + height > screen_height)
         y = button.y - height;
     place = (struct area){ x < 0 ? 0 : x, y < 0 ? 0 : y, width, height };
-    draw_later(place);
-    draw_later(opened_by);
+    layer_changed(&layer, place, place);
+    dock_changed(opened_by);
 }
 
 void menu_open(int x, int y, const struct menu_item new_items[], int count,
@@ -82,7 +83,8 @@ void menu_close(void)
     if (!menu_is_open())
         return;
     draw_later(place);
-    draw_later(opened_by);
+    layer_free(&layer);
+    dock_changed(opened_by);
     place.width = 0;
 }
 
@@ -112,12 +114,24 @@ void menu_draw(struct area area)
     }
 }
 
+static void draw_layer(const void *unused, struct area area)
+{
+    (void)unused;
+    menu_draw(area);
+}
+
+void menu_show(void)
+{
+    if (menu_is_open())
+        layer_show(&layer, place, draw_layer, NULL);
+}
+
 static void select(int index)
 {
     if (index >= 0 && items[index].disabled)
         index = -1;
     if (index != selected)
-        draw_later(place);
+        layer_changed(&layer, place, place);
     selected = index;
 }
 

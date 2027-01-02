@@ -3,6 +3,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/irq.h"
 #include "arch/x86_64/smp.h"
+#include "drivers/gpu.h"
 #include "lib/kprintf.h"
 #include "proc/thread.h"
 
@@ -23,6 +24,7 @@ static void on_tick(void)
 {
     ticks++;
     smp_send_tick();
+    gpu_tick();
     sched_wake_due();
     sched_tick();
 }

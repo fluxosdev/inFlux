@@ -59,6 +59,7 @@ static int picture_width, picture_height;
 static int scale = 1; /* how many pixels there are for 1 in the coordinates, in both directions */
 static struct area limits; /* in the picture, and always within it */
 static int origin_x, origin_y;
+static int part_x, part_y; /* where the picture starts in the coordinates of draw_within() */
 
 /* This takes pixels, and everything else coordinates, unless it says so. */
 static uint32_t *pixels_at(int x, int y)
@@ -86,18 +87,27 @@ void draw_on(uint32_t *pixels, int width, int height)
 
 void draw_on_scaled(uint32_t *pixels, int width, int height, int pixel_scale)
 {
+    draw_on_part(pixels, (struct area){ 0, 0, width, height }, pixel_scale);
+}
+
+void draw_on_part(uint32_t *pixels, struct area part, int pixel_scale)
+{
     scale = pixel_scale;
     picture = pixels;
-    picture_width = width;
-    picture_height = height;
-    draw_within((struct area){ 0, 0, width, height }, 0, 0);
+    picture_width = part.width;
+    picture_height = part.height;
+    part_x = part.x;
+    part_y = part.y;
+    draw_within(part, part.x, part.y);
 }
 
 void draw_within(struct area area, int x, int y)
 {
+    area.x -= part_x;
+    area.y -= part_y;
     limits = area_intersect(area, (struct area){ 0, 0, picture_width, picture_height });
-    origin_x = x;
-    origin_y = y;
+    origin_x = x - part_x;
+    origin_y = y - part_y;
 }
 
 void draw_moved(int x, int y)

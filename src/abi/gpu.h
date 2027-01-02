@@ -7,28 +7,48 @@
  * SYS_GPU_RESIZE sets, along with a depth for every pixel. SYS_GPU_DRAW draws into it, and
  * SYS_GPU_READ gets the result. Everything else happens before that, in the library for GL in
  * user/gl, which can also draw without a card.
+ *
+ * The desktop draws the whole screen in that way, and has the card show the image, without reading it.
  */
 
 /* For SYS_GPU_OPEN. */
 struct gpu_info {
     char name[48];
     uint64_t memory; /* bytes, on the card */
+    uint32_t has_screen; /* the screen is connected to it, so SYS_GPU_SHOW works */
+    uint32_t reserved;
 };
 
 #define GPU_MAX_SIZE         4096 /* the width and height of the image */
 #define GPU_MAX_TEXTURE_SIZE 2048
+#define GPU_MAX_PICTURE_SIZE 8192 /* the same for a texture with a single level */
 #define GPU_MAX_LEVELS       12 /* from 2048 to 1 */
 #define GPU_MAX_TEXTURES     1024
 
 /* For SYS_GPU_TEXTURE, which copies it to the card. The levels are there for drawing it smaller, and
- * each has half the width and height of the one before, but at least 1. All sizes are powers of two.
- * The colours are 0xAARRGGBB, row by row. */
+ * each has half the width and height of the one before, but at least 1. All sizes are powers of two,
+ * unless there is only one level. The colours are 0xAARRGGBB, row by row. A single level can also be
+ * NULL. Then the texture can contain anything until SYS_GPU_UPDATE. */
 struct gpu_texture {
     uint32_t width, height; /* of the first level */
     uint32_t level_count;
     uint32_t reserved;
     const uint32_t *levels[GPU_MAX_LEVELS];
 };
+
+/* For SYS_GPU_UPDATE: new colours for a part of the first level. */
+struct gpu_update {
+    uint32_t x, y, width, height;
+    const uint32_t *colours; /* of the part, row by row */
+    uint64_t row;            /* how many colours it is from one row to the next */
+};
+
+/* For SYS_GPU_SHOW, which copies parts of the image to the same place on the screen. */
+#define GPU_MAX_AREAS 64
+
+/* Soften the corners of diagonal edges on the way. The image itself stays as it is. The colour of a
+ * pixel there depends on its four neighbours. */
+#define GPU_SMOOTH 1
 
 /* SYS_GPU_DRAW takes at most this many at once. */
 #define GPU_MAX_VERTICES 49152

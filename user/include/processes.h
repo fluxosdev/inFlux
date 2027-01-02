@@ -27,6 +27,7 @@ struct process_list {
     struct system_info system;
     int cpu; /* of all processes, as above */
     int processor_cpu[PROCESSORS_MAX]; /* how busy each processor has been, in the same unit */
+    int gpu; /* and the graphics card */
 };
 
 /* Look at everything. What has been used is that since the last time, so it is 0 at first. If less

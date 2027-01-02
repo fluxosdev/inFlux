@@ -72,6 +72,7 @@ int processes_refresh(struct process_list *list)
             list->processor_cpu[i] = 1000 - share(system.processor_idle_time[i] -
                                                       list->system.processor_idle_time[i],
                                                   elapsed);
+        list->gpu = share(system.gpu_busy_time - list->system.gpu_busy_time, elapsed);
     }
     free(list->rows);
     list->rows = rows;

@@ -30,4 +30,6 @@ struct system_info {
     uint64_t processors;
     uint64_t total_memory, free_memory; /* in bytes */
     uint64_t processor_idle_time[PROCESSORS_MAX]; /* like idle_time, for each one by itself */
+    uint64_t has_gpu;       /* there is a graphics card that draws, see gpu.h */
+    uint64_t gpu_busy_time; /* in milliseconds, in which it had something to do */
 };

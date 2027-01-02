@@ -5,8 +5,9 @@
  * The task manager: taskmanager
  *
  * It lists all processes, with how much time of the processor and how much memory
- * they use, and can end them. Below that are two graphs for the whole computer. A right click on the
- * one for the processor shows each processor by itself instead. There is only one such window.
+ * they use, and can end them. Below that are graphs for the whole computer: the processor, the memory,
+ * and the graphics card, if there is one that draws. A right click on the one for the processor shows
+ * each processor by itself instead. There is only one such window.
  */
 
 #define HEADER_HEIGHT 22
@@ -22,9 +23,15 @@
 /* Below the list. */
 #define PANEL_HEIGHT (6 + LABEL_HEIGHT + GRAPH_HEIGHT + 10 + BUTTON_HEIGHT + 10)
 
+/* So that the labels of the graphs fit. */
+#define MIN_WIDTH          480
+#define MIN_WIDTH_WITH_GPU 620
+
 #define COLOUR_GRAPH 0x000000
 #define COLOUR_GRID  0x004400
 #define COLOUR_CURVE 0x33CC33
+
+enum graph { GRAPH_CPU, GRAPH_MEMORY, GRAPH_GPU };
 
 #define HISTORY 256 /* measurements, for a very wide window */
 
@@ -51,7 +58,8 @@ struct manager {
     enum process_column sorted_by;
     bool descending;
 
-    uint8_t cpu_history[HISTORY], memory_history[HISTORY]; /* in percent, the latest one first */
+    /* In percent, the latest one first. */
+    uint8_t cpu_history[HISTORY], memory_history[HISTORY], gpu_history[HISTORY];
     uint8_t processor_history[PROCESSORS_MAX][HISTORY]; /* the same for each one */
     int history_length;
     bool per_processor; /* their graphs are shown instead of the one for all of them */
@@ -90,10 +98,11 @@ static struct area column_area(enum process_column column)
                           HEADER_HEIGHT };
 }
 
-static struct area graph_area(int index)
+static struct area graph_area(enum graph graph)
 {
-    int width = (manager->width - 3 * MARGIN) / 2;
-    return (struct area){ MARGIN + index * (width + MARGIN),
+    int count = manager->list.system.has_gpu ? 3 : 2;
+    int width = (manager->width - (count + 1) * MARGIN) / count;
+    return (struct area){ MARGIN + (int)graph * (width + MARGIN),
                           manager->height - PANEL_HEIGHT + 6 + LABEL_HEIGHT, width, GRAPH_HEIGHT };
 }
 
@@ -138,6 +147,7 @@ static void refresh(void)
             remember(manager->processor_history[i], manager->list.processor_cpu[i]);
         remember(manager->memory_history,
                  share(system->total_memory - system->free_memory, system->total_memory));
+        remember(manager->gpu_history, manager->list.gpu);
         if (manager->history_length < HISTORY)
             manager->history_length++;
     }
@@ -312,10 +322,12 @@ static void draw_processors(struct area area)
     }
 }
 
-static void draw_label(int index, const char *label)
+static void draw_label(enum graph graph, const char *label)
 {
-    struct area area = graph_area(index);
-    draw_text(&font_regular, area.x, area.y - LABEL_HEIGHT + 3, label, strlen(label), COLOUR_TEXT);
+    struct area area = graph_area(graph);
+    char shown[128];
+    shorten_text(&font_regular, label, area.width, shown, sizeof(shown));
+    draw_text(&font_regular, area.x, area.y - LABEL_HEIGHT + 3, shown, strlen(shown), COLOUR_TEXT);
 }
 
 static void draw_panel(void)
@@ -323,16 +335,21 @@ static void draw_panel(void)
     char text[128], used[24], total[24];
     const struct system_info *system = &manager->list.system;
     snprintf(text, sizeof(text), "CPU: %d%%", (manager->list.cpu + 5) / 10);
-    draw_label(0, text);
+    draw_label(GRAPH_CPU, text);
     if (manager->per_processor)
-        draw_processors(graph_area(0));
+        draw_processors(graph_area(GRAPH_CPU));
     else
-        draw_plot(graph_area(0), manager->cpu_history);
+        draw_plot(graph_area(GRAPH_CPU), manager->cpu_history);
     format_size(used, sizeof(used), system->total_memory - system->free_memory);
     format_size(total, sizeof(total), system->total_memory);
     snprintf(text, sizeof(text), "Memory: %s of %s", used, total);
-    draw_label(1, text);
-    draw_plot(graph_area(1), manager->memory_history);
+    draw_label(GRAPH_MEMORY, text);
+    draw_plot(graph_area(GRAPH_MEMORY), manager->memory_history);
+    if (system->has_gpu) {
+        snprintf(text, sizeof(text), "GPU: %d%%", (manager->list.gpu + 5) / 10);
+        draw_label(GRAPH_GPU, text);
+        draw_plot(graph_area(GRAPH_GPU), manager->gpu_history);
+    }
 
     struct area button = button_area();
     button_draw(button, "End Task", false, manager->pressed && can_end(), can_end());
@@ -429,7 +446,7 @@ static void switch_processors(struct window *window)
 /* A right click on the graph of the processor, or on the line above it, offers the other view. */
 static void offer_view(struct window *window, const struct pointer *pointer)
 {
-    struct area graph = graph_area(0);
+    struct area graph = graph_area(GRAPH_CPU);
     graph.y -= LABEL_HEIGHT;
     graph.height += LABEL_HEIGHT;
     if (!area_contains(graph, pointer->x, pointer->y))
@@ -495,13 +512,13 @@ static void closed(struct window *window)
     manager = NULL;
 }
 
-static const struct window_type type = {
+static struct window_type type = {
     .draw = draw,
     .key = handle_key,
     .pointer = handle_pointer,
     .resized = resized,
     .closed = closed,
-    .min_width = 480,
+    .min_width = MIN_WIDTH,
     .min_height = HEADER_HEIGHT + 4 * ROW_HEIGHT + 2 + PANEL_HEIGHT,
 };
 
@@ -513,7 +530,10 @@ static void open_window(void)
         return;
     }
     memset(manager, 0, sizeof(*manager));
-    manager->width = 540;
+    struct system_info system;
+    bool has_gpu = system_info(&system) == 0 && system.has_gpu;
+    type.min_width = has_gpu ? MIN_WIDTH_WITH_GPU : MIN_WIDTH;
+    manager->width = has_gpu ? 660 : 540;
     manager->height = HEADER_HEIGHT + ROWS * ROW_HEIGHT + 2 + PANEL_HEIGHT;
     window_open(&manager->window, &type, manager->width, manager->height, "Task Manager", NULL);
     window_set_identity(&manager->window, "taskmanager");

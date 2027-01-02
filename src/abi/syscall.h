@@ -119,6 +119,12 @@ enum syscall_number {
     SYS_DISPLAY_STATUS, /* (struct display_status *status) */
     SYS_DISPLAY_MODE,   /* (unsigned index, struct display_mode *mode) -> 1, or 0 if none */
     SYS_DISPLAY_RESIZE, /* (int fd, int width, int height) */
+
+    /* See gpu.h. The second one needs the display as well, and fails with -ENODEV if the screen is not
+     * connected to the card. Neither waits until the card has done it. */
+    SYS_GPU_UPDATE, /* (int fd, unsigned number, const struct gpu_update *update) */
+    SYS_GPU_SHOW,   /* (int fd, int display, const struct display_area *areas, unsigned count,
+                     *  unsigned flags) */
 };
 
 /* Enough for some keys. */

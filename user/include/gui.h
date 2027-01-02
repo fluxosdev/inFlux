@@ -50,6 +50,10 @@ void areas_add(struct area_list *list, struct area area);
 void draw_on(uint32_t *pixels, int width, int height);
 void draw_on_scaled(uint32_t *pixels, int width, int height, int scale);
 
+/* The same for pixels that are only a part of something larger, whose coordinates draw_within() takes
+ * then. */
+void draw_on_part(uint32_t *pixels, struct area part, int scale);
+
 /* What follows only has an effect within `area`, and coordinates are relative to x and y. */
 void draw_within(struct area area, int x, int y);
 
@@ -310,6 +314,15 @@ struct window_type {
     int step_x, step_y;        /* and what has to be added to that at once, if not 0 */
 };
 
+/* Something that the desktop has the graphics card put on the screen, if there is one. */
+struct screen_layer {
+    unsigned generation; /* 0 if there is no texture on the card */
+    int texture;
+    int width, height;
+    struct area_list changed; /* what looks different there, relative to the layer */
+    bool is_transparent;      /* where nothing is drawn */
+};
+
 /* The structures for the kinds of windows start with this one. */
 struct window {
     const struct window_type *type;
@@ -329,6 +342,7 @@ struct window {
     bool is_outdated;  /* and looks different there by now */
     bool is_maximized; /* it covers all above the dock */
     struct area restored; /* its frame from before that */
+    struct screen_layer layer;   /* all of it, with the frame */
 };
 
 /* Show a new window on top of all others. It goes to the middle of its owner, if it has one. If the

@@ -6,6 +6,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/pci.h"
 #include "drivers/gpu.h"
+#include "drivers/screen.h"
 
 /*
  * Radeon HD 4850 and the other cards with the same chip, the RV770. It consists of these parts:
@@ -17,9 +18,9 @@
  *   draw.c      images, textures and triangles
  *
  * The firmware has started the card and shows a picture with it, and that stays as it is: the
- * card draws into memory that the picture does not use, and the result is copied back from there.
- * Nothing but its identification and the size of its memory is touched until a program wants to
- * draw.
+ * card draws into memory that the picture does not use, and the result is copied from there, back to
+ * the computer, or into the picture for the desktop. Nothing but its identification and the size of
+ * its memory is touched until a program wants to draw.
  *
  * Addresses of the card are those that it uses itself, unless something else is said. Its own
  * memory is somewhere among them, and so are some page frames of the computer.
@@ -95,6 +96,9 @@ void radeon_give_up(struct radeon *card, const char *what);
 /* Find out what memory the card has, without changing anything. Returns NULL, or a problem. */
 const char *radeon_look_at_memory(struct radeon *card);
 
+/* Where a picture is for the card, or 0 if it is not in its memory. */
+uint64_t radeon_find_picture(const struct radeon *card, const struct screen_picture *picture);
+
 /* Let the card access the shared buffers, and forget who uses its memory. */
 const char *radeon_start_memory(struct radeon *card);
 
@@ -131,8 +135,26 @@ uint32_t radeon_submit(struct radeon *card);
 /* Wait until something that has been submitted is done. Returns false if the card hangs. */
 bool radeon_wait(struct radeon *card, uint32_t number);
 
+/* Whether the card has not finished everything that has been submitted. */
+bool radeon_is_busy(const struct radeon *card);
+
 /* Copy memory once everything so far is done. */
 bool radeon_copy(struct radeon *card, uint64_t target, uint64_t source, uint32_t size);
+
+/* A part of an image, or of something else that consists of rows. All are in bytes. */
+struct radeon_rows {
+    uint64_t target, source;         /* where the first row is */
+    uint32_t target_row, source_row; /* how far it is to the next one */
+    uint32_t size, count;            /* of each row, and how many there are */
+};
+
+/* The same for some of these. */
+bool radeon_copy_rows(struct radeon *card, const struct radeon_rows *parts, unsigned count);
+
+/* Have the card finish everything so far, and then use the results, also as textures. This needs
+ * RADEON_FLUSH_WORDS. */
+void radeon_emit_flush(struct radeon *card);
+#define RADEON_FLUSH_WORDS 32
 
 /* --- shaders.c ------------------------------------------------------------- */
 
@@ -142,6 +164,9 @@ const char *radeon_load_shaders(struct radeon *card);
 /* How many registers a program for pixels or vertices needs at most. */
 #define RADEON_SHADER_REGISTERS 4
 
+/* The same for the one that softens corners. */
+#define RADEON_SMOOTH_REGISTERS 11
+
 /* What such programs find where. */
 enum radeon_constant {
     RADEON_TEXTURE_CONSTANT,
@@ -149,8 +174,12 @@ enum radeon_constant {
     RADEON_CONSTANTS,
 };
 
+/* The constants of the one that softens corners, as the bits of floating point numbers. */
+extern const uint32_t radeon_smooth_constants[3][4];
+
 uint64_t radeon_vertex_shader(const struct radeon *card);
 uint64_t radeon_pixel_shader(const struct radeon *card, const struct gpu_draw *draw);
+uint64_t radeon_smooth_shader(const struct radeon *card);
 
 /* --- draw.c ---------------------------------------------------------------- */
 

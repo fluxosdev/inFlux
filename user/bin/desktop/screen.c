@@ -59,13 +59,22 @@ void draw_later(struct area area)
     add_area(&to_draw, area);
 }
 
-void show_later(struct area area)
+/* The picture there has to be copied to the screen. */
+static void show_later(struct area area)
 {
     if (filters && area.width > 0 && area.height > 0) {
         /* The filter also reads the four neighbours of each changed pixel. */
         area = (struct area){ area.x - 1, area.y - 1, area.width + 2, area.height + 2 };
     }
     add_area(&to_show, area);
+}
+
+void cover_later(struct area area)
+{
+    if (layers_are_used())
+        draw_later(area);
+    else
+        show_later(area);
 }
 
 static struct display_area place_on_screen(struct area area)
@@ -127,17 +136,39 @@ static void smooth_corners(struct area area)
     }
 }
 
-void draw_now(void (*draw)(struct area area), void (*cover)(void), void (*uncover)(void))
+/* Returns false if the card does not work. */
+static bool draw_with_card(const struct painter *painter)
 {
+    struct display_area places[MAX_AREAS];
+    layers_begin(&to_draw);
+    painter->show_layers();
+    draw_on_screen(); /* as it was before */
+    for (int i = 0; i < to_draw.count; i++)
+        show_later(to_draw.areas[i]);
+    for (int i = 0; i < to_show.count; i++)
+        places[i] = place_on_screen(to_show.areas[i]);
+    bool works = layers_end(places, to_show.count, filters);
+    to_draw.count = to_show.count = 0;
+    return works;
+}
+
+void draw_now(const struct painter *painter)
+{
+    if (layers_are_used()) {
+        if (to_draw.count == 0 || draw_with_card(painter))
+            return;
+        layers_stop();
+        draw_later((struct area){ 0, 0, screen_width, screen_height });
+    }
     for (int i = 0; i < to_draw.count; i++) {
-        draw(to_draw.areas[i]);
+        painter->draw(to_draw.areas[i]);
         show_later(to_draw.areas[i]);
     }
     to_draw.count = 0;
     if (to_show.count == 0)
         return;
 
-    cover();
+    painter->cover();
     for (int i = 0; i < to_show.count; i++) {
         struct area area = to_show.areas[i];
         struct display_area place = place_on_screen(area);
@@ -147,7 +178,7 @@ void draw_now(void (*draw)(struct area area), void (*cover)(void), void (*uncove
             smooth_corners(area);
         display_draw(display, output ? output : picture, &place);
     }
-    uncover();
+    painter->uncover();
     to_show.count = 0;
 }
 
@@ -227,6 +258,7 @@ int screen_configure(const struct display_preferences *preferences)
         draw_on_screen();
         to_draw.count = to_show.count = 0; /* these can be beside the screen now */
     }
+    layers_configure(&mode, picture, scale);
     wallpaper_configure(preferences->has_wallpaper ? preferences->wallpaper : NULL);
     draw_later((struct area){ 0, 0, screen_width, screen_height });
     return 0;

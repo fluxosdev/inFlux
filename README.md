@@ -235,7 +235,8 @@ otherwise they are only valid until the next restart.
 **The task manager**, in the menu of the dock, lists all processes, with the time of the processor
 and the memory that they use, and shows both for the whole computer. With several processors, 100%
 means that all of them are busy, and a right click on that graph shows one for each processor in its
-place. A click on the title of a column sorts by it, and another one the
+place. With a graphics card that inFlux can [draw with](#graphics), another graph shows how much of the
+time it is busy. A click on the title of a column sorts by it, and another one the
 other way round. *End Task*, the Delete key or the right mouse button end the selected process,
 after a question. Every window belongs to a process of its own, so this also gets rid of a window
 whose program hangs. Changes in it that are not saved are lost. The desktop itself and `init`, which
@@ -482,9 +483,14 @@ With a Radeon HD 4850, or another card with the same chip (RV770), such as the H
 card, and inFlux keeps that as it is. If the card hangs, inFlux resets it, and programs go on with
 the processor. After three times it is not used any more until the next restart.
 
+The desktop uses such a card as well: each window, the dock, the wallpaper and the pointer are
+pictures in its memory, which it puts together and copies to the screen. The processor only draws
+what looks different inside of them. The result is the same as without a card. If the card hangs, the
+processor draws the whole desktop until the next restart.
+
 > [!NOTE]
 > On a real HD 4850, all 22 pictures of `gltest` are right. The other cards with this chip have not
-> been tried.
+> been tried. Drawing the desktop with the card has only been tested with a simulated one so far.
 
 These commands show whether it works:
 
@@ -509,7 +515,7 @@ These commands show whether it works:
 
 **Programs and files**
 - Programs are ELF files that run in ring 3, each in its own address space, and talk to the
-  kernel through 70 system calls
+  kernel through 72 system calls
 - Each has its own floating-point registers (x87 and SSE), which the kernel itself does not use
 - New processes are started with `spawn` instead of `fork` and `exec`
 - A virtual file system with files and directories in memory, filled from an archive at boot, or on
@@ -517,7 +523,8 @@ These commands show whether it works:
 - Pipes and process groups
 
 **Desktop**
-- A program in user mode that manages the screen and the windows, and only draws what has changed
+- A program in user mode that manages the screen and the windows, and only draws what has changed,
+  with the graphics card if possible
 - Each window belongs to a process of its own, which draws the content and sends it to the desktop.
   If one crashes or hangs, the others go on
 - Windows that can be moved, resized, minimized, maximized and overlap, a dock, a clock, terminals, a file manager, a
@@ -563,7 +570,8 @@ These commands show whether it works:
   `glRenderMode`, evaluators, `glBitmap`, `glDrawPixels`, `glTexGen` and `glPushAttrib`
 - Drawing with the processor, with the same results
 - A driver for the Radeon HD 4850 and its relatives, which loads programs into the card for the
-  colours, textures and fog, and has it copy the finished image into the memory of the computer
+  colours, textures and fog, and has it copy the finished image into the memory of the computer or,
+  for the desktop, to the screen
 
 **Web browser**
 - Reads HTML the way the standard describes, also if tags are missing or in the wrong order

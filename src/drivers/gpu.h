@@ -11,13 +11,16 @@
  * that places and colours can be any numbers, or not even be numbers.
  */
 
+struct display_area;
 struct file;
+struct screen_picture;
 struct gpu_card;
 struct gpu_context; /* what the driver keeps for an open file */
 
-/* What a driver implements. Only one of these is called at a time. Addresses of the program are
- * plain integers here, for the functions in mm/usercopy.h. All but the third one return 0, or
- * -EFAULT, -ENOMEM (also if there is no more on the card), or -EIO if the card does not work. */
+/* What a driver implements. Only one of these is called at a time, except for the last one.
+ * Addresses of the program are plain integers here, for the functions in mm/usercopy.h. Those with
+ * an int return 0, or -EFAULT, -ENOMEM (also if there is no more on the card), or -EIO if the card
+ * does not work. */
 struct gpu_operations {
     /* Get the card ready if this is the first one that is open. */
     int (*open)(struct gpu_card *card, struct gpu_context **result);
@@ -33,6 +36,17 @@ struct gpu_operations {
     int (*draw)(struct gpu_context *context, const struct gpu_draw *draws, unsigned draw_count,
                 uint64_t user_vertices, unsigned vertex_count);
     int (*read)(struct gpu_context *context, uint64_t user_colours);
+    /* Replace a part of a texture. Fails with -EINVAL if there is no such part. */
+    int (*update_texture)(struct gpu_context *context, unsigned number,
+                          const struct gpu_update *update);
+    /* Copy parts of the image to the screen, which are within both. Fails with -ENODEV if the card
+     * does not have the picture of the screen in its memory. */
+    int (*show)(struct gpu_context *context, const struct screen_picture *screen,
+                const struct display_area *areas, unsigned count, bool is_smooth);
+    /* Wait until the card has done everything. */
+    void (*finish)(struct gpu_card *card);
+    /* Whether it has not. This is called by an interrupt handler. */
+    bool (*is_busy)(const struct gpu_card *card);
 };
 
 struct gpu_card {
@@ -53,3 +67,15 @@ int gpu_set_texture(struct file *file, uint64_t number, uint64_t user_texture);
 int gpu_draw(struct file *file, uint64_t user_draws, uint64_t draw_count, uint64_t user_vertices,
              uint64_t vertex_count);
 int gpu_read(struct file *file, uint64_t user_colours);
+int gpu_update_texture(struct file *file, uint64_t number, uint64_t user_update);
+int gpu_show(struct file *file, uint64_t user_areas, uint64_t count, uint64_t flags);
+
+/* Wait until everything that programs have shown is on the screen. */
+void gpu_finish(void);
+
+/* Whether there is a card, and in how many ticks of the timer it has been busy. */
+bool gpu_is_there(void);
+uint64_t gpu_busy_ticks(void);
+
+/* Called for every tick, by the interrupt handler. */
+void gpu_tick(void);

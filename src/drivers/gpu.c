@@ -2,7 +2,9 @@
 
 #include <stddef.h>
 
+#include "abi/display.h"
 #include "abi/errno.h"
+#include "drivers/screen.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "mm/heap.h"
@@ -115,8 +117,15 @@ static bool is_texture_size(uint32_t size)
     return size >= 1 && size <= GPU_MAX_TEXTURE_SIZE && (size & (size - 1)) == 0;
 }
 
+static bool is_picture_size(uint32_t size)
+{
+    return size >= 1 && size <= GPU_MAX_PICTURE_SIZE;
+}
+
 static bool is_texture_valid(const struct gpu_texture *texture)
 {
+    if (texture->level_count == 1)
+        return is_picture_size(texture->width) && is_picture_size(texture->height);
     if (!is_texture_size(texture->width) || !is_texture_size(texture->height))
         return false;
     uint32_t largest = texture->width > texture->height ? texture->width : texture->height;
@@ -140,6 +149,23 @@ int gpu_set_texture(struct file *file, uint64_t number, uint64_t user_texture)
     take_turn();
     int error = card->operations->set_texture(image->context, (unsigned)number,
                                               user_texture ? &texture : NULL);
+    end_turn();
+    return error;
+}
+
+int gpu_update_texture(struct file *file, uint64_t number, uint64_t user_update)
+{
+    struct image *image = (struct image *)file->inode;
+    struct gpu_update update;
+    if (!copy_from_user(&update, user_update, sizeof(update)))
+        return -EFAULT;
+    /* The driver knows the size of the texture. These limits keep the addresses from overflowing. */
+    if (number >= GPU_MAX_TEXTURES || !is_picture_size(update.width) ||
+        !is_picture_size(update.height) || update.x > GPU_MAX_PICTURE_SIZE ||
+        update.y > GPU_MAX_PICTURE_SIZE || update.row > UINT32_MAX)
+        return -EINVAL;
+    take_turn();
+    int error = card->operations->update_texture(image->context, (unsigned)number, &update);
     end_turn();
     return error;
 }
@@ -198,6 +224,70 @@ int gpu_read(struct file *file, uint64_t user_colours)
                                   : card->operations->read(image->context, user_colours);
     end_turn();
     return error;
+}
+
+/* --- The screen ------------------------------------------------------------ */
+
+static bool is_within(const struct display_area *area, unsigned width, unsigned height)
+{
+    return area->x >= 0 && area->y >= 0 && area->width > 0 && area->height > 0 &&
+           (unsigned)area->x <= width && (unsigned)area->width <= width - (unsigned)area->x &&
+           (unsigned)area->y <= height && (unsigned)area->height <= height - (unsigned)area->y;
+}
+
+int gpu_show(struct file *file, uint64_t user_areas, uint64_t count, uint64_t flags)
+{
+    struct image *image = (struct image *)file->inode;
+    struct display_area areas[GPU_MAX_AREAS];
+    struct screen_picture screen;
+    if (count > GPU_MAX_AREAS || flags & ~(uint64_t)GPU_SMOOTH)
+        return -EINVAL;
+    if (!copy_from_user(areas, user_areas, count * sizeof(areas[0])))
+        return -EFAULT;
+    if (!screen_get_picture(&screen))
+        return -ENODEV;
+    for (uint64_t i = 0; i < count; i++) {
+        if (!is_within(&areas[i], screen.width, screen.height))
+            return -EINVAL;
+    }
+    take_turn();
+    int error = image->width == 0 ? -EINVAL : 0;
+    for (uint64_t i = 0; i < count && !error; i++)
+        error = is_within(&areas[i], image->width, image->height) ? 0 : -EINVAL;
+    if (!error && count > 0)
+        error = card->operations->show(image->context, &screen, areas, (unsigned)count,
+                                       flags & GPU_SMOOTH);
+    end_turn();
+    return error;
+}
+
+void gpu_finish(void)
+{
+    if (!card)
+        return;
+    take_turn();
+    card->operations->finish(card);
+    end_turn();
+}
+
+/* --- How busy it is -------------------------------------------------------- */
+
+static uint64_t busy_ticks; /* changed only by the interrupt handler */
+
+bool gpu_is_there(void)
+{
+    return card != NULL;
+}
+
+uint64_t gpu_busy_ticks(void)
+{
+    return __atomic_load_n(&busy_ticks, __ATOMIC_RELAXED);
+}
+
+void gpu_tick(void)
+{
+    if (card && card->operations->is_busy(card))
+        __atomic_store_n(&busy_ticks, busy_ticks + 1, __ATOMIC_RELAXED);
 }
 
 /* --------------------------------------------------------------------------- */

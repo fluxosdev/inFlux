@@ -121,6 +121,7 @@ static const struct shape shapes[] = {
 static int pointer_x, pointer_y;
 static struct area shown_at; /* the pointer, on the screen */
 static const struct shape *shape;
+static struct screen_layer layer = { .is_transparent = true };
 
 /* What is below the pointer, while that is in the picture. */
 static uint32_t pixels_below[SHAPE_SIZE * SHAPE_SIZE * MAX_DISPLAY_SCALE * MAX_DISPLAY_SCALE];
@@ -142,17 +143,25 @@ static void update_pointer(void)
                          SHAPE_SIZE };
     if (shape == new_shape && area.x == shown_at.x && area.y == shown_at.y)
         return;
-    show_later(shown_at);
-    show_later(area);
+    cover_later(shown_at);
+    cover_later(area);
+    if (shape != new_shape)
+        layer_free(&layer);
     shape = new_shape;
     shown_at = area;
 }
 
-static void draw_pointer(void)
+static void draw_pointer(const void *unused, struct area area)
+{
+    (void)unused;
+    draw_within(area, shown_at.x, shown_at.y);
+    draw_pattern(0, 0, shape->pattern, shape->rows, 0);
+}
+
+static void add_pointer(void)
 {
     picture_save(shown_at, pixels_below);
-    draw_within(shown_at, shown_at.x, shown_at.y);
-    draw_pattern(0, 0, shape->pattern, shape->rows, 0);
+    draw_pointer(NULL, shown_at);
 }
 
 static void remove_pointer(void)
@@ -284,6 +293,18 @@ static void draw(struct area area)
     menu_draw(area);
 }
 
+static void show_layers(void)
+{
+    wallpaper_show();
+    windows_show();
+    dock_show();
+    clock_show();
+    menu_show();
+    layer_show(&layer, shown_at, draw_pointer, NULL);
+}
+
+static const struct painter painter = { draw, add_pointer, remove_pointer, show_layers };
+
 /* Handle some keys and what the mouse has done. Returns 0 or an error. */
 static int handle_events(void)
 {
@@ -326,7 +347,7 @@ int main(int argc, char **argv)
             next_look = now + LOOK_INTERVAL;
         }
         update_pointer();
-        draw_now(draw, draw_pointer, remove_pointer);
+        draw_now(&painter);
         programs_update();
 
         int fds[MAX_WAIT_FILES] = { display };

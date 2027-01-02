@@ -1,5 +1,6 @@
 #include <stddef.h>
 
+#include "abi/display.h"
 #include "abi/errno.h"
 #include "drivers/radeon/radeon.h"
 #include "drivers/radeon/registers.h"
@@ -11,6 +12,9 @@
 /*
  * Images, textures and triangles. Images and textures are stored row by row, and the depths of an
  * image in tiles, as the card cannot do that in another way. Programs never get to see those.
+ *
+ * To show an image, it is copied into the picture that the firmware has set up, whose rows can have
+ * any distance, so the card could not always draw there directly.
  */
 
 /* Rows of tiles. */
@@ -27,6 +31,7 @@ struct gpu_context {
     unsigned starts; /* of the card, when this was created */
     unsigned width, height;
     uint64_t colours, depths; /* addresses, or 0 */
+    uint64_t smoothed; /* the same for what is shown, if its corners are softened */
     struct texture textures[GPU_MAX_TEXTURES];
 };
 
@@ -166,8 +171,15 @@ static void free_image(struct gpu_context *context)
     if (is_alive(context)) {
         radeon_free(context->card, context->colours);
         radeon_free(context->card, context->depths);
+        radeon_free(context->card, context->smoothed);
     }
-    context->colours = context->depths = 0;
+    context->colours = context->depths = context->smoothed = 0;
+}
+
+static uint64_t image_size(const struct gpu_context *context) /* in bytes */
+{
+    return (uint64_t)row_size(context->card, context->width) *
+           align_up(context->height, TILE_SIZE) * sizeof(uint32_t);
 }
 
 static int resize(struct gpu_context *context, unsigned width, unsigned height)
@@ -175,26 +187,23 @@ static int resize(struct gpu_context *context, unsigned width, unsigned height)
     free_image(context);
     if (!is_alive(context))
         return -EIO;
-    /* Both need the same amount. */
-    uint64_t size = (uint64_t)row_size(context->card, width) * align_up(height, TILE_SIZE) *
-                    sizeof(uint32_t);
     context->width = width;
     context->height = height;
-    context->colours = radeon_allocate(context->card, size);
-    context->depths = radeon_allocate(context->card, size);
+    context->colours = radeon_allocate(context->card, image_size(context));
+    context->depths = radeon_allocate(context->card, image_size(context)); /* the same amount */
     if (context->colours && context->depths)
         return 0;
     free_image(context);
     return -ENOMEM;
 }
 
-/* Draw into an image from now on. */
-static void emit_image(struct radeon *card, const struct gpu_context *context)
+/* Draw into an image from now on, or into another one of the same size. */
+static void emit_image(struct radeon *card, const struct gpu_context *context, uint64_t address)
 {
     uint32_t rows = (uint32_t)align_up(context->height, TILE_SIZE) / TILE_SIZE;
     uint32_t columns = row_size(card, context->width) / TILE_SIZE;
     uint32_t size = PITCH_TILE_MAX(columns - 1) | SLICE_TILE_MAX(rows * columns - 1);
-    uint32_t colours = (uint32_t)(context->colours >> 8);
+    uint32_t colours = (uint32_t)(address >> 8);
     RADEON_SET(card, CB_COLOR0_INFO,
                COLOR_FORMAT(FORMAT_8_8_8_8) | COLOR_ARRAY_MODE(ARRAY_LINEAR_ALIGNED) |
                COMP_SWAP_ALT | BLEND_CLAMP | SIMPLE_FLOAT | EXPORT_NORM, 0, 0, 0, 0, 0, 0, 0);
@@ -319,6 +328,9 @@ static int set_texture(struct gpu_context *context, unsigned number,
     texture->height = source->height;
     texture->level_count = source->level_count;
 
+    if (!source->levels[0] && source->level_count == 1)
+        return 0;
+
     struct upload upload = { context->card, texture->address, 0 };
     int error = 0;
     for (uint32_t i = 0; i < source->level_count && !error; i++)
@@ -329,6 +341,47 @@ static int set_texture(struct gpu_context *context, unsigned number,
     if (error)
         delete_texture(context, texture);
     return error;
+}
+
+static int update_texture(struct gpu_context *context, unsigned number,
+                          const struct gpu_update *update)
+{
+    struct radeon *card = context->card;
+    const struct texture *texture = &context->textures[number];
+    if (!is_alive(context))
+        return -EIO;
+    if (!texture->address || update->x > texture->width || update->y > texture->height ||
+        update->width > texture->width - update->x || update->height > texture->height - update->y)
+        return -EINVAL;
+    const uint32_t size = update->width * (uint32_t)sizeof(uint32_t);
+    const uint32_t row = row_size(card, texture->width) * (uint32_t)sizeof(uint32_t);
+    const uint32_t rows_at_once = card->staging.size / size;
+    for (uint32_t y = 0; y < update->height; y += rows_at_once) {
+        uint32_t rows = update->height - y;
+        if (rows > rows_at_once)
+            rows = rows_at_once;
+        if (!radeon_wait(card, card->staging_number))
+            return -EIO;
+        for (uint32_t i = 0; i < rows; i++) {
+            if (!copy_from_user((uint8_t *)card->staging.data + (uint64_t)i * size,
+                                (uint64_t)update->colours +
+                                    (y + i) * update->row * sizeof(uint32_t), size))
+                return -EFAULT;
+        }
+        const struct radeon_rows part = {
+            .target = texture->address + (uint64_t)(update->y + y) * row +
+                      update->x * sizeof(uint32_t),
+            .source = card->staging.address,
+            .target_row = row,
+            .source_row = size,
+            .size = size,
+            .count = rows,
+        };
+        if (!radeon_copy_rows(card, &part, 1))
+            return -EIO;
+        card->staging_number = radeon_submit(card);
+    }
+    return 0;
 }
 
 /* The texture that the program for pixels reads, and how it does that. */
@@ -440,8 +493,8 @@ static void emit_shader_state(struct radeon *card, const struct gpu_context *con
 
 #define DRAW_WORDS 128 /* at most, for everything of a draw */
 
-static void emit_draw(struct radeon *card, const struct gpu_context *context,
-                      const struct gpu_draw *draw, uint64_t vertices)
+static void emit_state(struct radeon *card, const struct gpu_context *context,
+                       const struct gpu_draw *draw)
 {
     RADEON_SET(card, PA_SC_VPORT_SCISSOR_0_TL,
                WINDOW_OFFSET_DISABLE | draw->scissor_x | draw->scissor_y << 16,
@@ -453,15 +506,42 @@ static void emit_draw(struct radeon *card, const struct gpu_context *context,
     emit_depth_state(card, draw);
     emit_colour_state(card, draw);
     emit_shader_state(card, context, draw);
+}
 
-    uint32_t size = draw->count * (uint32_t)sizeof(struct gpu_vertex);
-    vertices += draw->first * sizeof(struct gpu_vertex);
+static void emit_triangles(struct radeon *card, uint64_t vertices, uint32_t first, uint32_t count)
+{
+    uint32_t size = count * (uint32_t)sizeof(struct gpu_vertex);
+    vertices += first * sizeof(struct gpu_vertex);
     RADEON_SET(card, SQ_VTX_RESOURCE_VS, (uint32_t)vertices, size - 1,
                VTX_BASE_ADDRESS_HI((uint32_t)(vertices >> 32)) |
                VTX_STRIDE((uint32_t)sizeof(struct gpu_vertex)), 1, 0, 0, VTX_VALID);
     RADEON_EMIT(card, PACKET_INDEX_TYPE, 0);
     RADEON_EMIT(card, PACKET_NUM_INSTANCES, 1);
-    RADEON_EMIT(card, PACKET_DRAW_INDEX_AUTO, draw->count, DRAW_AUTO_INDEX);
+    RADEON_EMIT(card, PACKET_DRAW_INDEX_AUTO, count, DRAW_AUTO_INDEX);
+}
+
+/* What has to come before all drawing. */
+static void emit_start(struct radeon *card, const struct gpu_context *context, uint64_t image)
+{
+    /* Its caches may still have what was in the buffer for vertices before. */
+    RADEON_EMIT(card, PACKET_SURFACE_SYNC, TC_ACTION_ENA | VC_ACTION_ENA | SH_ACTION_ENA,
+                UINT32_MAX, 0, 10);
+    emit_image(card, context, image);
+    RADEON_SET(card, SQ_PGM_START_VS, (uint32_t)(radeon_vertex_shader(card) >> 8));
+}
+
+/* While the card draws from one buffer for vertices, the other one can be filled. Returns NULL if the
+ * card hangs. */
+static const struct radeon_buffer *wait_for_vertices(struct radeon *card)
+{
+    unsigned index = card->next_vertices;
+    return radeon_wait(card, card->vertices_numbers[index]) ? &card->vertices[index] : NULL;
+}
+
+static void submit_vertices(struct radeon *card)
+{
+    card->vertices_numbers[card->next_vertices] = radeon_submit(card);
+    card->next_vertices = !card->next_vertices;
 }
 
 static bool has_textures(const struct gpu_context *context, const struct gpu_draw *draws,
@@ -483,32 +563,150 @@ static int draw(struct gpu_context *context, const struct gpu_draw *draws, unsig
     if (!has_textures(context, draws, draw_count))
         return -EINVAL;
 
-    /* While the card draws from one buffer, the other one can be filled. */
-    unsigned index = card->next_vertices;
-    const struct radeon_buffer *vertices = &card->vertices[index];
-    if (!radeon_wait(card, card->vertices_numbers[index]))
+    const struct radeon_buffer *vertices = wait_for_vertices(card);
+    if (!vertices)
         return -EIO;
     if (!copy_from_user(vertices->data, user_vertices, vertex_count * sizeof(struct gpu_vertex)))
         return -EFAULT;
 
     if (!radeon_reserve(card, DRAW_WORDS))
         return -EIO;
-    /* Its caches may still have what was in this buffer before. */
-    RADEON_EMIT(card, PACKET_SURFACE_SYNC, TC_ACTION_ENA | VC_ACTION_ENA | SH_ACTION_ENA,
-                UINT32_MAX, 0, 10);
-    emit_image(card, context);
-    RADEON_SET(card, SQ_PGM_START_VS, (uint32_t)(radeon_vertex_shader(card) >> 8));
+    emit_start(card, context, context->colours);
     for (unsigned i = 0; i < draw_count; i++) {
         const struct gpu_draw *next = &draws[i];
         if (next->count == 0 || next->scissor_width == 0 || next->scissor_height == 0)
             continue;
         if (!radeon_reserve(card, DRAW_WORDS))
             return -EIO;
-        emit_draw(card, context, next, vertices->address);
+        emit_state(card, context, next);
+        emit_triangles(card, vertices->address, next->first, next->count);
     }
-    card->vertices_numbers[index] = radeon_submit(card);
-    card->next_vertices = !index;
+    submit_vertices(card);
     return 0;
+}
+
+/* --- The screen ------------------------------------------------------------ */
+
+/* A whole number as the bits of a floating point number. It must be below 1 << 24. */
+static uint32_t float_bits(uint32_t number)
+{
+    if (number == 0)
+        return 0;
+    uint32_t exponent = 31 - (uint32_t)__builtin_clz(number);
+    return (127 + exponent) << 23 | (number << (23 - exponent) & 0x7FFFFF);
+}
+
+/* Places are divided by this, so that they are between 0 and 1, and multiplied again. */
+#define PLACE_SCALE 8192
+
+_Static_assert(GPU_MAX_SIZE <= PLACE_SCALE, "the largest place in an image");
+
+/* Two triangles for each area. The place in the texture is that in the image, in pixels. */
+static void fill_areas(uint32_t *words, const struct display_area *areas, unsigned count)
+{
+    static const uint8_t corners[6][2] = { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 0, 1 }, { 1, 0 }, { 1, 1 } };
+    enum {
+        POSITION = offsetof(struct gpu_vertex, position) / sizeof(uint32_t),
+        TEXTURE = offsetof(struct gpu_vertex, texture) / sizeof(uint32_t),
+        WORDS = sizeof(struct gpu_vertex) / sizeof(uint32_t),
+    };
+    memset(words, 0, count * 6 * sizeof(struct gpu_vertex));
+    for (unsigned i = 0; i < count * 6; i++, words += WORDS) {
+        const struct display_area *area = &areas[i / 6];
+        uint32_t x = (uint32_t)(area->x + corners[i % 6][0] * area->width);
+        uint32_t y = (uint32_t)(area->y + corners[i % 6][1] * area->height);
+        words[POSITION] = words[TEXTURE] = float_bits(x);
+        words[POSITION + 1] = words[TEXTURE + 1] = float_bits(y);
+        words[POSITION + 3] = float_bits(PLACE_SCALE);
+        words[TEXTURE + 2] = float_bits(1);
+    }
+}
+
+/* Soften the corners in some areas of an image, which gives another one. */
+static int smooth(struct gpu_context *context, const struct display_area *areas, unsigned count)
+{
+    struct radeon *card = context->card;
+    if (!context->smoothed)
+        context->smoothed = radeon_allocate(card, image_size(context));
+    if (!context->smoothed)
+        return -ENOMEM;
+    const struct radeon_buffer *vertices = wait_for_vertices(card);
+    if (!vertices)
+        return -EIO;
+    fill_areas(vertices->data, areas, count);
+    if (!radeon_reserve(card, 2 * DRAW_WORDS + RADEON_FLUSH_WORDS))
+        return -EIO;
+
+    /* The constants here are not computed with, either. */
+    struct gpu_draw draw = {
+        .scale = { PLACE_SCALE, PLACE_SCALE, 0 },
+        .scissor_width = context->width,
+        .scissor_height = context->height,
+        .texture = -1,
+        .min_filter = GPU_NEAREST,
+        .mag_filter = GPU_NEAREST,
+        .wrap_s = GPU_CLAMP,
+        .wrap_t = GPU_CLAMP,
+        .alpha_test = GPU_ALWAYS,
+        .depth_test = GPU_ALWAYS,
+        .source_factor = GPU_ONE,
+        .target_factor = GPU_ZERO,
+        .colour_mask = 0xF,
+    };
+    const struct texture image = { context->colours, context->colours, context->width,
+                                   context->height, 1 };
+    radeon_emit_flush(card);
+    emit_start(card, context, context->smoothed);
+    emit_state(card, context, &draw);
+    /* Another program than it has chosen. */
+    RADEON_SET(card, SQ_PGM_START_PS, (uint32_t)(radeon_smooth_shader(card) >> 8));
+    RADEON_SET(card, SQ_PGM_RESOURCES_PS, NUM_GPRS(RADEON_SMOOTH_REGISTERS) | DX10_CLAMP);
+    emit_texture(card, &image, &draw);
+    radeon_emit_registers(card, SQ_ALU_CONSTANT_PS, radeon_smooth_constants[0],
+                          sizeof(radeon_smooth_constants) / sizeof(uint32_t));
+    emit_triangles(card, vertices->address, 0, count * 6);
+    submit_vertices(card);
+    return 0;
+}
+
+static int show(struct gpu_context *context, const struct screen_picture *screen,
+                const struct display_area *areas, unsigned count, bool is_smooth)
+{
+    struct radeon *card = context->card;
+    struct radeon_rows parts[GPU_MAX_AREAS];
+    uint64_t picture = radeon_find_picture(card, screen);
+    if (!picture)
+        return -ENODEV;
+    if (!is_alive(context))
+        return -EIO;
+    int error = is_smooth ? smooth(context, areas, count) : 0;
+    if (error)
+        return error;
+    const uint32_t row = row_size(card, context->width) * (uint32_t)sizeof(uint32_t);
+    for (unsigned i = 0; i < count; i++) {
+        uint64_t x = (uint64_t)areas[i].x * sizeof(uint32_t), y = (uint64_t)areas[i].y;
+        parts[i] = (struct radeon_rows){
+            .target = picture + y * screen->pitch + x,
+            .source = (is_smooth ? context->smoothed : context->colours) + y * row + x,
+            .target_row = (uint32_t)screen->pitch,
+            .source_row = row,
+            .size = (uint32_t)areas[i].width * (uint32_t)sizeof(uint32_t),
+            .count = (uint32_t)areas[i].height,
+        };
+    }
+    return radeon_copy_rows(card, parts, count) && radeon_submit(card) ? 0 : -EIO;
+}
+
+static void finish(struct gpu_card *gpu_card)
+{
+    struct radeon *card = (struct radeon *)gpu_card;
+    if (card->state == RADEON_RUNNING)
+        radeon_wait(card, card->last_number);
+}
+
+static bool is_busy(const struct gpu_card *gpu_card)
+{
+    return radeon_is_busy((const struct radeon *)gpu_card);
 }
 
 /* --------------------------------------------------------------------------- */
@@ -546,6 +744,8 @@ static void describe(struct gpu_card *gpu_card, struct gpu_info *info)
         length = sizeof(info->name) - 1;
     memcpy(info->name, card->name, length);
     info->memory = card->memory_size;
+    struct screen_picture screen;
+    info->has_screen = screen_get_picture(&screen) && radeon_find_picture(card, &screen);
 }
 
 const struct gpu_operations radeon_operations = {
@@ -556,4 +756,8 @@ const struct gpu_operations radeon_operations = {
     .set_texture = set_texture,
     .draw = draw,
     .read = read_image,
+    .update_texture = update_texture,
+    .show = show,
+    .finish = finish,
+    .is_busy = is_busy,
 };

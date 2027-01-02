@@ -198,6 +198,12 @@ static void resized(struct window *window, int width, int height)
     (void)window, (void)width, (void)height;
 }
 
+/* And this. What the desktop draws is the same until the program sends something else. */
+static void activated(struct window *window, bool is_active)
+{
+    (void)window, (void)is_active;
+}
+
 static bool closing(struct window *window)
 {
     struct message message = { .type = MESSAGE_CLOSING };
@@ -260,6 +266,7 @@ static bool open_window(struct program *program, const struct message *message, 
         .key = handle_key,
         .pointer = handle_pointer,
         .resized = message->open.is_resizable ? resized : NULL,
+        .activated = activated,
         .closing = closing,
         .closed = closed,
         .draw_small = owner ? NULL : draw_small,
