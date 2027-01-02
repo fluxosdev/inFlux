@@ -327,6 +327,8 @@ struct window {
     /* For the desktop. */
     bool is_minimized; /* it is in the dock */
     bool is_outdated;  /* and looks different there by now */
+    bool is_maximized; /* it covers all above the dock */
+    struct area restored; /* its frame from before that */
 };
 
 /* Show a new window on top of all others. It goes to the middle of its owner, if it has one. If the

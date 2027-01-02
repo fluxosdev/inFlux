@@ -2,8 +2,8 @@
 
 /*
  * The windows and what their frames can do. From the outside to the inside, a frame has a black
- * line, a raised border, and a title bar with the title in the middle and buttons to minimize and to
- * close the window on the right. The active window, which gets the keys, has a pattern of ridges next
+ * line, a raised border, and a title bar with the title in the middle and buttons to minimize, to
+ * maximize and to close the window on the right. The active window, which gets the keys, has a pattern of ridges next
  * to its title. Those that are minimized are only in the dock.
  */
 
@@ -20,7 +20,7 @@ static struct window *top;       /* the active one */
 static struct window *minimized; /* the first one; these are not below `top` */
 
 /* On the title bar, from right to left. */
-enum button { CLOSE_BUTTON, MINIMIZE_BUTTON, NO_BUTTON };
+enum button { CLOSE_BUTTON, MAXIMIZE_BUTTON, MINIMIZE_BUTTON, NO_BUTTON };
 
 /* --- Places ---------------------------------------------------------------- */
 
@@ -31,24 +31,34 @@ struct area window_content(const struct window *window)
                           frame.width - 2 * BORDER, frame.height - 2 * BORDER - TITLE_HEIGHT };
 }
 
-/* How many buttons a window has. */
-static int button_count(const struct window *window)
+static bool has_button(const struct window *window, enum button button)
 {
-    return window->type->draw_small ? 2 : 1;
+    return button == CLOSE_BUTTON || (button == MAXIMIZE_BUTTON && window->type->resized) ||
+           (button == MINIMIZE_BUTTON && window->type->draw_small);
+}
+
+/* How many of the buttons before this one a window has, which is its place from the right. */
+static int buttons_before(const struct window *window, enum button button)
+{
+    int count = 0;
+    for (int i = 0; i < (int)button; i++)
+        count += has_button(window, (enum button)i);
+    return count;
 }
 
 static struct area button_of(const struct window *window, enum button button)
 {
     struct area frame = window->frame;
-    int from_right = BORDER + 1 + BUTTON_WIDTH + (int)button * BUTTON_STEP;
+    int from_right = BORDER + 1 + BUTTON_WIDTH + buttons_before(window, button) * BUTTON_STEP;
     return (struct area){ frame.x + frame.width - from_right, frame.y + BORDER + 1, BUTTON_WIDTH,
                           BUTTON_HEIGHT };
 }
 
 static enum button button_at(const struct window *window, int x, int y)
 {
-    for (int i = 0; i < button_count(window); i++) {
-        if (area_contains(button_of(window, (enum button)i), x, y))
+    for (int i = 0; i < NO_BUTTON; i++) {
+        if (has_button(window, (enum button)i) &&
+            area_contains(button_of(window, (enum button)i), x, y))
             return (enum button)i;
     }
     return NO_BUTTON;
@@ -85,7 +95,7 @@ static unsigned sides_at(const struct window *window, int x, int y)
     struct area frame = window->frame;
     struct area inside = { frame.x + BORDER, frame.y + BORDER, frame.width - 2 * BORDER,
                            frame.height - 2 * BORDER };
-    if (!window->type->resized || !area_contains(frame, x, y) || area_contains(inside, x, y))
+    if (!window->type->resized || window->is_maximized || !area_contains(frame, x, y) || area_contains(inside, x, y))
         return 0;
     x -= frame.x;
     y -= frame.y;
@@ -109,6 +119,15 @@ static enum button pressed_button = NO_BUTTON; /* the one of the active window *
 
 static void draw_button(const struct window *window, enum button button)
 {
+    static const char *const restore[7] = {
+        "  XXXXXX",
+        "  X    X",
+        "XXXXXX X",
+        "XXXXXX X",
+        "X    XXX",
+        "X    X  ",
+        "XXXXXX  ",
+    };
     static const char *const patterns[][7] = {
         [CLOSE_BUTTON] = {
             "XX    XX",
@@ -118,6 +137,15 @@ static void draw_button(const struct window *window, enum button button)
             "  XXXX  ",
             " XX  XX ",
             "XX    XX",
+        },
+        [MAXIMIZE_BUTTON] = {
+            "XXXXXXXX",
+            "XXXXXXXX",
+            "X      X",
+            "X      X",
+            "X      X",
+            "X      X",
+            "XXXXXXXX",
         },
         [MINIMIZE_BUTTON] = {
             "        ",
@@ -138,14 +166,16 @@ static void draw_button(const struct window *window, enum button button)
         draw_sunken(x + 1, y + 1, area.width - 2, area.height - 2);
     else
         draw_raised(x + 1, y + 1, area.width - 2, area.height - 2);
-    draw_pattern(x + 4 + pressed, y + 3 + pressed, patterns[button], 7, 0);
+    bool is_restore = button == MAXIMIZE_BUTTON && window->is_maximized;
+    draw_pattern(x + 4 + pressed, y + 3 + pressed, is_restore ? restore : patterns[button], 7, 0);
 }
 
 static void draw_title(const struct window *window)
 {
     int width = window->frame.width;
     /* The same on both sides, to be in the middle. */
-    int margin = BORDER + BUTTON_WIDTH + 6 + (button_count(window) - 1) * BUTTON_STEP;
+    int margin = BORDER + BUTTON_WIDTH + 6 +
+                 (buttons_before(window, NO_BUTTON) - 1) * BUTTON_STEP;
     char title[sizeof(window->title) + 4];
     shorten_text(&font_bold, window->title, width - 2 * margin, title, sizeof(title));
     int text = text_width(&font_bold, title, strlen(title));
@@ -192,13 +222,15 @@ static void draw_frame(const struct window *window)
     draw_outline(0, 0, width, height, COLOUR_OUTLINE);
     draw_raised(1, 1, width - 2, height - 2);
     draw_sunken(BORDER - 1, BORDER - 1, width - 2 * BORDER + 2, height - 2 * BORDER + 2);
-    if (window->type->resized)
+    if (window->type->resized && !window->is_maximized)
         draw_corners(width, height);
     fill(BORDER, BORDER + TITLE_HEIGHT - 2, width - 2 * BORDER, 1, COLOUR_SHADE);
     fill(BORDER, BORDER + TITLE_HEIGHT - 1, width - 2 * BORDER, 1, COLOUR_LIGHT);
     draw_title(window);
-    for (int i = 0; i < button_count(window); i++)
-        draw_button(window, (enum button)i);
+    for (int i = 0; i < NO_BUTTON; i++) {
+        if (has_button(window, (enum button)i))
+            draw_button(window, (enum button)i);
+    }
 }
 
 static bool covers(struct area outer, struct area inner)
@@ -499,21 +531,56 @@ static void fit_to_screen(struct window *window)
     set_frame(window, frame);
 }
 
+/* Make a window smaller if needed, and move it until all of it is above the dock, if possible. */
+static void fit(struct window *window)
+{
+    if (window->type->resized)
+        fit_to_screen(window);
+    struct area frame = window->frame;
+    if (frame.x + frame.width > screen_width)
+        frame.x = screen_width - frame.width;
+    if (frame.y + frame.height > dock_area().y)
+        frame.y = dock_area().y - frame.height;
+    if (frame.x < 0)
+        frame.x = 0;
+    if (frame.y < 0)
+        frame.y = 0;
+    set_frame(window, frame);
+}
+
+/* All of the screen above the dock, as far as the window can be that large. The steps of its size do
+ * not matter here, so that no gap is left. */
+static struct area maximized_frame(const struct window *window)
+{
+    const struct window_type *type = window->type;
+    return (struct area){ 0, 0,
+        limit_size(screen_width, type->min_width, type->max_width, 0, 2 * BORDER),
+        limit_size(dock_area().y, type->min_height, type->max_height, 0,
+                   2 * BORDER + TITLE_HEIGHT) };
+}
+
+/* Maximize a window, or give it the place and size from before. */
+static void toggle_maximized(struct window *window)
+{
+    window->is_maximized = !window->is_maximized;
+    draw_later(title_of(window)); /* the button looks different, even if nothing else does */
+    if (window->is_maximized) {
+        window->restored = window->frame;
+        set_frame(window, maximized_frame(window));
+    } else {
+        set_frame(window, window->restored);
+        fit(window); /* the screen can have become smaller since */
+    }
+    draw_later(window->frame); /* the border looks different as well */
+}
+
 static void fit_all(struct window *first)
 {
     for (struct window *window = first; window; window = window->below) {
-        if (window->type->resized)
-            fit_to_screen(window);
-        struct area frame = window->frame;
-        if (frame.x + frame.width > screen_width)
-            frame.x = screen_width - frame.width;
-        if (frame.y + frame.height > dock_area().y)
-            frame.y = dock_area().y - frame.height;
-        if (frame.x < 0)
-            frame.x = 0;
-        if (frame.y < 0)
-            frame.y = 0;
-        set_frame(window, frame);
+        if (window->is_maximized)
+            set_frame(window, maximized_frame(window));
+        else
+            fit(window);
     }
 }
 
@@ -611,7 +678,7 @@ static void press(struct window *window, const struct pointer *pointer)
         draw_later(button_of(window, pushed));
     } else if ((moved_sides = sides_at(window, pointer->x, pointer->y))) {
         action = RESIZING;
-    } else if (area_contains(title_of(window), pointer->x, pointer->y)) {
+    } else if (!window->is_maximized && area_contains(title_of(window), pointer->x, pointer->y)) {
         action = MOVING;
     }
 }
@@ -641,6 +708,8 @@ static void release(const struct pointer *pointer)
         used = NULL;
         if (inside && pushed == MINIMIZE_BUTTON)
             minimize(window);
+        else if (inside && pushed == MAXIMIZE_BUTTON)
+            toggle_maximized(window);
         else if (inside && (!closing || closing(window)))
             window_close(window);
         return;

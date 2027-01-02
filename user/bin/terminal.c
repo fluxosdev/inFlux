@@ -23,6 +23,7 @@ struct terminal {
     struct window window;
     int fd;
     int columns, rows;
+    int width, height; /* of the content, which can be a bit more than the cells need */
     struct terminal_cell *cells; /* what is shown */
     struct terminal_state state;
     struct scrollbar bar; /* the first line of the history has position 0 */
@@ -58,10 +59,8 @@ static void draw(struct window *window, int width, int height)
     const struct terminal *terminal = (const struct terminal *)window;
     int text_width = width - SCROLLBAR_WIDTH;
     uint32_t background = palette[0];
-    fill(0, 0, text_width, EDGE, background);
-    fill(0, height - EDGE, text_width, EDGE, background);
-    fill(0, 0, EDGE, height, background);
-    fill(text_width - EDGE, 0, EDGE, height, background);
+    /* Also what is left over beside the cells, if the window is not made of whole ones. */
+    fill(0, 0, text_width, height, background);
     draw_sunken(0, 0, text_width, height);
     scrollbar_draw(&terminal->bar, bar_area(width, height));
 
@@ -148,9 +147,7 @@ static void update(struct terminal *terminal)
 
     if (bar.total != terminal->bar.total || bar.visible != terminal->bar.visible ||
         bar.position != terminal->bar.position) {
-        struct area frame = { 0, 0, terminal->columns * FONT_WIDTH + EXTRA_WIDTH,
-                              terminal->rows * FONT_HEIGHT + EXTRA_HEIGHT };
-        window_area_changed(&terminal->window, bar_area(frame.width, frame.height));
+        window_area_changed(&terminal->window, bar_area(terminal->width, terminal->height));
     }
     bool again = bar.position - state.history != terminal->bar.position - terminal->state.history;
     terminal->bar = bar;
@@ -220,8 +217,7 @@ static void handle_pointer(struct window *window, const struct pointer *pointer)
 {
     struct terminal *terminal = (struct terminal *)window;
     struct scrollbar bar = terminal->bar;
-    struct area area = bar_area(terminal->columns * FONT_WIDTH + EXTRA_WIDTH,
-                                terminal->rows * FONT_HEIGHT + EXTRA_HEIGHT);
+    struct area area = bar_area(terminal->width, terminal->height);
     scrollbar_pointer(&bar, area, pointer);
     int position = bar.position;
     bar.position = terminal->bar.position;
@@ -251,6 +247,8 @@ static void resized(struct window *window, int width, int height)
     }
     free(terminal->cells);
     terminal->cells = cells;
+    terminal->width = width;
+    terminal->height = height;
     terminal->columns = columns;
     terminal->rows = rows;
     update(terminal);
