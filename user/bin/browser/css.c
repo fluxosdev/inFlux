@@ -1,3 +1,5 @@
+#include <math.h>
+
 #include "rules.h"
 
 /* Reading style sheets. What is not valid or not known is skipped, as it can be from the future. */
@@ -161,18 +163,23 @@ static void read_number(struct scanner *scanner, struct token *token)
         }
     }
     int64_t number = whole * FIXED_ONE + (part * FIXED_ONE + divisor / 2) / divisor;
+    double decimal = (double)whole + (double)part / (double)divisor;
     size_t sign = peek(scanner, 1) == '-' || peek(scanner, 1) == '+';
     if (to_lower(peek(scanner, 0)) == 'e' && is_digit(peek(scanner, 1 + sign))) {
         bool is_small = peek(scanner, 1) == '-';
         int exponent = 0;
         for (scanner->at += 1 + sign; is_digit(peek(scanner, 0)); scanner->at++)
             exponent = exponent < 100 ? exponent * 10 + *scanner->at - '0' : exponent;
+        if (decimal != 0)
+            decimal *= pow(10, is_small ? -exponent : exponent);
         for (; exponent > 0 && number > 0 && number < most * FIXED_ONE; exponent--)
             number = is_small ? number / 10 : number * 10;
     }
     if (number > most * FIXED_ONE)
         number = most * FIXED_ONE;
     token->number = (fixed)(is_negative ? -number : number);
+    decimal = fmin(decimal, most);
+    token->decimal = is_negative ? -decimal : decimal;
     if (peek(scanner, 0) == '%') {
         scanner->at++;
         token->type = TOKEN_PERCENT;
@@ -303,10 +310,18 @@ static struct text read_until(struct scanner *scanner, const char *ends, char *e
 
 /* --- Selectors -------------------------------------------------------------- */
 
+struct layers {
+    struct cascade_layer *roots;
+    struct layer_reference **end;
+};
+
 struct parser {
     struct page *page;
     struct arena *arena;
     const char *base; /* what addresses are relative to */
+    const struct sheet *next_import;
+    struct cascade_layer *layer;
+    struct layers *layers;
     bool is_default;
     int depth;
 };
@@ -714,7 +729,10 @@ static void add_rule(struct parser *parser, const struct selector *selectors,
         return;
     struct page *page = parser->page;
     struct rule *rule = arena_get(parser->arena, sizeof(*rule));
-    *rule = (struct rule){ declarations, media, parser->is_default };
+    *rule = (struct rule){ .declarations = declarations, .media = media, .layer = parser->layer,
+                           .is_default = parser->is_default };
+    for (const struct declaration *d = declarations; d; d = d->next)
+        rule->has_important |= d->is_important;
     page->rule_count++;
     for (const struct selector *selector = selectors; selector; selector = selector->next) {
         if (selector->pseudo == PSEUDO_OTHER)
@@ -787,26 +805,177 @@ static bool is_supported(struct parser *parser, struct text text, int depth)
     }
 }
 
+static struct token next_non_space(struct scanner *scanner)
+{
+    struct token token;
+    do {
+        token = css_next(scanner);
+    } while (token.type == TOKEN_SPACE);
+    return token;
+}
+
+/* A dot names a sublayer. Keep token boundaries so escaped dots stay part of the name. */
+static int layer_names(struct scanner *scanner, struct text names[MAX_NESTING], bool *has_more)
+{
+    int count = 0;
+    struct token token = next_non_space(scanner);
+    while (token.type == TOKEN_NAME && count < MAX_NESTING) {
+        if (text_is(token.text, "initial") || text_is(token.text, "inherit") ||
+            text_is(token.text, "unset") || text_is(token.text, "revert") ||
+            text_is(token.text, "revert-layer"))
+            return 0;
+        names[count++] = token.text;
+        token = css_next(scanner);
+        if (token.type == TOKEN_OTHER && token.c == '.') {
+            token = css_next(scanner);
+            continue;
+        }
+        if (token.type == TOKEN_SPACE)
+            token = next_non_space(scanner);
+        *has_more = token.type == TOKEN_OTHER && token.c == ',';
+        return *has_more || token.type == TOKEN_END ? count : 0;
+    }
+    return 0;
+}
+
+static struct cascade_layer *add_layer(struct parser *parser, struct cascade_layer *parent,
+                                       const struct atom *name, const struct media *media)
+{
+    struct cascade_layer **list = parent ? &parent->children : &parser->layers->roots;
+    while (*list && (!name || (*list)->name != name))
+        list = &(*list)->next;
+    if (!*list) {
+        *list = arena_get(parser->arena, sizeof(**list));
+        (*list)->name = name;
+        (*list)->parent = parent;
+    }
+    struct layer_reference *reference = arena_get(parser->arena, sizeof(*reference));
+    *reference = (struct layer_reference){ .layer = *list, .media = media };
+    *parser->layers->end = reference;
+    parser->layers->end = &reference->next;
+    return *list;
+}
+
+static struct cascade_layer *layer_path(struct parser *parser, const struct text names[], int count,
+                                        const struct media *media)
+{
+    struct cascade_layer *layer = parser->layer;
+    for (int i = 0; i < count; i++)
+        layer = add_layer(parser, layer, page_atom(parser->page, names[i]), media);
+    return layer;
+}
+
+static void layer_statement(struct parser *parser, struct text text, const struct media *media)
+{
+    struct scanner start = { text.start, text.start + text.length, parser->arena }, scanner = start;
+    struct text names[MAX_NESTING];
+    bool has_more;
+    /* Validate the whole statement before registering any of its layers. */
+    do {
+        if (!layer_names(&scanner, names, &has_more))
+            return;
+    } while (has_more);
+    scanner = start;
+    do {
+        int count = layer_names(&scanner, names, &has_more);
+        layer_path(parser, names, count, media);
+    } while (has_more);
+}
+
+static void parse_sheet(struct parser *parser, const struct sheet *sheet, const struct media *media);
 static void parse_rules(struct parser *parser, struct text text, const struct selector *outer,
                         const struct media *media);
 
+struct import_rule {
+    struct text names[MAX_NESTING];
+    struct text address, media;
+    int count;
+    bool is_layered;
+};
+
+static bool read_import(struct parser *parser, struct text text, struct import_rule *rule)
+{
+    struct scanner scanner = { text.start, text.start + text.length, parser->arena };
+    struct token token = next_non_space(&scanner);
+    if (token.type != TOKEN_URL && token.type != TOKEN_STRING)
+        return false;
+    rule->address = token.text;
+    const char *start = scanner.at;
+    token = next_non_space(&scanner);
+    rule->is_layered = (token.type == TOKEN_NAME || token.type == TOKEN_FUNCTION) &&
+                       text_is(token.text, "layer");
+    if (rule->is_layered) {
+        if (token.type == TOKEN_FUNCTION) {
+            struct text name = css_skip_block(&scanner);
+            struct scanner inside = { name.start, name.start + name.length, parser->arena };
+            bool has_more;
+            rule->count = layer_names(&inside, rule->names, &has_more);
+            if (rule->count == 0 || has_more)
+                return false;
+        }
+        start = scanner.at;
+        token = next_non_space(&scanner);
+    }
+    if (token.type == TOKEN_FUNCTION && text_is(token.text, "supports")) {
+        struct text condition = css_skip_block(&scanner);
+        if (!is_supported(parser, condition, 0) &&
+            !css_declarations(parser->page, parser->arena, condition, parser->base))
+            return false;
+        start = scanner.at;
+    }
+    rule->media = text_trim((struct text){ start, (size_t)(scanner.end - start) });
+    return true;
+}
+
 /* A rule that starts with an @. The scanner is after its name. */
-static void parse_at_rule(struct parser *parser, struct scanner *scanner, struct text name,
+static void parse_at_rule(struct parser *parser, struct scanner *scanner, struct token at,
                           const struct selector *outer, const struct media *media)
 {
     char end;
     struct text condition = read_until(scanner, "{;", &end);
     scanner->at += end != '\0';
-    if (end != '{')
+    if (end != '{') {
+        if (text_is(at.text, "layer"))
+            layer_statement(parser, condition, media);
+        else if (parser->depth == 1 && text_is(at.text, "import")) {
+            const struct sheet *sheet = parser->next_import;
+            if (sheet && sheet->import_at == at.start) {
+                parser->next_import = sheet->next_import;
+                parse_sheet(parser, sheet, media);
+            }
+        }
         return;
+    }
     struct text inside = css_skip_block(scanner);
-    if (text_is(name, "media"))
+    struct parser nested = *parser;
+    if (text_is(at.text, "layer")) {
+        struct scanner name = { condition.start, condition.start + condition.length, parser->arena };
+        struct text names[MAX_NESTING];
+        bool has_more;
+        struct scanner first = name;
+        if (next_non_space(&first).type == TOKEN_END) {
+            nested.layer = add_layer(parser, parser->layer, NULL, media);
+        } else {
+            int count = layer_names(&name, names, &has_more);
+            if (count == 0 || has_more)
+                return;
+            nested.layer = layer_path(parser, names, count, media);
+        }
+    } else if (text_is(at.text, "media"))
         media = add_media(parser, media, condition);
-    else if (text_is(name, "supports") && !is_supported(parser, condition, 0))
+    else if (text_is(at.text, "supports") && !is_supported(parser, condition, 0))
         return;
-    else if (!text_is(name, "supports") && !text_is(name, "layer"))
+    else if (!text_is(at.text, "supports"))
         return; /* such as @font-face and @keyframes */
-    parse_rules(parser, inside, outer, media);
+    parse_rules(&nested, inside, outer, media);
+}
+
+static void finish_declarations(struct parser *parser, const struct selector *outer,
+                                struct declarations *list, const struct media *media)
+{
+    add_rule(parser, outer, list->first, media);
+    list->first = NULL;
+    list->end = &list->first;
 }
 
 /* Read rules. In another one, whose selectors are `outer`, there are also declarations. */
@@ -825,7 +994,8 @@ static void parse_rules(struct parser *parser, struct text text, const struct se
             (token.type == TOKEN_OTHER && (token.c == ';' || token.c == '}')))
             continue;
         if (token.type == TOKEN_AT) {
-            parse_at_rule(parser, &scanner, token.text, outer, media);
+            finish_declarations(parser, outer, &list, media);
+            parse_at_rule(parser, &scanner, token, outer, media);
             continue;
         }
         scanner.at = token.start;
@@ -841,12 +1011,12 @@ static void parse_rules(struct parser *parser, struct text text, const struct se
             continue;
         }
         struct text inside = css_skip_block(&scanner);
+        finish_declarations(parser, outer, &list, media);
         const struct selector *selectors = parse_selectors(parser, start, outer, false);
         if (selectors)
             parse_rules(parser, inside, selectors, media);
     }
-    if (outer)
-        add_rule(parser, outer, list.first, media);
+    finish_declarations(parser, outer, &list, media);
     parser->depth--;
 }
 
@@ -865,6 +1035,8 @@ struct sheet *page_add_sheet(struct page *page, struct sheet *before)
 void css_find_imports(struct page *page, struct sheet *sheet)
 {
     struct scanner scanner = { sheet->text, sheet->text + sheet->length, &page->arena };
+    struct parser parser = { .page = page, .arena = &page->arena, .base = sheet->base };
+    struct sheet **imports = &sheet->imports;
     if (sheet->length >= 3 && memcmp(sheet->text, "\xEF\xBB\xBF", 3) == 0)
         scanner.at += 3;
     for (;;) {
@@ -881,26 +1053,32 @@ void css_find_imports(struct page *page, struct sheet *sheet)
         if (!text_is(token.text, "import") || sheet->depth >= 4 ||
             page->sheet_file_count >= MAX_SHEET_FILES)
             continue;
-        struct scanner inside = { rest.start, rest.start + rest.length, &page->arena };
-        do {
-            token = css_next(&inside);
-        } while (token.type == TOKEN_SPACE);
-        if (token.type != TOKEN_STRING && token.type != TOKEN_URL)
+        const char *import_at = token.start;
+        struct import_rule rule = { 0 };
+        if (!read_import(&parser, rest, &rule))
             continue;
         char address[URL_SIZE];
-        const char *reference = arena_copy(&page->arena, token.text.start, token.text.length);
+        const char *reference = arena_copy(&page->arena, rule.address.start, rule.address.length);
         if (!url_resolve(sheet->base, reference, address))
             continue;
         struct sheet *other = page_add_sheet(page, sheet);
         other->node = sheet->node;
+        other->import_at = import_at;
+        *imports = other;
+        imports = &other->next_import;
         page->sheet_file_count++;
         other->address = other->base = arena_copy(&page->arena, address, strlen(address));
         other->depth = sheet->depth + 1;
-        struct text condition = text_trim((struct text){ inside.at,
-                                                         (size_t)(inside.end - inside.at) });
-        if (condition.length > 0 && !text_contains(condition, "layer") &&
-            !text_contains(condition, "supports"))
-            other->media = arena_copy(&page->arena, condition.start, condition.length);
+        if (rule.media.length)
+            other->media = arena_copy(&page->arena, rule.media.start, rule.media.length);
+        other->is_layered_import = rule.is_layered;
+        other->import_layer_count = rule.count;
+        if (rule.count) {
+            size_t size = sizeof(*rule.names) * (size_t)rule.count;
+            struct text *names = arena_get(&page->arena, size);
+            memcpy(names, rule.names, size);
+            other->import_layer = names;
+        }
     }
 }
 
@@ -912,6 +1090,7 @@ static void forget_rules(struct page *page)
     }
     page->other_rules = NULL;
     page->media = NULL;
+    page->layer_references = NULL;
     page->rule_count = 0;
     arena_clear(&page->rules);
 }
@@ -921,26 +1100,44 @@ static void parse_default(struct parser *parser, const char *sheet)
     parse_rules(parser, (struct text){ sheet, strlen(sheet) }, NULL, NULL);
 }
 
+static void parse_sheet(struct parser *parser, const struct sheet *sheet, const struct media *media)
+{
+    struct parser current = *parser;
+    current.base = sheet->base;
+    current.depth = 0;
+    current.next_import = sheet->imports;
+    if (sheet->media)
+        media = add_media(&current, media, (struct text){ sheet->media, strlen(sheet->media) });
+    if (sheet->is_layered_import)
+        current.layer = sheet->import_layer_count
+                            ? layer_path(parser, sheet->import_layer, sheet->import_layer_count, media)
+                            : add_layer(parser, parser->layer, NULL, media);
+    if (!sheet->text)
+        return;
+    struct text text = { sheet->text, sheet->length };
+    if (text.length >= 3 && memcmp(text.start, "\xEF\xBB\xBF", 3) == 0) {
+        text.start += 3;
+        text.length -= 3;
+    }
+    parse_rules(&current, text, NULL, media);
+}
+
 void css_parse_sheets(struct page *page)
 {
     forget_rules(page);
-    struct parser parser = { .page = page, .arena = &page->rules, .is_default = true };
+    struct layers layers = { .end = &page->layer_references };
+    struct parser parser = { .page = page, .arena = &page->rules, .is_default = true,
+                             .layers = &layers };
     parse_default(&parser, default_sheet);
     if (page->is_old)
         parse_default(&parser, old_sheet);
     if (page->runs_scripts)
         parse_default(&parser, script_sheet);
     parser.is_default = false;
-    for (const struct sheet *sheet = page->sheets; sheet; sheet = sheet->next) {
-        if (!sheet->text)
-            continue;
-        const struct media *media = NULL;
-        if (sheet->media)
-            media = add_media(&parser, NULL,
-                              (struct text){ sheet->media, strlen(sheet->media) });
-        parser.base = sheet->base;
-        parse_rules(&parser, (struct text){ sheet->text, sheet->length }, NULL, media);
-    }
+    layers.roots = NULL; /* the author owns a separate set of layers */
+    for (const struct sheet *sheet = page->sheets; sheet; sheet = sheet->next)
+        if (!sheet->import_at)
+            parse_sheet(&parser, sheet, NULL);
 }
 
 /* --- Selectors of scripts ------------------------------------------------------- */

@@ -461,16 +461,22 @@ void draw_shadows(const struct style *style, struct area area, const struct radi
 
 enum kind { LINEAR, RADIAL, CONIC };
 enum extent { FARTHEST_CORNER, FARTHEST_SIDE, CLOSEST_CORNER, CLOSEST_SIDE };
+enum interpolation { INTERPOLATE_DEFAULT, INTERPOLATE_SRGB, INTERPOLATE_OKLAB };
 
 struct stop {
-    float colour[4]; /* red, green and blue, which are multiplied by the opacity, and that */
+    float colour[4]; /* premultiplied components in the interpolation space, and alpha */
+    uint32_t srgb;
+    struct oklab lab;
     float at;        /* from 0 to 1 */
     bool has_place;
+    bool is_oklab;
     bool is_hint; /* there is no colour, but the middle between the others is here */
 };
 
 struct gradient {
     enum kind kind;
+    enum interpolation interpolation;
+    bool has_oklab;
     bool repeats;
     struct context context;
     struct stop stops[MAX_STOPS];
@@ -496,6 +502,7 @@ struct settings {
     struct size sizes[2];
     int size_count;
     struct size x, y;
+    enum interpolation interpolation;
 };
 
 static bool read_angle(const struct token *token, float *angle)
@@ -559,7 +566,15 @@ static bool read_settings(struct gradient *gradient, struct text text, bool is_o
                            &gradient->context);
             return true;
         } else if (token.type == TOKEN_NAME && text_is(token.text, "in")) {
-            return true; /* a way to mix colours, of which there only is one here */
+            do {
+                token = css_next(&scanner);
+            } while (token.type == TOKEN_SPACE);
+            if (token.type == TOKEN_NAME && text_is(token.text, "oklab"))
+                settings->interpolation = INTERPOLATE_OKLAB;
+            else if (token.type == TOKEN_NAME && text_is(token.text, "srgb"))
+                settings->interpolation = INTERPOLATE_SRGB;
+            else
+                return true; /* retain the existing fallback for other interpolation spaces */
         } else if (token.type == TOKEN_NAME && text_is(token.text, "to")) {
             settings->to_x = settings->to_y = 0;
             is_to = true;
@@ -620,11 +635,11 @@ static bool read_stop(struct gradient *gradient, struct text text, uint32_t curr
             if (!value_next(&scanner, &value))
                 return false;
             if (value.kind == VALUE_COLOUR) {
-                uint32_t colour = value.colour == COLOUR_CURRENT ? current : value.colour;
-                float opacity = (float)(colour >> 24);
-                for (int i = 0; i < 3; i++)
-                    stop.colour[i] = (float)(colour >> (16 - 8 * i) & 0xFF) * opacity / 255;
-                stop.colour[3] = opacity;
+                stop.srgb = value.colour == COLOUR_CURRENT ? current : value.colour;
+                stop.is_oklab = value.is_oklab;
+                if (stop.is_oklab)
+                    stop.lab = value.lab;
+                gradient->has_oklab |= stop.is_oklab;
                 stop.is_hint = false;
                 continue;
             }
@@ -667,6 +682,22 @@ static bool complete_stops(struct gradient *gradient)
     int count = gradient->count;
     if (count < 2 || stops[0].is_hint || stops[count - 1].is_hint)
         return false;
+    for (int i = 0; i < count; i++) {
+        struct stop *stop = &stops[i];
+        if (stop->is_hint)
+            continue;
+        float alpha = (float)(stop->srgb >> 24) / 255;
+        stop->colour[3] = alpha;
+        if (gradient->interpolation == INTERPOLATE_OKLAB) {
+            struct oklab lab = stop->is_oklab ? stop->lab : srgb_to_oklab(stop->srgb);
+            stop->colour[0] = lab.lightness * alpha;
+            stop->colour[1] = lab.a * alpha;
+            stop->colour[2] = lab.b * alpha;
+        } else {
+            for (int c = 0; c < 3; c++)
+                stop->colour[c] = (float)(stop->srgb >> (16 - 8 * c) & 255) * alpha;
+        }
+    }
     if (!stops[0].has_place)
         stops[0].at = 0, stops[0].has_place = true;
     if (!stops[count - 1].has_place)
@@ -711,7 +742,15 @@ static void find_colours(struct gradient *gradient)
         struct stop mixed = blend_stops(&stops[next - 1], &stops[next], part);
         if (i == 0 || i == STEPS - 1) /* these are also for what is before and after all */
             mixed = stops[i == 0 ? 0 : last];
-        uint32_t colour = (uint32_t)(mixed.colour[3] + 0.5f);
+        float alpha = mixed.colour[3];
+        if (gradient->interpolation == INTERPOLATE_OKLAB && alpha > 0) {
+            struct oklab lab = { mixed.colour[0] / alpha, mixed.colour[1] / alpha,
+                                 mixed.colour[2] / alpha };
+            uint32_t srgb = oklab_to_srgb(lab, alpha);
+            for (int c = 0; c < 3; c++)
+                mixed.colour[c] = (float)(srgb >> (16 - 8 * c) & 255) * alpha;
+        }
+        uint32_t colour = (uint32_t)(alpha * 255 + 0.5f);
         for (int c = 0; c < 3; c++)
             colour = colour << 8 | (uint32_t)(mixed.colour[c] + 0.5f);
         gradient->colours[i] = colour;
@@ -794,6 +833,9 @@ static bool read_gradient(const struct style *style, struct text text, struct ar
         if (!read_stop(gradient, next_layer(&rest), style->colour))
             return false;
     }
+    gradient->interpolation = settings.interpolation;
+    if (gradient->interpolation == INTERPOLATE_DEFAULT && gradient->has_oklab)
+        gradient->interpolation = INTERPOLATE_OKLAB;
     if (!complete_stops(gradient))
         return false;
     find_colours(gradient);

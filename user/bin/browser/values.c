@@ -1,3 +1,5 @@
+#include <math.h>
+
 #include "browser.h"
 
 /* The properties of CSS, and the values that they can have. */
@@ -434,15 +436,194 @@ static int hsl_part(int hue, int saturation, int lightness)
     return (part * 255 + FIXED_ONE / 2) / FIXED_ONE;
 }
 
-/* The cube root of a fraction and similar are not needed: the newer functions such as oklch() are
- * only shown as a grey of about the same lightness. */
+struct rgb {
+    double r, g, b;
+};
+
+static struct rgb linear_rgb(struct oklab lab)
+{
+    double l = lab.lightness + 0.3963377774 * lab.a + 0.2158037573 * lab.b;
+    double m = lab.lightness - 0.1055613458 * lab.a - 0.0638541728 * lab.b;
+    double s = lab.lightness - 0.0894841775 * lab.a - 1.2914855480 * lab.b;
+    l = l * l * l;
+    m = m * m * m;
+    s = s * s * s;
+    return (struct rgb){ +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                         -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                         -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s };
+}
+
+static double cube_root(double component)
+{
+    return component == 0 ? 0 : pow(component, 1.0 / 3);
+}
+
+static struct oklab linear_to_oklab(struct rgb rgb)
+{
+    double l = cube_root(0.4122214708 * rgb.r + 0.5363325363 * rgb.g + 0.0514459929 * rgb.b);
+    double m = cube_root(0.2119034982 * rgb.r + 0.6806995451 * rgb.g + 0.1073969566 * rgb.b);
+    double s = cube_root(0.0883024619 * rgb.r + 0.2817188376 * rgb.g + 0.6299787005 * rgb.b);
+    return (struct oklab){ +0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                          +1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                          +0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s };
+}
+
+static double linear_component(uint32_t byte)
+{
+    double value = (byte & 255) / 255.0;
+    return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4);
+}
+
+struct oklab srgb_to_oklab(uint32_t colour)
+{
+    return linear_to_oklab((struct rgb){ linear_component(colour >> 16),
+                                        linear_component(colour >> 8), linear_component(colour) });
+}
+
+static double clamp_component(double value)
+{
+    return value < 0 ? 0 : value > 1 ? 1 : value;
+}
+
+static int srgb_byte(double value)
+{
+    double encoded = value <= 0.0031308 ? 12.92 * value : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
+    return (int)(encoded * 255 + 0.5);
+}
+
+static bool in_srgb(struct rgb colour)
+{
+    return colour.r >= 0 && colour.r <= 1 && colour.g >= 0 && colour.g <= 1 &&
+           colour.b >= 0 && colour.b <= 1;
+}
+
+static struct rgb clip_rgb(struct rgb colour)
+{
+    return (struct rgb){ clamp_component(colour.r), clamp_component(colour.g),
+                         clamp_component(colour.b) };
+}
+
+static double clipping_error(struct oklab lab, struct rgb clipped)
+{
+    struct oklab mapped = linear_to_oklab(clipped);
+    double l = lab.lightness - mapped.lightness, a = lab.a - mapped.a, b = lab.b - mapped.b;
+    return sqrt(l * l + a * a + b * b);
+}
+
+/* CSS Color 4 binary search with local MINDE: reduce chroma while holding lightness and hue. */
+static struct rgb map_to_srgb(struct oklab lab)
+{
+    if (lab.lightness <= 0)
+        return (struct rgb){ 0, 0, 0 };
+    if (lab.lightness >= 1)
+        return (struct rgb){ 1, 1, 1 };
+    struct rgb rgb = linear_rgb(lab);
+    if (in_srgb(rgb))
+        return rgb;
+    struct rgb clipped = clip_rgb(rgb);
+    const double jnd = 0.02, epsilon = 0.0001;
+    if (clipping_error(lab, clipped) < jnd)
+        return clipped;
+    double chroma = sqrt((double)lab.a * lab.a + (double)lab.b * lab.b);
+    double low = 0, high = chroma;
+    bool low_in_gamut = true;
+    while (high - low > epsilon) {
+        double middle = (low + high) / 2, scale = middle / chroma;
+        struct oklab candidate = { lab.lightness, lab.a * scale, lab.b * scale };
+        rgb = linear_rgb(candidate);
+        if (low_in_gamut && in_srgb(rgb)) {
+            low = middle;
+            continue;
+        }
+        clipped = clip_rgb(rgb);
+        double error = clipping_error(candidate, clipped);
+        if (error >= jnd) {
+            high = middle;
+        } else {
+            if (jnd - error < epsilon)
+                break;
+            low_in_gamut = false;
+            low = middle;
+        }
+    }
+    return clipped;
+}
+
+uint32_t oklab_to_srgb(struct oklab lab, double alpha)
+{
+    struct rgb rgb = map_to_srgb(lab);
+    return make_colour(srgb_byte(rgb.r), srgb_byte(rgb.g), srgb_byte(rgb.b),
+                       (int)(clamp_component(alpha) * 255 + 0.5));
+}
+
+static struct token colour_component(struct scanner *scanner)
+{
+    struct token token;
+    do {
+        token = css_next(scanner);
+    } while (token.type == TOKEN_SPACE);
+    if (token.type == TOKEN_NAME && text_is(token.text, "none"))
+        token.type = TOKEN_NUMBER;
+    return token;
+}
+
+static bool parse_oklab(struct text text, struct arena *arena, bool is_lch, struct value *value)
+{
+    struct scanner scanner = { text.start, text.start + text.length, arena };
+    double components[4] = { 0, 0, 0, 1 };
+    for (int i = 0; i < 4; i++) {
+        struct token token = colour_component(&scanner);
+        if (i == 3) {
+            if (token.type == TOKEN_END)
+                break;
+            if (token.type != TOKEN_OTHER || token.c != '/')
+                return false;
+            token = colour_component(&scanner);
+        }
+        double number = token.decimal;
+        if (is_lch && i == 2) {
+            if (token.type == TOKEN_DIMENSION) {
+                if (text_is(token.text, "turn"))
+                    number *= 360;
+                else if (text_is(token.text, "rad"))
+                    number *= 180 / M_PI;
+                else if (text_is(token.text, "grad"))
+                    number *= 0.9;
+                else if (!text_is(token.text, "deg"))
+                    return false;
+            } else if (token.type != TOKEN_NUMBER) {
+                return false;
+            }
+        } else if (token.type == TOKEN_PERCENT) {
+            number *= i == 0 || i == 3 ? 0.01 : 0.004;
+        } else if (token.type != TOKEN_NUMBER) {
+            return false;
+        }
+        components[i] = number;
+    }
+    if (colour_component(&scanner).type != TOKEN_END)
+        return false;
+    double a = components[1], b = components[2];
+    if (is_lch) {
+        double hue = fmod(b, 360) * M_PI / 180;
+        double chroma = fmax(a, 0);
+        a = chroma * cos(hue);
+        b = chroma * sin(hue);
+    }
+    value->lab = (struct oklab){ clamp_component(components[0]), a, b };
+    value->colour = oklab_to_srgb(value->lab, components[3]);
+    value->is_oklab = true;
+    return true;
+}
+
+/* Other colour spaces without conversion are still approximated by their lightness. */
 static bool parse_colour_function(struct text name, struct text inside, struct arena *arena,
                                   uint32_t *colour)
 {
     bool is_rgb = text_is(name, "rgb") || text_is(name, "rgba");
     bool is_hsl = text_is(name, "hsl") || text_is(name, "hsla");
-    bool is_other = text_is(name, "oklch") || text_is(name, "oklab") || text_is(name, "lch") ||
-                    text_is(name, "lab") || text_is(name, "hwb") || text_is(name, "color");
+    bool is_other = text_is(name, "lch") || text_is(name, "lab") ||
+                    text_is(name, "hwb") || text_is(name, "color");
     if (!is_rgb && !is_hsl && !is_other)
         return false;
     struct { fixed number; bool is_percent; } parts[4] = { { 0, false }, { 0, false },
@@ -489,10 +670,7 @@ static bool parse_colour_function(struct text name, struct text inside, struct a
                               hsl_part(hue, saturation, lightness),
                               hsl_part(hue - 120, saturation, lightness), opacity);
     } else {
-        bool is_first = text_is(name, "oklch") || text_is(name, "oklab");
-        int grey = parts[0].is_percent ? parts[0].number / 100 * 255 / FIXED_ONE
-                 : is_first ? parts[0].number * 255 / FIXED_ONE
-                            : parts[0].number / 100 * 255 / FIXED_ONE;
+        int grey = parts[0].number / 100 * 255 / FIXED_ONE;
         *colour = make_colour(grey, grey, grey, opacity);
     }
     return true;
@@ -576,6 +754,10 @@ static bool next_part(struct scanner *scanner, struct value *value, bool *is_val
         if (is_math(name)) {
             value->kind = VALUE_MATH;
             value->text = (struct text){ token.start, (size_t)(scanner->at - token.start) };
+        } else if (text_is(name, "oklab") || text_is(name, "oklch")) {
+            value->kind = VALUE_COLOUR;
+            *is_valid = parse_oklab(inside, scanner->arena, text_is(name, "oklch"), value);
+            return *is_valid;
         } else if (parse_colour_function(name, inside, scanner->arena, &value->colour)) {
             value->kind = VALUE_COLOUR;
         } else if (text_is(name, "light-dark") && !text_contains(inside, "light-dark")) {

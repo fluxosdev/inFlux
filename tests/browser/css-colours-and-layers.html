@@ -1,0 +1,108 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CSS colour and layer rendering test</title>
+<style>
+  @layer print-test, reset, imported, theme, components;
+  @import "css-colours-and-layers.css" layer(imported);
+  @import "css-colours-and-layers.css" layer(print-test) print;
+
+  /* An inactive conditional declaration must not reserve a place in the layer order. */
+  @media (max-width: 700px) {
+    @layer narrow {}
+  }
+  @layer middle, narrow;
+  @layer narrow { .media-order { background: #208040; } }
+  @layer middle { .media-order { background: #e03030; } }
+
+  body { margin: 0; background: white; }
+  main { display: grid; grid-template-columns: repeat(4, 80px); }
+  main > div { height: 36px; }
+  .marker { background: #e500e5; }
+
+  .lab { background: oklab(0.62795536 0.22486306 0.12584630); }
+  .lch { background: oklch(86.643961% 0.29482724 142.49534deg); }
+  .alpha { background: oklab(45.20137% -8.1141% -77.882% / 50%); }
+  .lch-alpha { background: oklch(0.62795536 0.25768331 29.233885 / 0.25); }
+  .turn { background: oklch(0.62795536 64.420827% .081205236turn); }
+  .invalid { background: #208040; background: oklch(0.7, 0.2, 30); }
+  .gamut { background: oklch(0.7 0.4 40); }
+  .variable { --test-colour: oklab(0.62795536 0.22486306 0.12584630); background: var(--test-colour); }
+  .gradient { background: linear-gradient(to right, oklab(0.5 0.18 0), oklch(0.75 0.06 200)); }
+  .gradient-alpha {
+    background: linear-gradient(to right in oklab, oklab(0.62795536 0.22486306 0.12584630 / 0), #f00);
+  }
+  .gradient-srgb {
+    background: linear-gradient(to right in srgb, oklab(0.62795536 0.22486306 0.12584630), blue);
+  }
+
+  @layer theme {
+    .normal { background: #208040; }
+    .important { background: #e03030 !important; }
+    #unlayered { background: #e03030; }
+    .inline { background: #e03030 !important; }
+    .imported { background: #e03030 !important; }
+    .variable-layer { --layer-colour: #208040; }
+  }
+  @layer reset {
+    #normal { background: #e03030; }
+    .important { background: #208040 !important; }
+    #variable-layer { --layer-colour: #e03030; }
+  }
+  @layer imported.nested {
+    .print-import { background: #208040 !important; }
+  }
+  @layer components.buttons {
+    #nested { background: #e03030; }
+    .nested-important { background: #208040 !important; }
+  }
+  @layer components {
+    .nested { background: #208040; }
+    .nested-important { background: #e03030 !important; }
+    @layer { .anonymous { background: #e03030; } }
+  }
+  @layer {
+    .anonymous { background: #208040; }
+  }
+  .unlayered, .inline { background: #208040; }
+  .important { background: #e03030 !important; }
+  .variable-layer { background: var(--layer-colour); }
+  @layer {
+    .same-layer { background: #e03030; }
+    #specificity { background: #208040; }
+    .specificity, .source { background: #e03030; }
+    .source { background: #208040; }
+    .same-layer { background: #208040; }
+  }
+  @layer inherit { .invalid { background: #e03030 !important; } }
+</style>
+<style>
+  @layer reset { #normal { background: #e03030; } }
+</style>
+<main>
+  <div class="marker"></div>
+  <div class="lab"></div>
+  <div class="lch"></div>
+  <div class="alpha"></div>
+  <div class="turn"></div>
+  <div class="invalid"></div>
+  <div class="gamut"></div>
+  <div class="variable"></div>
+  <div class="gradient"></div>
+  <div class="gradient-alpha"></div>
+  <div class="gradient-srgb"></div>
+  <div id="normal" class="normal"></div>
+  <div class="important"></div>
+  <div id="unlayered" class="unlayered"></div>
+  <div class="inline" style="background: #208040 !important"></div>
+  <div class="imported"></div>
+  <div id="nested" class="nested"></div>
+  <div class="nested-important"></div>
+  <div class="anonymous"></div>
+  <div class="print-import"></div>
+  <div id="variable-layer" class="variable-layer"></div>
+  <div id="specificity" class="specificity"></div>
+  <div class="source"></div>
+  <div class="same-layer"></div>
+  <div class="media-order"></div>
+  <div class="lch-alpha"></div>
+</main>

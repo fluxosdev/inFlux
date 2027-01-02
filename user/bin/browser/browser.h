@@ -198,6 +198,11 @@ struct node {
 /* A style sheet, in the order in which they apply. */
 struct sheet {
     struct sheet *next;
+    struct sheet *imports, *next_import;
+    const char *import_at; /* the @import token in the referring sheet */
+    const struct text *import_layer;
+    int import_layer_count;
+    bool is_layered_import;
     const char *address; /* where it is, or NULL if it is in the page itself */
     const char *base;    /* what addresses in it are relative to */
     const char *text;    /* or NULL if it is not there yet */
@@ -232,6 +237,7 @@ struct page {
 
     /* For style.c. */
     struct media *media;
+    struct layer_reference *layer_references;
     struct entry *other_rules;
     int rule_count;
     int round; /* how often the styles have been found out */
@@ -449,6 +455,10 @@ struct style {
     const struct style *anonymous; /* for boxes that no element has, but that are in this one */
 };
 
+struct oklab {
+    float lightness, a, b;
+};
+
 /* What a declaration does with a property. */
 struct value {
     enum value_kind {
@@ -467,9 +477,15 @@ struct value {
         UNIT_PX, UNIT_EM, UNIT_REM, UNIT_EX, UNIT_CH, UNIT_PERCENT, UNIT_VW, UNIT_VH, UNIT_VMIN,
         UNIT_VMAX,
     } unit;
-    int number;
+    union {
+        int number;
+        bool is_oklab; /* for VALUE_COLOUR, whose original components are in lab */
+    };
     uint32_t colour;
-    struct text text;
+    union {
+        struct text text;
+        struct oklab lab;
+    };
 };
 
 struct declaration {
@@ -548,6 +564,8 @@ bool parse_colour(struct text text, uint32_t *colour);
 
 /* Put a colour on another one that is opaque. */
 uint32_t blend(uint32_t above, uint32_t below);
+struct oklab srgb_to_oklab(uint32_t colour);
+uint32_t oklab_to_srgb(struct oklab lab, double alpha);
 
 /* The parts of which style sheets consist. */
 struct token {
@@ -558,6 +576,7 @@ struct token {
     char c;            /* for TOKEN_OTHER */
     struct text text;  /* the name, the string or the unit */
     fixed number;
+    double decimal;    /* original precision, for colour components */
     bool is_integer;
     const char *start; /* where it is */
 };

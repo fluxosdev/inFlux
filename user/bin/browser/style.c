@@ -381,7 +381,8 @@ bool selector_matches(const struct node *node, const struct selector *list,
 
 struct matches {
     const struct entry *entries[MAX_MATCHES];
-    int count;
+    const struct entry *important[MAX_MATCHES];
+    int count, important_count;
 };
 
 static struct matches found[PSEUDO_OTHER]; /* for the element, ::before and ::after */
@@ -395,31 +396,37 @@ static void find_matches(const struct node *node, const struct entry *entry)
             compound_matches(node, entry->selector->last, 0) != MATCHES)
             continue;
         matches->entries[matches->count++] = entry;
+        if (entry->rule->has_important)
+            matches->important[matches->important_count++] = entry;
     }
 }
 
 /* Whether one counts more than the other. */
-static bool is_stronger(const struct entry *a, const struct entry *b)
+static bool is_stronger(const struct entry *a, const struct entry *b, bool important)
 {
     if (a->rule->is_default != b->rule->is_default)
-        return b->rule->is_default;
+        return important ? a->rule->is_default : b->rule->is_default;
+    int first = a->rule->layer ? a->rule->layer->order : INT32_MAX;
+    int second = b->rule->layer ? b->rule->layer->order : INT32_MAX;
+    if (first != second)
+        return important ? first < second : first > second;
     if (a->selector->specificity != b->selector->specificity)
         return a->selector->specificity > b->selector->specificity;
     return a->order > b->order;
 }
 
 /* Shell sort, with the strongest at the end. */
-static void sort(struct matches *matches)
+static void sort(const struct entry **entries, int count, bool important)
 {
     static const int gaps[] = { 301, 132, 57, 23, 10, 4, 1 };
     for (size_t g = 0; g < sizeof(gaps) / sizeof(gaps[0]); g++) {
         int gap = gaps[g];
-        for (int i = gap; i < matches->count; i++) {
-            const struct entry *entry = matches->entries[i];
+        for (int i = gap; i < count; i++) {
+            const struct entry *entry = entries[i];
             int j = i;
-            for (; j >= gap && is_stronger(matches->entries[j - gap], entry); j -= gap)
-                matches->entries[j] = matches->entries[j - gap];
-            matches->entries[j] = entry;
+            for (; j >= gap && is_stronger(entries[j - gap], entry, important); j -= gap)
+                entries[j] = entries[j - gap];
+            entries[j] = entry;
         }
     }
 }
@@ -765,29 +772,38 @@ struct sources {
 
 typedef void visit(struct page *page, struct declaration *declaration, void *context);
 
+static void visit_list(struct page *page, const struct declaration *list, bool important,
+                       visit *function, void *context)
+{
+    for (const struct declaration *d = list; d; d = d->next)
+        if (d->is_important == important)
+            function(page, (struct declaration *)d, context);
+}
+
 /* Call a function for all declarations, in the order in which they apply. */
 static void visit_all(struct page *page, const struct sources *sources, visit *function,
                       void *context)
 {
     const struct matches *matches = sources->matches;
     for (int important = 0; important < 2; important++) {
-        bool has_hints = important;
-        for (int i = 0; i <= matches->count; i++) {
-            const struct rule *rule = i < matches->count ? matches->entries[i]->rule : NULL;
+        const struct entry *const *entries = important ? matches->important : matches->entries;
+        int count = important ? matches->important_count : matches->count;
+        bool has_hints = important, has_inline = !important;
+        for (int i = 0; i <= count; i++) {
+            const struct rule *rule = i < count ? entries[i]->rule : NULL;
             if (!has_hints && (!rule || !rule->is_default)) {
-                for (const struct declaration *d = sources->hints; d; d = d->next)
-                    function(page, (struct declaration *)d, context);
+                visit_list(page, sources->hints, false, function, context);
                 has_hints = true;
             }
-            for (const struct declaration *d = rule ? rule->declarations : NULL; d; d = d->next) {
-                if (d->is_important == (important == 1))
-                    function(page, (struct declaration *)d, context);
+            if (!has_inline && (!rule || rule->is_default)) {
+                visit_list(page, sources->own, true, function, context);
+                has_inline = true;
             }
+            if (rule)
+                visit_list(page, rule->declarations, important, function, context);
         }
-        for (const struct declaration *d = sources->own; d; d = d->next) {
-            if (d->is_important == (important == 1))
-                function(page, (struct declaration *)d, context);
-        }
+        if (!important)
+            visit_list(page, sources->own, false, function, context);
     }
 }
 
@@ -1080,7 +1096,7 @@ static void style_node(struct page *page, struct node *node)
 {
     const struct style *parent = node->parent ? node->parent->style : NULL;
     for (int i = 0; i < PSEUDO_OTHER; i++)
-        found[i].count = 0;
+        found[i].count = found[i].important_count = 0;
     find_matches(node, page->other_rules);
     find_matches(node, node->name->tag_rules);
     for (int i = 0; i < node->class_count; i++) {
@@ -1092,8 +1108,10 @@ static void style_node(struct page *page, struct node *node)
     }
     if (node->id)
         find_matches(node, node->id->id_rules);
-    for (int i = 0; i < PSEUDO_OTHER; i++)
-        sort(&found[i]);
+    for (int i = 0; i < PSEUDO_OTHER; i++) {
+        sort(found[i].entries, found[i].count, false);
+        sort(found[i].important, found[i].important_count, true);
+    }
 
     struct sources sources = { .matches = &found[PSEUDO_NONE], .hints = find_hints(page, node) };
     const char *own = node_attribute(node, "style");
@@ -1112,6 +1130,42 @@ static void style_node(struct page *page, struct node *node)
     }
 }
 
+/* Rebuild the active tree in declaration order, then number children before their parent. */
+static void order_layers(struct page *page)
+{
+    for (const struct layer_reference *ref = page->layer_references; ref; ref = ref->next) {
+        struct cascade_layer *layer = ref->layer;
+        layer->order = 0;
+        layer->first_active = layer->last_active = layer->next_active = NULL;
+    }
+    struct cascade_layer root = { 0 };
+    for (const struct layer_reference *ref = page->layer_references; ref; ref = ref->next) {
+        struct cascade_layer *layer = ref->layer;
+        if (layer->order || (ref->media && !ref->media->matches))
+            continue;
+        struct cascade_layer *parent = layer->parent ? layer->parent : &root;
+        if (parent->last_active)
+            parent->last_active->next_active = layer;
+        else
+            parent->first_active = layer;
+        parent->last_active = layer;
+        layer->order = -1;
+    }
+    int order = 0;
+    for (struct cascade_layer *layer = root.first_active; layer;) {
+        while (layer->first_active)
+            layer = layer->first_active;
+        while (layer && !layer->next_active) {
+            layer->order = ++order;
+            layer = layer->parent;
+        }
+        if (layer) {
+            layer->order = ++order;
+            layer = layer->next_active;
+        }
+    }
+}
+
 void style_page(struct page *page)
 {
     values_zoom(page->zoom);
@@ -1119,6 +1173,7 @@ void style_page(struct page *page)
     for (struct media *media = page->media; media; media = media->next)
         media->matches = (!media->outer || media->outer->matches) &&
                          media_matches(page, media->condition);
+    order_layers(page);
     for (struct node *node = page->root; node; node = node_next(node, page->root)) {
         if (!is_element(node))
             continue;

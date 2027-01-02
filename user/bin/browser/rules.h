@@ -48,10 +48,25 @@ struct media {
     bool matches;
 };
 
+struct cascade_layer {
+    const struct atom *name;
+    struct cascade_layer *parent, *children, *next;
+    struct cascade_layer *first_active, *last_active, *next_active;
+    int order;
+};
+
+struct layer_reference {
+    struct layer_reference *next;
+    struct cascade_layer *layer;
+    const struct media *media;
+};
+
 struct rule {
     const struct declaration *declarations;
     const struct media *media; /* or NULL */
+    const struct cascade_layer *layer; /* NULL for unlayered styles */
     bool is_default;           /* it is from the browser and not from the page */
+    bool has_important;
 };
 
 /* One selector of a rule, in the list for its last tag, class or id. */
